@@ -9,8 +9,8 @@
       "en": "Companion"
     },
     "description": {
-      "ja": "コンパートメントごとの担当キャラクター、パック置き場、ローカル音声入力（STT）・音声合成（TTS）・窓口（desk）の既定設定です。保存すると承認待ちになり、cpt ext accept で有効になります。",
-      "en": "Defaults for per-compartment characters, character pack folder, local speech-to-text, local TTS, and desk routing. Saving waits for cpt ext accept."
+      "ja": "コンパートメントごとの担当キャラクター、パック置き場、ローカル音声入力（STT）・音声合成（TTS）・窓口（desk）の既定設定です。「保存して有効にする」で使えるようになります。",
+      "en": "Defaults for per-compartment characters, character pack folder, local speech-to-text, local TTS, and desk routing. Save and apply puts it in effect."
     },
     "schema": {
       "type": "object",

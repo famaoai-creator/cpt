@@ -34,6 +34,7 @@ const MODULES: &[(&str, &str)] = &[
     ("/voice.js", include_str!("../assets/voice.js")),
     ("/explore.js", include_str!("../assets/explore.js")),
     ("/grade.js", include_str!("../assets/grade.js")),
+    ("/setup.js", include_str!("../assets/setup.js")),
     ("/triage.js", include_str!("../assets/triage.js")),
     ("/review.js", include_str!("../assets/review.js")),
     ("/request.js", include_str!("../assets/request.js")),
@@ -405,7 +406,7 @@ fn save_settings(console: &RwLock<Console>, text: &str) -> Response {
 
 /// Only a console that acts for the person reads or changes the operator's files.
 fn for_the_person(c: &Console) -> Result<(), String> {
-    if c.source.person.is_none() {
+    if !c.source.acts() {
         return Err("this console acts for no one: start it at a terminal to change the operator's files".into());
     }
     Ok(())
@@ -425,6 +426,9 @@ pub(crate) fn read_operator(c: &Console, file: &str) -> Result<Value, String> {
 pub(crate) fn merge_operator(c: &Console, file: &str, merge: Option<&str>, remove: &Value, if_sha256: Option<&str>) -> Result<Value, String> {
     for_the_person(c)?;
     let v = c.source.client(None).config_merge(file, merge, remove, if_sha256, true).map_err(|e| e.message)?;
+    if let Some(was) = if_sha256 {
+        crate::own::wrote(file, was, v["sha256"].as_str().unwrap_or_default());
+    }
     merge_answer(file, &v)
 }
 
@@ -457,6 +461,8 @@ fn merge_answer(file: &str, v: &Value) -> Result<Value, String> {
 pub(crate) fn write_operator(c: &Console, file: &str, text: &str, if_sha256: Option<&str>) -> Result<(std::path::PathBuf, String), String> {
     for_the_person(c)?;
     let v = c.source.client(None).config_put(file, text, if_sha256).map_err(|e| e.message)?;
+    // Without the sha256 it was read with, what it was written over is not known.
+    crate::own::wrote(file, if_sha256.unwrap_or("?"), v["sha256"].as_str().unwrap_or_default());
     match v["path"].as_str().filter(|p| !p.is_empty()) {
         Some(p) => Ok((std::path::PathBuf::from(p), v["sha256"].as_str().unwrap_or_default().to_owned())),
         None => Err(format!("cpt config put did not say where it wrote {file}: look at it with cpt config get {file} before saving again")),
@@ -481,22 +487,48 @@ fn available_forms(c: &Console) -> Result<Value, String> {
                     "project": contribution.project,
                     "title": form.title,
                     "description": form.description,
+                    "roles": form.roles,
                     "settings_file": form.file,
                     "path": path,
                     "state": installation.state.word(),
                     "sha256": installation.sha256,
+                    "form": form,
+                    "settings": crate::flows::form_settings(c, form),
                 }));
             }
             Err(e) => items.push(json!({ "path": path, "error": e })),
         }
     }
-    Ok(json!({ "person": c.source.person.is_some(), "items": items }))
+    Ok(json!({ "person": c.source.acts(), "items": items }))
 }
 
 /// Install one discovered settings form. The contribution itself was checked again from
 /// disk just now; the copy and its registration go through cpt as governed operator files.
 fn install_available_form(c: &Console, b: &Value) -> Result<Value, String> {
     for_the_person(c)?;
+    let contribution = available_contribution(c, b)?;
+    let done = crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &OnPage(c), false)?;
+    Ok(json!({ "saved": true, "accept": true, "project": contribution.project, "sha256": done.sha256, "path": done.registration }))
+}
+
+/// The operator's files as a save on this page reads and writes them.
+pub(crate) struct OnPage<'a>(pub &'a Console);
+
+impl crate::project_panel::OperatorFiles for OnPage<'_> {
+    fn get(&self, file: &str) -> Result<Option<(String, String)>, String> {
+        self.0.source.client(None).get(file)
+    }
+    fn put(&self, file: &str, text: &str, if_sha256: Option<&str>) -> Result<std::path::PathBuf, String> {
+        let was = match if_sha256 {
+            Some(h) => h.to_owned(),
+            None => self.get(file)?.unwrap_or_default().1,
+        };
+        write_operator(self.0, file, text, Some(&was)).map(|(p, _)| p)
+    }
+}
+
+/// The discovered form `{project, sha256}` names, read and checked again from disk.
+pub(crate) fn available_contribution(c: &Console, b: &Value) -> Result<crate::project_panel::Contribution, String> {
     let project = b["project"].as_str().ok_or("project")?;
     let client = c.source.client(None);
     let (registration, _) = crate::project_panel::registration_of(&client)?;
@@ -512,9 +544,7 @@ fn install_available_form(c: &Console, b: &Value) -> Result<Value, String> {
             break;
         }
     }
-    let contribution = found.ok_or_else(|| format!("settings form for {project:?} changed or disappeared: refresh the list"))?;
-    let done = crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &client, false)?;
-    Ok(json!({ "saved": true, "accept": true, "project": project, "sha256": done.sha256, "path": done.registration }))
+    found.ok_or_else(|| format!("settings form for {project:?} changed or disappeared: refresh the list"))
 }
 
 /// Read cpt's state again after a change the console asked it to make. Extensions are part
@@ -524,6 +554,12 @@ fn reload_after_change(console: &RwLock<Console>) {
     if let Ok(mut c) = console.write() {
         let _ = c.reload();
     }
+}
+
+/// [`mutate_setting`] of a change to the operator's files the person makes on the page: what
+/// it wrote takes effect with it (see [`crate::own`]).
+fn save_operator(console: &RwLock<Console>, change: impl FnOnce(&Console) -> Result<Value, String>) -> Response {
+    mutate_setting(console, |c| crate::own::save(c, change))
 }
 
 /// Run one settings change as the console's person and, only when it was written, read
@@ -595,7 +631,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                     compartment: req.q("compartment").map(str::to_owned),
                     surface: c.config.surface.clone().filter(|_| c.ext.surface),
                     layouts: c.config.layout_panels(),
-                    person: c.source.person.is_some(),
+                    person: c.source.acts(),
                     ..Default::default()
                 };
                 ok_json(crate::panels::triage(&c.source, &ask))
@@ -726,7 +762,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
         ("GET", "/api/operator") => match read() {
             Ok(c) => match c.source.json(None, &["ext", "files"], "cpt.ext-files/1") {
                 Ok(v) => ok_json(
-                    json!({ "files": v["items"], "config": v["config"], "person": c.source.person.is_some(), "status": c.source.json(None, &["ext", "status"], "cpt.ext-status/1").ok() }),
+                    json!({ "files": v["items"], "config": v["config"], "person": c.source.acts(), "status": c.source.json(None, &["ext", "status"], "cpt.ext-status/1").ok() }),
                 ),
                 Err(e) => err(409, e),
             },
@@ -757,7 +793,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             let (Some(file), Some(text)) = (b["file"].as_str(), b["text"].as_str()) else {
                 return err(400, "file and text");
             };
-            mutate_setting(console, |c| {
+            save_operator(console, |c| {
                 write_operator(c, file, text, b["if_sha256"].as_str()).map(|(p, sha256)| json!({ "saved": true, "path": p, "sha256": sha256 }))
             })
         }
@@ -773,7 +809,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            mutate_setting(console, |c| {
+            save_operator(console, |c| {
                 for_the_person(c)?;
                 if req.path.ends_with("/panels") {
                     crate::ext_setup::put_panels(c, &b)
@@ -788,7 +824,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             Ok(c) => {
                 let conn = c.source.json(None, &["connections"], "cpt.connections/1");
                 ok_json(json!({
-                    "person": c.source.person.is_some(),
+                    "person": c.source.acts(),
                     "agents": c.source.json(None, &["agents"], "cpt.agents/1").ok(),
                     "connections": conn.as_ref().ok().map(|v| v["items"].clone()),
                     "file": conn.as_ref().ok().map(|v| v["file"].clone()),
@@ -805,14 +841,14 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            mutate_setting(console, |c| crate::settings::put_llm(c, &b))
+            save_operator(console, |c| crate::settings::put_llm(c, &b))
         }
         ("PUT", "/api/models") => {
             let b = match body_json(req) {
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            mutate_setting(console, |c| crate::settings::put_window(c, &b))
+            save_operator(console, |c| crate::settings::put_window(c, &b))
         }
         ("POST", "/api/compartments") => {
             let b = match body_json(req) {
@@ -859,7 +895,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
         }
         ("GET", "/api/labels") => match read() {
             Ok(c) => match c.source.json(None, &["label", "show"], "cpt.labels/1") {
-                Ok(v) => ok_json(json!({ "items": v["items"], "person": c.source.person.is_some(),
+                Ok(v) => ok_json(json!({ "items": v["items"], "person": c.source.acts(),
                     "names": c.source.json(None, &["connections"], "cpt.connections/1").ok().map(|v| v["items"].clone()) })),
                 Err(e) => err(409, e),
             },
@@ -934,19 +970,34 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            mutate_setting(console, |c| install_available_form(c, &b))
+            save_operator(console, |c| install_available_form(c, &b))
+        }
+        ("POST", "/api/forms/setup") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            save_operator(console, |c| crate::flows::setup_form(c, &b))
         }
         ("GET", "/api/forms") => match read() {
             Ok(c) => ok_json(crate::flows::forms(&c)),
             Err(r) => r,
         },
+        ("POST", p) if p.starts_with("/api/forms/") && p.ends_with("/roles") => {
+            let name = &p["/api/forms/".len()..p.len() - "/roles".len()];
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            mutate_setting(console, |c| crate::flows::form_roles(c, name, &b))
+        }
         ("PUT", p) if p.starts_with("/api/forms/") => {
             let name = &p["/api/forms/".len()..];
             let b = match body_json(req) {
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            mutate_setting(console, |c| crate::flows::put_form(c, name, &b))
+            save_operator(console, |c| crate::flows::put_form(c, name, &b))
         }
         // Push-to-talk: the WAV the page made (16 kHz mono), transcribed by the registered
         // program; the audio is not kept here, only the text goes back to the page.

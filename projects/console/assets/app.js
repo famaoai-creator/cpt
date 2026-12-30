@@ -165,13 +165,14 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       keyHow2: "表示される http://127.0.0.1:<番号>/#k=… というアドレスを、そのままブラウザで開きます",
       keyWrongHint: "コンソールを起動し直すと鍵は変わります。古いアドレスやブックマークでは開けません。起動している端末に出ている新しいアドレスを使ってください。",
       keyPaste: "鍵つきのアドレス（または鍵だけ）を貼って開くこともできます", keyOpen: "開く", keyBad: "鍵の形ではありません（16進数の鍵だけ、または #k= を含むアドレスを貼ってください）",
-      operator: "運用者のファイル", acting: "あなたとして操作できます", viewOnly: "見るだけ", viewOnlyHint: "端末で cpt-console gui を起動すると、この画面から承認・判定・回答ができます",
-      accept: "承認する", pick: "ファイルを選ぶ", newFile: "新しいファイル（ext/x.toml など）", changedFiles: "承認後に変わったファイル", allAccepted: "承認どおりです",
-      opHint: "保存すると、承認するまでこのファイルに頼る自動の処理は止まります。", done: "済みました", working: "実行中", required: "必須です",
+      operator: "運用者のファイル", acting: "あなたとして操作できます", actingFor: (n) => `あなたとして操作できます（あと ${n} 分）`, actingUntil: (t) => `${t} まで。続けるには端末で cpt-console gui を起動し直します`, actingEnded: "操作の許可が切れました", actingEndedHint: "見るだけになりました。端末で cpt-console gui を起動し直すと、また操作できます", viewOnly: "見るだけ", viewOnlyHint: "端末で cpt-console gui を起動すると、この画面から承認・判定・回答ができます",
+      accept: "承認する", pick: "ファイルを選ぶ", newFile: "新しいファイル（ext/x.toml など）", allAccepted: "承認どおりです", done: "済みました", working: "実行中", required: "必須です",
       llms: "LLM・モデル", compartments2: "コンパートメント", contracts: "LLM の契約（connections.toml）", builtinLlm: "組み込み（設定は契約を作って）", agent: "エージェント",
       defModel: "既定のモデル", allowedModels: "使ってよいモデル（カンマか改行区切り。空なら制限なし）", effort: "既定のエフォート", newContract: "新しい契約", contractName: "契約の名前（例: b-sonnet）",
       remove: "外す", detected: "この機械で見つかった LLM", addToConn: "契約に足す", inConn: "定義済み", notUsable: "cpt run ではまだ使えません", windows: "コンテクストの窓（models.toml）",
-      modelId: "モデル ID（末尾 * で前方一致）", context: "コンテクスト（トークン）", output: "出力（トークン）", yours: "あなたの設定", builtinTable: "cpt の表", needAccept: "保存しました。承認すると有効になります。", kits: "キット", noVoice: "押して話すは未登録です（設定 › 音声・機器）", set_home: "ホーム", set_ai: "AI（LLM・モデル）", set_compartments: "コンパートメント", set_devices: "音声・機器", set_look: "見た目", set_layouts: "レイアウト", set_keys: "キー", set_operator: "運用者のファイル", set_file: "console.toml", set_ext: "拡張",
+      modelId: "モデル ID（末尾 * で前方一致）", context: "コンテクスト（トークン）", output: "出力（トークン）", yours: "あなたの設定", builtinTable: "cpt の表", savedOn: "保存しました。有効になりました", needAccept: "保存しました。承認すると有効になります。",
+      waitsWhy: { unaccepted: "まだ承認していない変更の上に保存したため、内容を確かめてください。", changed: "保存の間にほかのプログラムがファイルを書いたため、内容を確かめてください。", guards: "AI の制限を決めるファイルなので、内容を確かめてから有効にします。", look: "注意が要る内容があるので、確かめてから有効にします。", "not-shown": "変わったところを全部は示せないため、自動では有効にしませんでした。", failed: "有効にできませんでした" },
+      partly: (names) => `途中で止まりました。書けたもの：${names}`, opSave: "保存すると有効になります。ほかの人やプログラムが書いた変更と重なるときや、注意が要る内容のときは、承認を待ちます。", kits: "キット", noVoice: "押して話すは未登録です（設定 › 音声・機器）", set_home: "ホーム", set_ai: "AI（LLM・モデル）", set_compartments: "コンパートメント", set_devices: "音声・機器", set_look: "見た目", set_layouts: "レイアウト", set_keys: "キー", set_operator: "運用者のファイル", set_file: "console.toml", set_ext: "拡張",
       compartment: "コンパートメント", allow: "使ってよいもの（allow）", roles: "役割（role）", roleName: "名前", roleLlms: "使う LLM（空欄=制限なし）", roleConns: "使う接続（空欄=制限なし）",
       roleWrite: "書けるフォルダ（空欄=制限なし）", roleShell: "シェル", roleInstr: "最初に渡す指示のファイル", addRole: "役割を足す", rawLabel: "ラベルを直接編集", other: "そのほか（直接編集で）",
       noAct: "選んだ行にできることはありません（↑↓で行を選び、a で最初の操作）",
@@ -212,13 +213,14 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       keyHow2: "Open the address it prints, http://127.0.0.1:<port>/#k=…, as it is",
       keyWrongHint: "The key changes when the console restarts. An old address or bookmark cannot open it: use the new address in the terminal it runs in.",
       keyPaste: "You can also paste the keyed address (or the key alone)", keyOpen: "Open", keyBad: "Not a key (paste the hex key alone, or an address containing #k=)",
-      operator: "Operator's files", acting: "Acting for you", viewOnly: "View only", viewOnlyHint: "Start cpt-console gui at a terminal to accept, review and answer from here",
-      accept: "Accept", pick: "Pick a file", newFile: "New file (ext/x.toml, ...)", changedFiles: "Changed since accepted", allAccepted: "As accepted",
-      opHint: "Once saved, what relies on this file stops until you accept it.", done: "Done", working: "Working", required: "needed",
+      operator: "Operator's files", acting: "Acting for you", actingFor: (n) => `Acting as you (${n} min left)`, actingUntil: (t) => `Until ${t}. To go on, start cpt-console gui again at a terminal`, actingEnded: "The right to act has ended", actingEndedHint: "This page only shows now. Start cpt-console gui again at a terminal to act from it", viewOnly: "View only", viewOnlyHint: "Start cpt-console gui at a terminal to accept, review and answer from here",
+      accept: "Accept", pick: "Pick a file", newFile: "New file (ext/x.toml, ...)", allAccepted: "As accepted", done: "Done", working: "Working", required: "needed",
       llms: "LLMs & models", compartments2: "Compartments", contracts: "LLM contracts (connections.toml)", builtinLlm: "Built in (make a contract to set it)", agent: "Agent",
       defModel: "Default model", allowedModels: "Models it may use (comma or line separated; empty: any)", effort: "Default effort", newContract: "New contract", contractName: "Contract name (b-sonnet, ...)",
       remove: "Remove", detected: "LLMs found on this machine", addToConn: "Add as a contract", inConn: "defined", notUsable: "not usable by cpt run yet", windows: "Context windows (models.toml)",
-      modelId: "Model id (trailing * covers versions)", context: "Context (tokens)", output: "Output (tokens)", yours: "Yours", builtinTable: "cpt's table", needAccept: "Saved. It applies once you accept it.", kits: "Kits", noVoice: "Push-to-talk is not registered (Settings › Voice & devices)", set_home: "Home", set_ai: "AI (LLMs, models)", set_compartments: "Compartments", set_devices: "Voice & devices", set_look: "Look", set_layouts: "Layouts", set_keys: "Keys", set_operator: "Operator's files", set_file: "console.toml", set_ext: "Extensions",
+      modelId: "Model id (trailing * covers versions)", context: "Context (tokens)", output: "Output (tokens)", yours: "Yours", builtinTable: "cpt's table", savedOn: "Saved, and in effect", needAccept: "Saved. It applies once you accept it.",
+      waitsWhy: { unaccepted: "It was saved over a change nobody accepted yet: look at what is there.", changed: "Something else wrote the file meanwhile: look at what is there.", guards: "This file sets limits on what AI may do, so look at the change before it applies.", look: "Part of it deserves a look before it applies.", "not-shown": "Not every difference can be shown, so it was not put in effect by itself.", failed: "It could not be put in effect" },
+      partly: (names) => `It stopped half-way. Written so far: ${names}`, opSave: "Saving puts it in effect. It waits for your accept when it is over a change someone else made, or when it deserves a second look.", kits: "Kits", noVoice: "Push-to-talk is not registered (Settings › Voice & devices)", set_home: "Home", set_ai: "AI (LLMs, models)", set_compartments: "Compartments", set_devices: "Voice & devices", set_look: "Look", set_layouts: "Layouts", set_keys: "Keys", set_operator: "Operator's files", set_file: "console.toml", set_ext: "Extensions",
       compartment: "Compartment", allow: "What it may use (allow)", roles: "Roles", roleName: "Name", roleLlms: "LLMs (empty: no limit)", roleConns: "Connections (empty: no limit)",
       roleWrite: "Folders it writes (empty: no limit)", roleShell: "Shell", roleInstr: "Instructions file", addRole: "Add a role", rawLabel: "Edit the label directly", other: "Others (edit directly)",
       noAct: "Nothing to do on the focused row (arrows pick a row, a runs its first action)",
@@ -854,7 +856,7 @@ async function doAction(a, ctx) {
       return openReview(a.compartment, a.work);
     case "person": {
       const accepts = a.argv?.[0] === "ext" && a.argv?.[1] === "accept";
-      if (accepts) a = await (await import("/accept.js")).askAccept(E);
+      if (accepts) a = await (await import("/accept.js")).askAccept(E, a.note);
       if (!a) return;
       const v = accepts ? {} : await personForm(a, ctx);
       if (!v) return;
@@ -1191,8 +1193,13 @@ function setStatus() {
   $("status").title = S.live ? T.liveHint : "";
   const who = $("who");
   if (who && S.desc) {
-    who.replaceChildren(badgeEl(S.desc.person ? T.acting : T.viewOnly, S.desc.person ? "success" : "neutral"));
-    who.title = S.desc.person ? "" : T.viewOnlyHint;
+    // The person's right to act has an end: said before it comes, and when it has.
+    const until = S.desc.person_until;
+    const left = until ? Math.ceil((until * 1000 - Date.now()) / 60000) : null;
+    if (S.desc.person && left !== null && left <= 0) { S.desc.person = false; S.desc.person_ended = true; reload().catch(() => {}); }
+    const soon = S.desc.person && left !== null && left <= 30;
+    who.replaceChildren(badgeEl(S.desc.person_ended ? T.actingEnded : !S.desc.person ? T.viewOnly : soon ? T.actingFor(left) : T.acting, S.desc.person_ended || soon ? "warning" : S.desc.person ? "success" : "neutral"));
+    who.title = S.desc.person_ended ? T.actingEndedHint : !S.desc.person ? T.viewOnlyHint : until ? T.actingUntil(new Date(until * 1000).toLocaleString()) : "";
   }
 }
 
@@ -1737,7 +1744,7 @@ async function reload() { kept.clear(); const loc = S.desc?.config.locale; S.des
 const E = {
   get S() { return S; }, get T() { return T; }, key: () => KEY,
   $, h, kb, field, pickField, writtenField, btn, memoReply, opts, callout, toast, modal, modalStack, api, doAction, reload, refreshAll, loadPulse, setValue, saveSetting, fuzz,
-  emptyEl, badgeEl, keysTable, openReview, openSettings, openRequest: (t, given) => openRequest(t, given), planTask: async (ask) => (await requestMod()).planTask(E, ask), layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
+  emptyEl, badgeEl, keysTable, openReview, openSettings, settled, openRequest: (t, given) => openRequest(t, given), planTask: async (ask) => (await requestMod()).planTask(E, ask), layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
   kitPane: (o) => kitsMod.kitPane(E, o), openKits: (k) => openKits(k),
 };
 async function openTriage() {
@@ -1767,11 +1774,13 @@ async function openSettings(tab = "home", arg) {
   try {
     kitsMod = kitsMod || await import("/kits.js");
     const m = await import("/settings.js");
+    // From one settings page to another: what was typed and not saved stays.
+    const inside = $("modal").open && !!$("modal").querySelector(".settings");
     if ($("modal").open) $("modal").close();
     // A Go action carries its whole filter ({file, panel, ...}); a caller that passes a
     // string still means the operator's file.
     const filter = arg && typeof arg === "object" ? arg : arg ? { file: arg } : undefined;
-    m.openSettingsPage(E, tab === "llms" ? "ai" : tab === "compartments2" ? "compartments" : tab, filter);
+    m.openSettingsPage(E, tab === "llms" ? "ai" : tab === "compartments2" ? "compartments" : tab, filter, inside);
   } catch (e) { toast(e.message, "bad"); }
 }
 async function openKits(kit) {
@@ -1786,28 +1795,30 @@ async function drawVoice() {
   try { const m = await import("/voice.js"); voice = m.voiceButton(E); $("btn-palette").before(voice.el); } catch (e) { toast(e.message, "bad"); }
 }
 
-// Saving one of cpt's settings: what cpt said, then (for operator's files) the accept.
+// What became of a save: said in one place, for every page that saves the operator's files.
+// Something of it may wait: why, and the accept at once, showing what waits. True: all saved.
+async function settled(r, on = T.savedOn) {
+  const written = [...(r.written || []), ...(r.labels || [])];
+  if (!r.saved) toast([`${T.notSaved}: ${(r.problems || []).join(" / ")}`, written.length ? T.partly(written.join(", ")) : ""].filter(Boolean).join("\n"), "bad");
+  else if (!r.accept) toast(on);
+  if (r.accept) {
+    const why = T.waitsWhy[r.waits];
+    if (r.saved) toast(T.needAccept);
+    await doAction({ kind: "person", label: T.accept, argv: ["ext", "accept"], fields: [], note: why && (r.waits_detail ? `${why}: ${r.waits_detail}` : why) });
+  }
+  return r.saved === true;
+}
+// Saving one of cpt's settings: what cpt said, then the accept if any of it waits.
 async function saveSetting(method, path, body, after) {
   try {
     const r = await api(method, path, body);
-    if (!r.saved) { toast(`${T.notSaved}: ${(r.problems || []).join(" / ")}`, "bad"); return false; }
-    toast(r.accept ? T.needAccept : T.labelSaved);
+    if (!(await settled(r, r.in_effect ? T.savedOn : T.labelSaved))) { if (r.written) await reload(); return false; }
     // These writes change cpt's governed state. Read the console description again so the
     // first-run checklist, compartments and chrome problems do not keep the pre-write answer.
     await reload();
     if (after) await after();
     return true;
   } catch (e) { toast(e.message, "bad"); return false; }
-}
-function acceptBar(st, person, again) {
-  const changed = [...(st?.added || []), ...(st?.changed || []), ...(st?.removed || [])];
-  if (!st || st.accepted !== false) return null;
-  const c = callout("warning", `${T.changedFiles}: ${changed.join(", ")}`, T.opHint);
-  if (person) c.append(h("div", { class: "row" }, btn(T.accept, "primary", async () => {
-    await doAction({ kind: "person", label: T.accept, argv: ["ext", "accept"], fields: [] });
-    await reload(); again();
-  })));
-  return c;
 }
 const viewOnlyNote = () => callout("info", T.viewOnly, T.viewOnlyHint);
 const loading = () => kb("ui:skeleton", { lines: 4, shape: "card" });
@@ -1831,16 +1842,17 @@ function operatorEditor(want) {
     const sel = field("ui:select", { label: T.pick, value: want || "", placeholder: `— ${T.pick} —`,
       options: [...files.map((f) => ({ value: f.file, label: `${f.file}  [${f.state}]` })), { value: "+", label: `＋ ${T.newFile}` }] }, load);
     const again = () => openSettings("operator", current);
-    wrap.replaceChildren(
-      acceptBar(st, r.person, again) || callout("success", T.allAccepted),
+    wrap.replaceChildren(...[
+      // What waits is said once, at the top of the settings.
+      st.accepted === false ? null : callout("success", T.allAccepted),
       r.person ? h("span", {}) : viewOnlyNote(),
       sel.el, path, ta.el, msg,
-      h("div", { class: "row end" }, kb("ui:text", { text: T.opHint, variant: "caption" }),
+      h("div", { class: "row end" }, kb("ui:text", { text: T.opSave, variant: "caption" }),
         btn(T.save, "primary", async () => {
           if (!current) return;
-          try { const x = await api("PUT", "/api/operator/file", { file: current, text: ta.input.value, if_sha256: sha }); if (x.saved) { toast(T.saved); $("modal").close(); await reload(); again(); } else msg.replaceChildren(callout("danger", T.notSaved, x.problems.join("\n"))); }
+          try { const x = await api("PUT", "/api/operator/file", { file: current, text: ta.input.value, if_sha256: sha }); if (x.saved) { await settled(x); await reload(); again(); } else msg.replaceChildren(callout("danger", T.notSaved, x.problems.join("\n"))); }
           catch (e) { msg.replaceChildren(callout("danger", e.message)); }
-        }, { disabled: !r.person })));
+        }, { disabled: !r.person }))].filter(Boolean));
     if (want) load(want);
   }).catch((e) => wrap.replaceChildren(callout("danger", e.message)));
   return wrap;

@@ -9,9 +9,33 @@
       "en": "Desk"
     },
     "description": {
-      "ja": "コンパートメントごとの窓口です。最初に「状態を持つ範囲」でコンパートメントを選び、「追加」で同じ名前の項目を作って、そのフォルダーとスレッドに使う役割を設定します。保存すると承認待ちになり、cpt ext accept で有効になります。まとめ役は書き込みとシェルを持たない役割をラベルに用意してください。",
-      "en": "One desk per compartment. First pick the compartment in Where it keeps state, then add an entry of the same name and set its folder and the roles its threads use. Saving waits for cpt ext accept. Give the coordinator role no write access and no shell in the label."
+      "ja": "コンパートメントごとの窓口です。「追加」でコンパートメントを選ぶと、フォルダーと状態を持つ範囲が入ります。必要な役割がなければ、その場で作れます。「保存して有効にする」で使えるようになります。",
+      "en": "One desk per compartment. Add picks the compartment and fills in its folder and where state is kept. Roles it needs can be made there too. Save and apply puts it in effect."
     },
+    "roles": [
+      {
+        "name": "coordinator",
+        "title": {
+          "ja": "まとめ役",
+          "en": "Coordinator"
+        },
+        "write": [],
+        "shell": false,
+        "field": "coordinator"
+      },
+      {
+        "name": "writer",
+        "title": {
+          "ja": "スレッドの作業役",
+          "en": "Thread worker"
+        },
+        "write": [
+          "work"
+        ],
+        "shell": false,
+        "field": "roles"
+      }
+    ],
     "schema": {
       "type": "object",
       "properties": {
@@ -23,8 +47,8 @@
             "en": "Desks by compartment"
           },
           "description": {
-            "ja": "項目名はコンパートメント名です（例: company-a）。上の「状態を持つ範囲」にも同じコンパートメントを選んでください。",
-            "en": "Name each entry as its compartment (for example company-a). Pick the same compartment in Where it keeps state above."
+            "ja": "窓口を置くコンパートメントを「追加」で選びます。",
+            "en": "Use Add to pick the compartment that gets a desk."
           },
           "additionalProperties": {
             "type": "object",
@@ -238,14 +262,14 @@
         },
         "cpt": {
           "type": "object",
-          "x-order": 5,
+          "x-order": 20,
           "title": {
-            "ja": "状態を持つ範囲（先に選ぶ）",
-            "en": "Where it keeps state (pick first)"
+            "ja": "状態を持つ範囲",
+            "en": "Where it keeps state"
           },
           "description": {
-            "ja": "desk が台帳を持つコンパートメントです。窓口を作る前に、同じコンパートメントにチェックを付けてください。ここも承認待ちになり、選んだ範囲以外には状態を持てません。",
-            "en": "The compartments whose ledgers desk keeps. Before adding a desk, tick the same compartment here. This too waits for accept; it keeps no state outside the picked scopes."
+            "ja": "desk が台帳を持つコンパートメントです。選んだ範囲以外には状態を持てません。",
+            "en": "The compartments whose ledgers desk keeps. It keeps no state outside them."
           },
           "properties": {
             "scopes": {
@@ -258,10 +282,6 @@
               "title": {
                 "ja": "コンパートメント",
                 "en": "Compartments"
-              },
-              "description": {
-                "ja": "これから窓口を作るコンパートメントを選んでください",
-                "en": "Pick the compartments where you will add desks"
               }
             }
           }

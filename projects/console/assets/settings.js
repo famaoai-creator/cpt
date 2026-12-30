@@ -6,6 +6,8 @@
 //
 // The page's helpers come in `E` (from app.js): nothing here is global.
 
+import { compartmentTables, entryless, fillEntry, followScopes, formRoles, missing, programOf, quickValues, scopedChoices, isSet, setupSteps, unfinished, usedCompartments } from "./setup.js";
+
 const W = {
   ja: {
     search: "設定を検索", home: "ホーム", want: "やりたいこと", items: "項目", advanced: "詳細",
@@ -28,32 +30,41 @@ const W = {
     modelNeeds: "エージェントを選ぶか、コンテクストを入れてください",
     compartment: "コンパートメント", newCompartment: "新しいコンパートメント", newCompartmentHint: "cpt new と同じ作成です。allow が空の安全な状態で作られ、監査ログに残ります。作ったあと、この画面で使ってよい AI・接続と役割を設定します。",
     compartmentName: "名前（例: company-a）", until: "終わる日（任意）", grace: "猶予（任意）", end: "終わったとき", endStop: "止める", endClose: "畳む", create: "作る", created: "コンパートメントを作りました",
-    startHere: "AI と拡張の設定", startHereHint: "手動の仕事には AI の設定は不要です。1. コンパートメントを作る 2. コンパートメントで AI を許す 3. 選んだ AI のプログラムを確認する 4. 画面が使う拡張を登録して承認する。権限を広げる保存だけ、もう一度確認が出ます。",
+    startHere: "AI と拡張の設定", startHereHint: "手動の仕事には AI の設定は不要です。1. コンパートメントを作る 2. コンパートメントで AI を許す 3. 選んだ AI のプログラムを確認する 4. 画面が使う拡張を登録する。権限を広げる保存だけ、もう一度確認が出ます。",
     stepCompartment: "作業の領域（コンパートメント）を作る", stepCompartmentHint: "会社・案件・用途ごとに分けると、権限と成果物を混ぜずに済みます。",
     stepAI: "選んだ AI のプログラムを確認する", stepAIHint: "サインイン済みか、契約があるかを見ます。モデルが出ないエージェントは、モデル ID を登録して選べるようにします。",
     stepAllow: "コンパートメントで AI を許す", stepAllowHint: "allow は広い許可、roles はその中で役割ごとに狭める設定です。既定の接続先は allow の先頭の LLM です。",
-    stepExtension: "窓口などの拡張パネルを登録する", stepExtensionHint: "レイアウトが使う拡張を登録し、内容を確かめて承認します。登録時にプログラムは実行されません。",
+    stepExtension: "窓口などの拡張パネルを登録する", stepExtensionHint: "レイアウトが使う拡張を登録します。登録すると有効になります。登録時にプログラムは実行されません。",
     openStep: "開く",
     allow: "使ってよいもの（allow）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続。最初は使う LLM を1つ許せば十分です。役割（roles）はあとで狭めるものです。", allowMore: "そのほか（ホスト名など、カンマ区切り）",
-    roles: "役割", rolesHint: "役割は allow の中から、使えるもの・書ける場所を狭めます。", addRole: "役割を足す", deskRoles: "desk用の役割を足す", deskRolesHint: "まとめ役は書かずshellなし、作業役writerはworkだけ書けます。内容を確かめてから保存します。", roleName: "役割の名前",
+    roles: "役割", rolesHint: "役割は allow の中から、使えるもの・書ける場所を狭めます。", addRole: "役割を足す", roleName: "役割の名前",
     narrowNot: "狭めない（allow のまま）", pick: "選ぶ", noneAtAll: "何も使わない", llms: "使う LLM", conns: "使う接続", write: "書けるフォルダ", writeAny: "制限しない", writeNone: "書かない",
     writeMore: "そのほかのフォルダ（カンマ区切り）", shell: "シェルを使う", instr: "最初に渡す指示のファイル", raw: "ラベルを直接編集",
     widens: "この変更は権限を広げます", widensHint: "広げる変更は人の判断です。規則やセッションからはできません。保存すると監査ログに残ります。", widenSave: "広げて保存する",
-    narrows: "狭めるだけの変更です", saved: "保存しました", savedWaiting: "保存しました。承認すると有効になります", notSaved: "保存できません", labelSaved: "ラベルを書きました（監査ログに残ります）",
+    narrows: "狭めるだけの変更です", saved: "保存しました", savedOn: "保存しました。有効になりました", saveOn: "保存して有効にする", savedWaiting: "保存しました。承認すると有効になります", notSaved: "保存できません", labelSaved: "ラベルを書きました（監査ログに残ります）",
     voice: "声で入力する（押して話す）", voiceOn: "使えます：上の 🎙 を押している間だけ録音し、文字にして入力欄に入れます（自動では送りません）。",
-    voiceOff: "まだ使えません：ext/console.toml に [cpt.uses.dictate] を書くか、設定 › 拡張で文字起こしのプログラムを登録し、承認待ちから承認します。",
-    voiceHow: "登録の例", forms: "拡張の設定", noForms: "入っている設定フォームはありません", formsHint: "拡張自身の設定を、生の TOML ではなく項目で決めます。保存すると承認待ちになります。",
-    availableForms: "入れられる設定フォーム", availableFormsHint: "この機械に入っているプロジェクトが出している console.form.json です。フォームはデータとして読むだけで、プログラムは実行しません。入れると ext/console.toml とフォーム本体が承認待ちになります。",
+    voiceOff: "まだ使えません：ext/console.toml に [cpt.uses.dictate] を書くか、設定 › 拡張で文字起こしのプログラムを登録してください。",
+    voiceHow: "登録の例", forms: "拡張の設定", noForms: "入っている設定フォームはありません", formsHint: "拡張自身の設定を、生の TOML ではなく項目で決めます。「保存して有効にする」で使えるようになります。",
+    availableForms: "入れられる設定フォーム", availableFormsHint: "この機械に入っているプロジェクトが出している console.form.json です。フォームはデータとして読むだけで、プログラムは実行しません。入れると、そのまま設定を始められます。",
     installForm: "このフォームを入れる", formNow: "状態", formConflict: "登録が別のものを指しています。直接開いて確かめてください。",
     formNotInstalled: "未インストール", formCurrent: "インストール済み", formUpdate: "更新あり", formAssetMissing: "本体なし",
-    rolesMissing: "このフォームはラベルの役割を使います", rolesMissingHint: "まだ役割がありません。先にコンパートメントで役割を作ってください。desk なら、まとめ役は write = []・shell = false、スレッドの役割は必要な書き込みだけにします。", openCompartments: "コンパートメントの設定へ",
+    setupInstall: "フォームを入れる", setupAllow: "フォームを承認", setupFill: "項目を決めて有効にする", setupAccept: "設定を承認", setupDone: "設定は有効です",
+    leftTitle: (t, n) => `${t} はまだ使えません（残り ${n} 手順）`, leftNext: (s) => `次は「${s}」です。`, leftGo: "続きを設定する", quick: "まとめて有効にする", quickHint: "使うコンパートメントを選ぶと、必要な役割と設定を一度に用意し、有効にします。", quickIn: "使うコンパートメント", quickNoAI: "使える AI がまだありません", quickWill: "行うこと", quickForm: "設定フォームを入れる（または新しい版にする）", quickSettings: (f) => `${f} に設定を書く`, quickPanels: (n) => `画面のパネルを登録する：${n}`, quickRole: (c) => `${c} のラベルに役割を足す`, quickRun: "この内容で有効にする", quickPick: "コンパートメントを1つ以上選んでください", quickNone: "選べるコンパートメントがありません。コンパートメントの設定で、使ってよい AI を選んでください。", quickDone: (t) => `${t} を使えるようになりました`, quickAbsent: (p) => `画面を出すプログラム ${p} が見つかりません。設定はできますが、${p} を cpt と同じ場所に入れるまで使えません`, unread: "読めません", unreadHint: "見るだけの画面なので、いまの設定を読めません。操作できる画面を開くと表示します。", noEntries: (t) => `「${t}」が空なので、まだ動きません`, noEntriesHint: (c) => `状態を持つ範囲に選んだ ${c} の項目を足してください。使わないなら、範囲から外します。`, addThese: "この項目を足す", formOld: "このフォームには新しい版があります", formOldHint: "更新すると、新しい項目と案内が使えます。いまの設定は変わりません。", updateForm: "フォームを更新する",
+    setupBlocked: "承認待ちの変更があるあいだは編集できません。この画面の上の「承認する」を押すと続けられます。",
+    backTo: (t) => `← ${t} に戻る`, required: "必須", notSet: "未設定", fillFirst: "まだ入っていない必須の項目があります", discard: "下書きを捨てる",
+    draftKept: "保存していない下書きです。ほかの設定を開いても、この画面を閉じるまで残ります。",
+    needRoles: (c) => `${c} に、必要な役割がまだありません`, makeRoles: "役割を作る", makeRolesHint: "ラベルに次の役割を足します。すでにある役割は変えません。", rolesFirst: "役割を作ると、ここで選べます。",
+    roleWrites: (w) => (w.length ? `書ける場所: ${w.join(", ")}` : "書き込みなし"), rolesFor: (t) => `${t} の役割を足す`, rolesForHint: "書ける場所とシェルの有無を確かめてから保存します。", rolesThere: "必要な役割はもうあります",
+    needAI: (c) => `${c} で使える AI がまだありません`, needAIHint: "役割は AI として動きます。コンパートメントの設定で、使ってよい AI を1つ以上選んでください。",
+    scopeUsed: "項目があるコンパートメントは自動で入り、外せません。", formsNext: "登録したあとに決める設定",
+    rolesMissing: "このフォームはラベルの役割を使います", rolesMissingHint: "まだ役割がありません。先にコンパートメントで役割を作ってください。", openCompartments: "コンパートメントの設定へ",
     addEntry: "追加", entryName: "名前（英数字・-・_）", noEntryChoices: "追加できる選択肢はありません", badEntryName: "名前は英数字・-・_で入れてください", viewOnly: "見るだけ", viewOnlyHint: "端末で cpt-console gui を起動すると、この画面から設定・承認ができます。",
     accept: "承認する", loading: "読み込み中…", noResults: "見つかりません",
     theme: "テーマ", style: "デザイン", density: "密度", comfortable: "ゆったり", compact: "詰める", accent: "アクセント色", scale: "文字の大きさ",
     behaviour: "動き", locale: "言語", seconds: "更新の間隔（秒）", start: "最初に開くレイアウト", surface: "質問に答える拡張", noSurface: "（なし：拡張の質問は端末で答えます）",
     styleHint: "Kyberion のデザインスタイル（KDS）", accentHint: "既定（#2f6fed）ならスタイルの色のまま",
     extPanels: "拡張のパネル", extViews: "表示スクリプト", fileHint: "コメントは残ります。保存の前に検査します。",
-    extSetup: "拡張の登録", extSetupHint: "レイアウトが使うパネルをここで登録できます。書き込むのは ext/console.toml だけで、プログラムは登録時に実行しません。保存後に内容を確かめて承認すると有効になります。",
+    extSetup: "拡張の登録", extSetupHint: "レイアウトが使うパネルをここで登録できます。書き込むのは ext/console.toml だけで、プログラムは登録時に実行しません。登録すると有効になります。ほかの変更が待っているときは、内容を確かめて承認します。",
     extUsedIn: "使っている画面", extNoUse: "画面では未使用", extMissing: "未登録", extWritten: "書き込み済み", extActive: "有効", extStatic: "静的パネル", extProgram: "プログラム", pinChanged: "プログラム変更", pinMissing: "プログラムなし",
     editRegistration: "この内容を編集", registerThis: "このパネルを登録", noExtPanels: "レイアウトが使う拡張パネルはまだありません",
     panelPresets: "見つかったプログラムから入れる", usePreset: "この内容にする", manualPreset: "手で入力する",
@@ -97,32 +108,41 @@ const W = {
     modelNeeds: "Choose an agent or give a context",
     compartment: "Compartment", newCompartment: "New compartment", newCompartmentHint: "The same creation as cpt new. It starts with an empty allow and is recorded in the audit log. Then use this page to allow AI/connections and narrow roles.",
     compartmentName: "Name (for example: company-a)", until: "Ends on (optional)", grace: "Grace (optional)", end: "When it ends", endStop: "Stop", endClose: "Close", create: "Create", created: "Compartment created",
-    startHere: "AI and extension setup", startHereHint: "Manual work needs no AI setup. 1. make a compartment 2. allow an AI in the compartment 3. check its program 4. register and accept the extensions the layouts use. Only a widening save asks again.",
+    startHere: "AI and extension setup", startHereHint: "Manual work needs no AI setup. 1. make a compartment 2. allow an AI in the compartment 3. check its program 4. register the extensions the layouts use. Only a widening save asks again.",
     stepCompartment: "Make a compartment", stepCompartmentHint: "Separate companies, projects or kinds of work so permissions and artifacts do not mix.",
     stepAI: "Check the selected agent program", stepAIHint: "See whether it is signed in or has a contract. For an agent that lists no models, register a model id to make it selectable.",
     stepAllow: "Allow the AI in the compartment", stepAllowHint: "allow is the broad permission; roles narrow it per role. The first LLM in allow is the default.",
-    stepExtension: "Register extension panels such as the desk", stepExtensionHint: "Register the extensions the layouts use, look at the change, and accept it. Nothing is run while registering.",
+    stepExtension: "Register extension panels such as the desk", stepExtensionHint: "Register the extensions the layouts use; registering puts them in effect. Nothing is run while registering.",
     openStep: "Open",
     allow: "What it may use (allow)", allowHint: "The LLMs and connections this compartment's work may use. Allowing one LLM is enough to start; roles narrow it later.", allowMore: "Others (hosts, ..., comma separated)",
-    roles: "Roles", rolesHint: "A role narrows what it may use and write, within allow.", addRole: "Add a role", deskRoles: "Add desk roles", deskRolesHint: "The coordinator writes nothing and has no shell; writer may write only work. Review them before saving.", roleName: "Role name",
+    roles: "Roles", rolesHint: "A role narrows what it may use and write, within allow.", addRole: "Add a role", roleName: "Role name",
     narrowNot: "Do not narrow (as allow)", pick: "Pick", noneAtAll: "None", llms: "LLMs", conns: "Connections", write: "Folders it writes", writeAny: "No limit", writeNone: "Writes nothing",
     writeMore: "Other folders (comma separated)", shell: "Uses a shell", instr: "Instructions file", raw: "Edit the label directly",
     widens: "This change widens what is allowed", widensHint: "Widening is the person's decision: no rule or session can do it. Saving it is recorded in the audit log.", widenSave: "Widen and save",
-    narrows: "It only narrows", saved: "Saved", savedWaiting: "Saved. It takes effect when accepted", notSaved: "Not saved", labelSaved: "The label is written (recorded in the audit log)",
+    narrows: "It only narrows", saved: "Saved", savedOn: "Saved, and in effect", saveOn: "Save and apply", savedWaiting: "Saved. It takes effect when accepted", notSaved: "Not saved", labelSaved: "The label is written (recorded in the audit log)",
     voice: "Speak instead of typing (push to talk)", voiceOn: "Ready: hold 🎙 at the top to record; the text goes into the field you were in (never sent by itself).",
-    voiceOff: "Not yet: write [cpt.uses.dictate] in ext/console.toml, or register the transcription program in Settings › Extensions, then accept it from the pending changes.",
-    voiceHow: "How it is registered", forms: "Extensions' settings", noForms: "No settings form is installed", formsHint: "Set an extension's own settings as fields rather than raw TOML. Saving waits for accept.",
-    availableForms: "Settings forms you can install", availableFormsHint: "console.form.json files given by the projects on this machine. A form is read as data only; no program runs. Installing makes the registration and the form wait for accept.",
+    voiceOff: "Not yet: write [cpt.uses.dictate] in ext/console.toml, or register the transcription program in Settings › Extensions.",
+    voiceHow: "How it is registered", forms: "Extensions' settings", noForms: "No settings form is installed", formsHint: "Set an extension's own settings as fields rather than raw TOML. Save and apply puts them in effect.",
+    availableForms: "Settings forms you can install", availableFormsHint: "console.form.json files given by the projects on this machine. A form is read as data only; no program runs. Once installed, you can fill it in at once.",
     installForm: "Install this form", formNow: "State", formConflict: "The registration points at something else. Open it directly and check it first.",
     formNotInstalled: "Not installed", formCurrent: "Installed", formUpdate: "Update available", formAssetMissing: "Asset missing",
-    rolesMissing: "This form uses roles of the label", rolesMissingHint: "There are no roles yet. Make them in the compartment first. For desk, the coordinator has write = [] and shell = false; a thread role has only the writes it needs.", openCompartments: "Open compartment settings",
+    setupInstall: "Install the form", setupAllow: "Accept the form", setupFill: "Fill it in and apply", setupAccept: "Accept the settings", setupDone: "These settings are in effect",
+    leftTitle: (t, n) => `${t} is not usable yet (${n} step${n === 1 ? "" : "s"} left)`, leftNext: (s) => `Next: ${s}.`, leftGo: "Continue setting it up", quick: "Set it all up", quickHint: "Choose the compartments; the roles and settings they need are prepared together and put in effect.", quickIn: "Compartments to use it in", quickNoAI: "may use no AI yet", quickWill: "What this does", quickForm: "Installs the settings form, or its newer version", quickSettings: (f) => `Writes the settings in ${f}`, quickPanels: (n) => `Registers the panels: ${n}`, quickRole: (c) => `Adds roles to the label of ${c}`, quickRun: "Set up as shown", quickPick: "Choose at least one compartment", quickNone: "There is no compartment to choose. Allow an AI in a compartment's settings first.", quickDone: (t) => `${t} is ready to use`, quickAbsent: (p) => `The program that draws it, ${p}, was not found. The settings can be made, but it is not usable until ${p} is installed beside cpt`, unread: "Cannot be read", unreadHint: "This page only shows, so it cannot read the settings as they are. Open a console that can act to see them.", noEntries: (t) => `“${t}” is empty, so it cannot run yet`, noEntriesHint: (c) => `Add the entries of ${c}, chosen as where it keeps state, or take them off there.`, addThese: "Add these entries", formOld: "There is a newer version of this form", formOldHint: "Update and accept it to use its new fields and guidance. The settings you have do not change.", updateForm: "Update the form",
+    setupBlocked: "A change waits for accept, so this cannot be edited yet. Press Accept at the top of this page to go on.",
+    backTo: (t) => `← Back to ${t}`, required: "required", notSet: "Not set", fillFirst: "Some required fields are empty", discard: "Discard the draft",
+    draftKept: "This draft is not saved. It stays while you open other settings, until this window closes.",
+    needRoles: (c) => `${c} does not have the roles this needs`, makeRoles: "Make the roles", makeRolesHint: "These roles are added to the label. Roles already there are not changed.", rolesFirst: "Make the roles to choose them here.",
+    roleWrites: (w) => (w.length ? `writes: ${w.join(", ")}` : "writes nothing"), rolesFor: (t) => `Add the roles of ${t}`, rolesForHint: "Check where each may write and whether it has a shell, then save.", rolesThere: "The needed roles are already there",
+    needAI: (c) => `${c} may use no AI yet`, needAIHint: "A role runs as an AI. Allow at least one in the compartment's settings.",
+    scopeUsed: "A compartment with an entry is included and cannot be taken off.", formsNext: "Settings to fill in after registering",
+    rolesMissing: "This form uses roles of the label", rolesMissingHint: "There are no roles yet. Make them in the compartment first.", openCompartments: "Open compartment settings",
     addEntry: "Add", entryName: "Name (letters, digits, - and _)", noEntryChoices: "There is no unused choice to add", badEntryName: "Use letters, digits, - and _ for the name", viewOnly: "View only", viewOnlyHint: "Start cpt-console gui at a terminal to set and accept from here.",
     accept: "Accept", loading: "Loading…", noResults: "Nothing found",
     theme: "Theme", style: "Design", density: "Density", comfortable: "Comfortable", compact: "Compact", accent: "Accent", scale: "Text size",
     behaviour: "Behaviour", locale: "Language", seconds: "Refresh every (s)", start: "Layout shown first", surface: "Extension that answers questions", noSurface: "(none: extensions' questions are answered at the terminal)",
     styleHint: "Kyberion's design style (KDS)", accentHint: "The default (#2f6fed) keeps the style's color",
     extPanels: "Extension panels", extViews: "View scripts", fileHint: "Comments are kept. Checked before it is saved.",
-    extSetup: "Extension registration", extSetupHint: "Register the panels your layouts use here. This writes only ext/console.toml; the program is not run while registering. Look at the change and accept it to make it effective.",
+    extSetup: "Extension registration", extSetupHint: "Register the panels your layouts use here. This writes only ext/console.toml; the program is not run while registering. Registering puts it in effect. If another change waits, you are shown it and accept it.",
     extUsedIn: "Used in", extNoUse: "Not used by a layout", extMissing: "Not registered", extWritten: "Written", extActive: "Active", extStatic: "Static panel", extProgram: "Program", pinChanged: "Program changed", pinMissing: "Program missing",
     editRegistration: "Edit this registration", registerThis: "Register this panel", noExtPanels: "No layout uses an extension panel yet",
     panelPresets: "Fill from a program found here", usePreset: "Use these values", manualPreset: "Type it manually",
@@ -166,7 +186,8 @@ export const SETTINGS_SEARCH = FIND;
 
 const TIER_ORDER = ["fast", "balanced", "deep"];
 
-export function openSettingsPage(E, want = "home", arg) {
+// `keep`: opened from a settings page, so what was typed there stays.
+export function openSettingsPage(E, want = "home", arg, keep = false) {
   L = W[E.S.desc?.config.locale === "en" ? "en" : "ja"];
   // The navigation, approval bar and home request the same data in one draw.
   // Share only synchronous reads. Later navigation and edits always recheck.
@@ -186,11 +207,17 @@ export function openSettingsPage(E, want = "home", arg) {
   const body = E.h("div", { class: "settings" });
   const stickyBar = E.h("div", { class: "settings-sticky-accept", hidden: true });
   const paneBody = E.h("div", { class: "settings-pane-body" });
-  const pane = E.h("div", { class: "settings-pane" }, stickyBar, paneBody);
+  const leftBar = E.h("div", { class: "settings-left", "aria-live": "polite", hidden: true });
+  const pane = E.h("div", { class: "settings-pane" }, stickyBar, leftBar, paneBody);
   const nav = E.h("nav", { class: "settings-nav", "aria-label": E.T.settings });
   const q = E.h("input", { type: "search", class: "kb-input settings-search", placeholder: L.search, "aria-label": L.search });
-  const go = (s, a) => { section = s; if (ADV_IDS.has(s)) showAdv = true; drawNav(); draw(s, a); refreshSticky(); };
-  const refreshSticky = () => {
+  // `back` ({section, arg, title}) is where a step on the way was opened from.
+  let back = null;
+  if (!keep) { drafts.clear(); opened.clear(); }
+  const go = (s, a, from = null) => { section = s; arg = a; back = from; if (ADV_IDS.has(s)) showAdv = true; drawNav(); draw(s, a); refreshSticky(false); };
+  // `changed`: something was saved or accepted, so what stands is asked again.
+  const refreshSticky = (changed = true) => {
+    if (changed) standing = null;
     read("/api/operator").then((op) => {
       pendingStatus = op.status;
       pendingPerson = !!op.person;
@@ -198,10 +225,37 @@ export function openSettingsPage(E, want = "home", arg) {
       stickyBar.hidden = !bar;
       stickyBar.replaceChildren(...(bar ? [bar] : []));
       drawNav();
+      return drawLeft();
     }).catch(() => {
       stickyBar.hidden = true;
       stickyBar.replaceChildren();
     });
+  };
+  // What was begun and is not usable yet: set up in one go, or the way to its next step. On
+  // the forms' own page each form says its steps, so only the first is offered there.
+  // Each answer takes cpt several processes: asked once, and again after a change.
+  let standing = null;
+  const drawLeft = async () => {
+    const at = section;
+    const none = () => ({});
+    const of = JSON.stringify(pendingStatus);
+    if (standing?.of !== of) standing = { of, got: Promise.all([read("/api/forms").catch(none), read("/api/forms/available").catch(none), read("/api/extensions").catch(none)]) };
+    const [forms, available, exts] = await standing.got;
+    if (at !== section) return;
+    const items = unfinished({ forms: forms.items, available: available.items, panels: exts.panels, pending: [...pendingFiles(pendingStatus)], drafts: [...drafts.keys()] });
+    const ready = pendingPerson && pendingStatus?.accepted !== false;
+    const quickOf = (x) => (ready && !(forms.items || []).some((f) => f.form.file === x.file && drafts.has(f.name))
+      ? (available.items || []).find((a) => a.settings_file === x.file && canQuick(a)) : null);
+    const shown = items.filter((x) => at !== "devices" || quickOf(x));
+    leftBar.hidden = !shown.length;
+    leftBar.replaceChildren(...shown.map((x) => {
+      const quick = quickOf(x);
+      const c = E.callout("info", L.leftTitle(said(E, x.title), x.left), quick ? L.quickHint : L.leftNext(x.installed && x.step === "install" ? L.updateForm : L[STEP_WORDS[x.step]]));
+      c.append(E.h("div", { class: "row" },
+        quick ? E.btn(L.quick, "primary", () => quickSetup(E, quick, () => { refreshSticky(); draw(section, arg); }), { small: true }) : null,
+        at === "devices" ? null : E.btn(L.leftGo, quick ? "ghost" : "primary", () => go("devices", { file: x.file }), { small: true })));
+      return c;
+    }));
   };
   const drawNav = () => {
     const term = q.value.trim().toLowerCase();
@@ -259,7 +313,7 @@ export function openSettingsPage(E, want = "home", arg) {
   q.addEventListener("input", drawNav);
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") { const b = nav.querySelector("button"); if (b) b.click(); } });
   const draw = (s, a) => {
-    paneBody.replaceChildren();
+    paneBody.replaceChildren(...(back ? [E.h("div", { class: "row" }, E.btn(L.backTo(back.title), "secondary", () => go(back.section, back.arg), { small: true }))] : []));
     const again = () => { refreshSticky(); draw(s, a); };
     if (s.startsWith("kit:")) return paneBody.append(E.kitPane({ kit: s.slice(4), compartment: E.S.compartment, inSettings: true }));
     const parts = { home, ai, compartments, connectors, devices, look, layouts: () => E.layoutEditor(), keys, operator: () => E.operatorEditor(typeof a === "string" ? a : a?.file), file, ext };
@@ -417,7 +471,7 @@ function home(E, _a, again, go, read) {
     const kitGroup = group(E, L.kitsTitle, comp ? `${L.compartment}: ${comp}` : null,
       kits.error ? E.callout("warning", L.kitsTitle, said(E, { ja: "キット一覧を取得できません。", en: "Kit list unavailable." })) : items.length ? E.h("div", { class: "home-cards" }, cards, items.length > 4 ? E.btn(L.openKits, "ghost", () => { E.$("modal").close(); E.openKits(); }) : null)
         : E.kb("ui:empty-state", { title: L.noKits, description: L.noKitsHint }));
-    const pending = op.error ? E.callout("warning", L.pending, said(E, { ja: "承認状況を取得できません。", en: "Approval status unavailable." })) : acceptCallout(E, op.status, op.person, again);
+    const pending = op.error ? E.callout("warning", L.pending, said(E, { ja: "承認状況を取得できません。", en: "Approval status unavailable." })) : null;
     const checks = [];
     if (llms.error || exts.error || guide.error || guide.problem || op.error || kits.error) {
       checks.push({ title: said(E, { ja: "一部の確認が完了していません。設定を確認して再度開いてください。", en: "Some checks failed. Review your settings and reopen this page." }), tone: "warning" });
@@ -451,11 +505,12 @@ function home(E, _a, again, go, read) {
         step(hasUsableAI, L.stepAI, L.stepAIHint, "ai"),
         step(hasExtensions, L.stepExtension, L.stepExtensionHint, "ext")));
     rest.replaceChildren(
-      ...[startGroup].filter(Boolean),
+      ...[startGroup,
       kitGroup,
-      group(E, L.pending, null, pending || E.kb("ui:text", { text: L.nothingPending, variant: "muted" })),
+      // What waits is said once, at the top of the settings.
+      pending || op.status?.accepted !== false ? group(E, L.pending, null, pending || E.kb("ui:text", { text: L.nothingPending, variant: "muted" })) : null,
       group(E, L.checks, null, checks.length ? E.h("ul", { class: "checks-list" }, checks.map((c) => E.h("li", { "data-tone": c.tone }, E.h("strong", { text: c.title }), c.meta ? E.h("span", { text: c.meta }) : null,
-        c.meta ? E.btn(L.ai, "ghost", () => go("ai"), { small: true }) : null))) : E.kb("ui:text", { text: L.allGood, variant: "muted" })));
+        c.meta ? E.btn(L.ai, "ghost", () => go("ai"), { small: true }) : null))) : E.kb("ui:text", { text: L.allGood, variant: "muted" }))].filter(Boolean));
   });
   return wrap;
 }
@@ -575,7 +630,7 @@ function ai(E, _a, again) {
     const wOut = E.field("ui:text-field", { label: L.output, placeholder: "128000", disabled: ro });
     const builtins = conns.filter((x) => x.builtin).map((x) => x.name);
     wrap.replaceChildren(
-      ...[acceptCallout(E, st, r.person, again), ro ? viewOnly(E) : null, r.error ? E.callout("danger", r.error) : null].filter(Boolean),
+      ...[ro ? viewOnly(E) : null, r.error ? E.callout("danger", r.error) : null].filter(Boolean),
       group(E, L.machine, null, machine),
       group(E, L.contracts, [L.contractsHint, builtins.length ? `${L.builtinNote}: ${builtins.join(", ")}` : ""].filter(Boolean).join("\n"),
         E.h("div", { class: "cards" }, conns.filter((x) => !x.builtin).map(contract)), fresh),
@@ -762,8 +817,10 @@ function connectors(E, arg, again, go) {
 
 function compartments(E, want, again) {
   const wrap = E.h("div", {}, loading(E));
-  E.api("GET", "/api/labels").then((r) => {
+  Promise.all([E.api("GET", "/api/labels"), E.api("GET", "/api/forms").catch(() => ({})), E.api("GET", "/api/forms/available").catch(() => ({}))]).then(([r, installed, available]) => {
     const ro = !r.person;
+    // The roles the projects' forms say their programs need, one offer per settings file.
+    const offers = new Map([...(available.items || []).map((f) => [f.settings_file, f]), ...(installed.items || []).map((f) => [f.form.file, f.form])].filter(([, f]) => f.roles?.length));
     const items = r.items || [];
     const kinds = Object.fromEntries((r.names || []).map((n) => [n.name, n.kind]));
     let cur = items.find((l) => l.compartment === want) || items.find((l) => l.compartment === E.S.compartment) || items.find((l) => l.compartment !== "common") || items[0];
@@ -830,16 +887,13 @@ function compartments(E, want, again) {
         group(E, L.allow, L.allowHint, allowBox, extraAllow.el),
         group(E, L.roles, L.rolesHint, roleList, E.h("div", { class: "row" },
           E.btn(`＋ ${L.addRole}`, "secondary", () => { roles.push({ name: "", shell: false }); drawRoles(); }, { disabled: ro }),
-          E.btn(L.deskRoles, "ghost", () => {
-            const llm = llmNames()[0];
-            const llms = llm ? [llm] : null;
-            let added = false;
-            if (!roles.some((x) => x.name === "coordinator")) { roles.push({ name: "coordinator", llms, connections: [], write: [], shell: false }); added = true; }
-            if (!roles.some((x) => x.name === "writer")) { roles.push({ name: "writer", llms, connections: [], write: ["work"], shell: false }); added = true; }
-            if (!added) E.toast(L.deskRolesHint);
+          ...[...offers.values()].map((f) => E.btn(L.rolesFor(said(E, f.title)), "secondary", () => {
+            const add = f.roles.filter((x) => !roles.some((y) => y.name === x.name));
+            if (!add.length) return E.toast(L.rolesThere);
+            roles.push(...add.map((x) => ({ name: x.name, llms: null, connections: [], write: x.write, shell: x.shell === true })));
             drawRoles();
-          }, { disabled: ro, small: true }),
-          E.kb("ui:text", { text: L.deskRolesHint, variant: "caption" }))),
+          }, { disabled: ro, small: true })),
+          offers.size ? E.kb("ui:text", { text: L.rolesForHint, variant: "caption" }) : null)),
         E.h("div", { class: "row end" }, E.btn(L.save, "primary", () => save({ allow: [...allow, ...list(extraAllow.get())], roles: collect() }), { disabled: ro })),
         E.kb("ui:disclosure", { summary: L.raw }, raw.el, E.h("div", { class: "row end" }, E.btn(L.save, "primary", () => save({ text: raw.input.value }), { disabled: ro }))));
     };
@@ -860,24 +914,27 @@ function devices(E, arg, again, go) {
   ]).then(([r, llms, labels, available, op]) => {
     const ro = !r.person;
     const choices = {
+      ...labelChoices(labels),
       agents: (llms.agents?.items || []).map((a) => a.name),
       llms: (llms.connections || []).filter((c) => c.kind === "llm").map((c) => c.name),
       connections: (llms.connections || []).map((c) => c.name),
       compartments: E.S.desc.compartments || [],
-      "compartment-folders": (labels.items || []).filter((l) => l.compartment !== "common" && l.folder).map((l) => ({ value: l.folder, label: `${l.compartment}: ${l.folder}` })),
       efforts: [...new Set((llms.agents?.items || []).flatMap((a) => a.efforts || []))],
       models: [...new Set((llms.agents?.items || []).flatMap((a) => (a.models || []).map((m) => m.model)))],
-      roles: (labels.items || []).flatMap((l) => (l.label?.roles || []).filter((x) => x.name).map((x) => ({ value: x.name, label: `${x.name} — ${l.compartment}`, compartment: l.compartment }))),
-      channels: (labels.items || []).flatMap((l) => (l.label?.channel || []).filter(Boolean).map((x) => ({ value: x, label: `${x} — ${l.compartment}`, compartment: l.compartment }))),
-      intakes: (labels.items || []).flatMap((l) => (l.label?.intake || []).filter(Boolean).map((x) => ({ value: x, label: `${x} — ${l.compartment}`, compartment: l.compartment }))),
     };
+    const noAI = withoutAI(labels);
+    const updates = new Map((available.items || []).filter((f) => f.state === "update-available").map((f) => [f.settings_file, f]));
+    const install = (f) => E.saveSetting("POST", "/api/forms/install", { project: f.project, sha256: f.sha256 }, again);
+    const ctx = { updates, install, choices, noAI, pending: [...pendingFiles(op.status)], accepted: r.accepted !== false, person: !ro, again, go };
     const voiceNote = E.callout(E.S.desc.voice ? "success" : "info", E.S.desc.voice ? L.voiceOn : L.voiceOff);
     if (!E.S.desc.voice) voiceNote.append(E.h("div", { class: "row" }, E.btn(L.extSetup, "primary", () => go("ext"), { small: true })));
     const voice = group(E, L.voice, null, voiceNote);
     const wantedFile = typeof arg === "object" ? arg?.file : null;
-    const forms = (r.items || []).map((f) => formCard(E, f, choices, ro || r.accepted === false, again, go, f.form?.file === wantedFile));
+    const forms = (r.items || []).map((f) => formCard(E, f, ctx, f.form?.file === wantedFile));
     const stateWord = { "not-installed": L.formNotInstalled, current: L.formCurrent, "update-available": L.formUpdate, "asset-missing": L.formAssetMissing, "registration-conflict": L.formConflict };
-    const allCandidates = available.items || [];
+    // A form already in is above, with its update; here is only what can still be put in.
+    const shown = new Set((r.items || []).map((f) => f.form.file));
+    const allCandidates = (available.items || []).filter((f) => f.state !== "current" && !(f.state === "update-available" && shown.has(f.settings_file)));
     const wantedCandidates = wantedFile ? allCandidates.filter((f) => f.settings_file === wantedFile) : [];
     const candidates = (wantedCandidates.length ? wantedCandidates : allCandidates).map((f) => {
       if (f.error) return E.h("div", { class: "expander" }, E.callout("warning", String(f.path || L.availableForms), String(f.error)));
@@ -885,19 +942,18 @@ function devices(E, arg, again, go) {
       const blocked = f.state === "current" || f.state === "registration-conflict";
       return E.h("div", { class: "expander" },
         E.h("div", { class: "row" }, E.h("strong", { text: title }), E.kb("ui:badge", { label: stateWord[f.state] || f.state, tone: f.state === "current" ? "success" : "neutral" }),
-          E.h("span", { style: { "margin-left": "auto" } }, E.btn(L.installForm, "secondary", async () => {
-            await E.saveSetting("POST", "/api/forms/install", { project: f.project, sha256: f.sha256 }, again);
-          }, { small: true, disabled: ro || blocked }))),
+          E.h("span", { style: { "margin-left": "auto" } }, canQuick(f) && ctx.accepted ? E.btn(L.quick, "primary", () => quickSetup(E, f, again), { small: true, disabled: ro || blocked }) : null,
+            E.btn(L.installForm, "secondary", () => install(f), { small: true, disabled: ro || blocked }))),
+        f.state === "not-installed" ? stepsBar(E, setupSteps({ installed: false, file: f.settings_file, pending: ctx.pending })) : null,
         E.kb("ui:text", { text: `${f.settings_file} — ${f.path}`, variant: "caption" }),
         f.description ? E.kb("ui:text", { text: said(E, f.description), variant: "caption" }) : null);
     });
     wrap.replaceChildren(...[
-      acceptCallout(E, op.status, r.person, again),
       voice,
       ...(r.problems || []).map((p) => E.callout("danger", p)),
       available.error ? E.callout("warning", String(available.error)) : null,
-      group(E, L.forms, L.formsHint, forms.length ? E.h("div", { class: "cards" }, forms) : E.kb("ui:text", { text: L.noForms, variant: "muted" })),
-      candidates.length ? group(E, L.availableForms, L.availableFormsHint, E.h("div", { class: "cards" }, candidates)) : null,
+      group(E, L.forms, L.formsHint, forms.length ? E.h("div", { class: "forms-list" }, forms) : E.kb("ui:text", { text: L.noForms, variant: "muted" })),
+      candidates.length ? group(E, L.availableForms, L.availableFormsHint, E.h("div", { class: "forms-list" }, candidates)) : null,
     ].filter(Boolean));
   }).catch((e) => wrap.replaceChildren(E.callout("danger", e.message)));
   return wrap;
@@ -905,97 +961,277 @@ function devices(E, arg, again, go) {
 
 const said = (E, v) => (v && typeof v === "object" ? v[E.S.desc?.config.locale === "en" ? "en" : "ja"] || v.ja || v.en || "" : v || "");
 
+// What a form's fields may choose from the labels, each with its compartment.
+function labelChoices(labels) {
+  const items = labels.items || [];
+  const named = (names) => items.flatMap((l) => (names(l) || []).filter(Boolean).map((x) => ({ value: x, label: `${x} — ${l.compartment}`, compartment: l.compartment })));
+  return {
+    "compartment-folders": items.filter((l) => l.compartment !== "common" && l.folder).map((l) => ({ value: l.folder, label: `${l.compartment}: ${l.folder}`, compartment: l.compartment })),
+    roles: named((l) => (l.label?.roles || []).map((x) => x.name)),
+    channels: named((l) => l.label?.channel),
+    intakes: named((l) => l.label?.intake),
+  };
+}
+// The compartments whose label allows no AI (nothing is said when cpt did not answer).
+function withoutAI(labels) {
+  const kinds = Object.fromEntries((labels.names || []).map((n) => [n.name, n.kind]));
+  return labels.names ? (labels.items || []).filter((l) => l.label && !(l.label.allow || []).some((n) => kinds[n] === "llm")).map((l) => l.compartment) : [];
+}
+
+// A form that needs nothing decided but the compartments it is used in.
+const canQuick = (a) => !a.error && a.state !== "registration-conflict" && a.form && quickValues(a.form, a.settings, [], {}) !== null;
+
+// An extension set up in one go: choose the compartments, see what is written, and accept.
+async function quickSetup(E, a, after) {
+  const title = said(E, a.title) || a.project;
+  const fail = (e) => E.toast(`${L.notSaved}: ${e}`, "bad");
+  try {
+    const [labels, exts] = await Promise.all([E.api("GET", "/api/labels"), E.api("GET", "/api/extensions")]);
+    const choices = labelChoices(labels), noAI = withoutAI(labels);
+    const all = (labels.items || []).filter((l) => l.compartment !== "common" && !l.error).map((l) => l.compartment);
+    const usable = all.filter((c) => !noAI.includes(c) && quickValues(a.form, a.settings, [c], choices));
+    if (!usable.length) return E.toast(L.quickNone, "bad");
+    const ask = { project: a.project, sha256: a.sha256 };
+    const plan = await E.api("POST", "/api/forms/setup", { ...ask, compartments: usable, check: true });
+    if (!plan.roles) return fail((plan.problems || []).join(" / "));
+    const scopes = a.settings?.values?.cpt?.scopes || [];
+    const before = [scopes.filter((c) => usable.includes(c)), usable.filter((c) => c === E.S.compartment), usable.slice(0, 1)].find((x) => x.length);
+    const chosen = new Set(before);
+    const there = new Set((exts.panels || []).filter((p) => p.state !== "missing").map((p) => p.name));
+    const panels = (exts.presets || []).filter((p) => p.kind === "panel" && programOf(p) === `cpt-${a.project}` && !there.has(p.name))
+      .map((p) => ({ name: p.name, title: panelTitle(p), program: p.program, args: p.args || [], timeout: p.timeout || 120 }));
+    // The program that draws its panels is not on this machine: settings alone show nothing.
+    const absent = (exts.not_found || []).includes(`cpt-${a.project}`) && !(exts.panels || []).some((p) => p.state !== "missing" && programOf(p) === `cpt-${a.project}`);
+    const roleLine = (r) => `${r.name} — ${[said(E, r.title), L.roleWrites(r.write), r.shell ? L.roleShellOn : L.roleShellOff].filter(Boolean).join(" · ")}`;
+    const will = E.h("ul", { "aria-live": "polite" });
+    const draw = () => will.replaceChildren(...[
+      ...plan.roles.filter((r) => chosen.has(r.compartment)).map((r) => E.h("li", {}, L.quickRole(r.compartment), r.widens ? E.h("div", { class: "muted", text: `${L.widens}: ${r.widens}` }) : null,
+        E.h("ul", {}, a.form.roles.map((x) => E.h("li", { text: roleLine(x) }))))),
+      a.state === "current" ? null : E.h("li", { text: L.quickForm }),
+      E.h("li", { text: L.quickSettings(a.settings_file) }),
+      panels.length ? E.h("li", { text: L.quickPanels(panels.map((p) => p.title).join(", ")) },
+        E.h("ul", {}, panels.map((p) => E.h("li", { class: "mono", text: [p.program, ...p.args].join(" ") })))) : null,
+      absent ? E.h("li", { text: L.quickAbsent(`cpt-${a.project}`) }) : null].filter(Boolean));
+    draw();
+    const checks = E.h("div", { class: "checks" }, all.map((c) => E.field("ui:checkbox", { label: noAI.includes(c) ? `${c}（${L.quickNoAI}）` : c, value: chosen.has(c), disabled: !usable.includes(c) },
+      (on) => { on ? chosen.add(c) : chosen.delete(c); draw(); }).el));
+    const yes = await E.modalStack(`${L.quick}: ${title}`, [E.kb("ui:text", { text: L.quickHint, variant: "caption" }), E.h("strong", { text: L.quickIn }), checks, E.h("strong", { text: L.quickWill }), will],
+      () => (chosen.size ? true : (E.toast(L.quickPick, "bad"), undefined)), { label: L.quickRun, variant: "primary" });
+    if (!yes) return;
+    const compartments = [...chosen];
+    const r = await E.api("POST", "/api/forms/setup", { ...ask, compartments, values: quickValues(a.form, a.settings, compartments, choices), if_sha256: a.settings?.sha256 || "", panels, widen: true });
+    const saved = await E.settled(r, absent ? L.quickAbsent(`cpt-${a.project}`) : L.quickDone(title));
+    await E.reload();
+    if (saved) E.refreshAll();
+    after();
+  } catch (e) { fail(e.message); after(); }
+}
+
+const STEP_WORDS = { install: "setupInstall", allow: "setupAllow", fill: "setupFill", accept: "setupAccept" };
+// The way from a form to settings in effect, the same for every project's form.
+function stepsBar(E, steps) {
+  return E.h("ol", { class: "setup-steps" }, steps.map((s, i) => E.h("li", { "data-done": String(s.done), "aria-current": s.now ? "step" : undefined },
+    E.h("span", { class: "setup-step-mark", "aria-hidden": "true", text: s.done ? "✓" : String(i + 1) }), L[STEP_WORDS[s.id]])));
+}
+
+// What was typed and not saved, by form: opening another page of the settings (to make a
+// role) and coming back does not lose it. It goes with the window.
+const drafts = new Map();
+// The forms being worked on stay open through saving and accepting.
+const opened = new Set();
+
 // A form drawn from its schema: values in, values out. cpt (and the project) decide what holds.
-function formCard(E, f, choices, ro, again, go, open = false) {
-  const values = JSON.parse(JSON.stringify(f.values || {}));
-  const chip = E.h("span", {}, stateChip(E, "effective"));
-  const fields = (schema, obj, path) => {
+function formCard(E, f, ctx, open = false) {
+  const { choices, again, go } = ctx;
+  const { schema } = f.form;
+  const ro = !ctx.person || !ctx.accepted;
+  const title = said(E, f.form.title);
+  const roles = formRoles(f.form);
+  const kept = drafts.get(f.name);
+  if (open) opened.add(f.name);
+  // The draft keeps the sha256 it was read with: a file changed meanwhile is refused on save.
+  const draft = kept || { values: JSON.parse(JSON.stringify(f.values || {})), sha256: f.sha256 || "", scopes: new Set() };
+  const values = draft.values;
+  const rolesOf = (c) => (choices.roles || []).filter((x) => x.compartment === c).map((x) => x.value);
+  const chip = E.h("span", {});
+  const steps = E.h("div", {});
+  const note = E.h("div", { "aria-live": "polite" });
+  const body = E.h("div", { class: "settings-pane-body" });
+  const drawState = () => {
+    const changed = drafts.has(f.name);
+    const set = isSet(f);
+    if (f.error) {
+      chip.replaceChildren(E.kb("ui:badge", { label: L.unread, tone: "neutral" }));
+      steps.replaceChildren(...(ctx.person ? [] : [E.kb("ui:text", { text: L.unreadHint, variant: "caption" })]));
+      dropDraft.hidden = !changed;
+      return;
+    }
+    const now = setupSteps({ installed: true, set, draft: changed, file: f.form.file, pending: ctx.pending, outdated: !!newer });
+    chip.replaceChildren(changed || set ? stateChip(E, changed ? "draft" : ctx.pending.includes(f.form.file) ? "waiting" : "effective") : E.kb("ui:badge", { label: L.notSet, tone: "neutral" }));
+    steps.replaceChildren(now.some((x) => x.now) ? stepsBar(E, now) : E.kb("ui:text", { text: `✓ ${L.setupDone}`, variant: "caption" }));
+    dropDraft.hidden = !changed;
+  };
+  const touch = () => { drafts.set(f.name, draft); opened.add(f.name); note.replaceChildren(); drawState(); };
+  const back = { section: "devices", arg: { file: f.form.file }, title };
+  const newer = ctx.updates.get(f.form.file);
+  let update = null;
+  if (newer) {
+    update = E.callout("info", L.formOld, L.formOldHint);
+    update.append(E.h("div", { class: "row" }, E.btn(L.updateForm, "primary", () => { opened.add(f.name); ctx.install(newer); }, { small: true, disabled: ro })));
+  }
+  const dropDraft = E.btn(L.discard, "ghost", () => { drafts.delete(f.name); again(); });
+  dropDraft.title = L.draftKept;
+
+  // What an entry needs of its compartment before it can work: an AI it may use, and roles.
+  const needs = (entrySchema, entry, c) => {
+    if (!roles.length) return [];
     const out = [];
-    const ordered = Object.entries(schema.properties || {}).sort((a, b) => (a[1]["x-order"] ?? 500) - (b[1]["x-order"] ?? 500));
+    if (ctx.noAI.includes(c)) {
+      const w = E.callout("warning", L.needAI(c), L.needAIHint);
+      w.append(E.h("div", { class: "row" }, E.btn(L.openCompartments, "secondary", () => go("compartments", c, back), { small: true })));
+      out.push(w);
+    }
+    const lacking = roles.filter((x) => !rolesOf(c).includes(x.name));
+    if (lacking.length) {
+      const lines = () => E.h("ul", {}, lacking.map((x) => E.h("li", {}, E.h("strong", { text: x.name }),
+        ` — ${[said(E, x.title), L.roleWrites(x.write), x.shell ? L.roleShellOn : L.roleShellOff].filter(Boolean).join(" · ")}`)));
+      const make = async () => {
+        const path = `/api/forms/${encodeURIComponent(f.name)}/roles`;
+        try {
+          let r = await E.api("POST", path, { compartment: c });
+          if (!r.saved && r.widens) {
+            const yes = await E.modalStack(`${L.makeRoles}: ${c}`, [E.callout("warning", `${L.widens}: ${r.widens}`, L.makeRolesHint), lines()], () => true, { label: L.makeRoles, variant: "primary" });
+            if (!yes) return;
+            r = await E.api("POST", path, { compartment: c, widen: true });
+          }
+          if (!r.saved && !r.already) return E.toast(`${L.notSaved}: ${[...(r.problems || []), ...(r.conflicts || []).map((x) => (typeof x === "string" ? x : JSON.stringify(x)))].join(" / ")}`, "bad");
+          fillEntry(entrySchema, entry, c, choices, roles, [...rolesOf(c), ...lacking.map((x) => x.name)]);
+          touch();
+          E.toast(L.labelSaved);
+          await E.reload();
+          again();
+        } catch (e) { E.toast(e.message, "bad"); }
+      };
+      const w = E.callout("warning", L.needRoles(c), L.makeRolesHint);
+      w.append(lines(), E.h("div", { class: "row" }, E.btn(L.makeRoles, "primary", make, { small: true, disabled: ro })));
+      out.push(w);
+    }
+    return out;
+  };
+
+  const addEntry = async (table, s, byCompartment) => {
+    const source = s["x-entry-choices-from"] ? choices[s["x-entry-choices-from"]] || [] : null;
+    const free = (source || []).map(choiceOf).filter((o) => o.value && table[o.value] == null);
+    if (source && !free.length) return E.toast(L.noEntryChoices, "bad");
+    const pick = source
+      ? E.field("ui:select", { label: L.entryName, value: (free.find((o) => o.value === E.S.compartment) || free[0]).value, options: free })
+      : E.field("ui:text-field", { label: L.entryName, required: true });
+    const n = await E.modalStack(L.addEntry, pick.el, () => pick.get().trim(), { label: L.addEntry, variant: "primary" });
+    if (!n) return;
+    if (!/^[A-Za-z0-9_-]+$/.test(n)) return E.toast(L.badEntryName, "bad");
+    putEntries(table, s, [n], byCompartment);
+  };
+  const putEntries = (table, s, names, byCompartment) => {
+    for (const n of names) {
+      table[n] = {};
+      if (byCompartment) fillEntry(s.additionalProperties, table[n], n, choices, roles, rolesOf(n));
+    }
+    followScopes(schema, values, draft.scopes);
+    touch(); drawBody();
+  };
+  // Scopes without a single entry: said where the entries go, with a way to add them.
+  const noEntries = (k, s, table) => {
+    const none = entryless(schema, values, f.others);
+    if (none?.table !== k) return null;
+    const c = E.callout("warning", L.noEntries(said(E, s.title) || k), L.noEntriesHint(none.compartments.join(", ")));
+    const known = none.compartments.filter((n) => (choices.compartments || []).includes(n));
+    if (known.length) c.append(E.h("div", { class: "row" }, E.btn(L.addThese, "primary", () => putEntries(table, s, known, true), { small: true, disabled: ro })));
+    return c;
+  };
+  const fields = (sub, obj, path, compartment = null) => {
+    const out = [];
+    const ordered = Object.entries(sub.properties || {}).sort((a, b) => (a[1]["x-order"] ?? 500) - (b[1]["x-order"] ?? 500));
     for (const [k, s] of ordered) {
-      const label = said(E, s.title) || k;
+      const label = `${said(E, s.title) || k}${(sub.required || []).includes(k) ? `（${L.required}）` : ""}`;
       const help = said(E, s.description) || undefined;
-      const v = obj[k];
       if (s.type === "object" && s.additionalProperties) {
         obj[k] = obj[k] || {};
-        const box = E.h("div", { class: "cards" });
-        const drawMap = () => box.replaceChildren(...Object.keys(obj[k]).filter((n) => obj[k][n] !== null).map((n) => E.h("div", { class: "expander" }, E.kb("ui:disclosure", { summary: `${label}: ${n}`, open: true },
-          ...fields(s.additionalProperties, (obj[k][n] = obj[k][n] || {}), `${path}${k}.${n}.`),
-          E.h("div", { class: "row end" }, E.btn(L.remove, "ghost", () => { obj[k][n] = null; drawMap(); }, { disabled: ro }))))),
-        E.h("div", { class: "row" }, E.btn(`＋ ${L.addEntry}`, "secondary", async () => {
-          const choiceSource = s["x-entry-choices-from"] ? choices[s["x-entry-choices-from"]] || [] : null;
-          const entryChoices = (choiceSource || []).map(choiceOf).filter((o) => o.value && obj[k][o.value] == null);
-          let n = null;
-          if (choiceSource) {
-            if (!entryChoices.length) { E.toast(L.noEntryChoices, "bad"); return; }
-            const pick = E.field("ui:select", { label: L.entryName, value: entryChoices[0].value, options: entryChoices });
-            n = await E.modalStack(L.addEntry, pick.el, () => pick.get().trim(), { label: L.addEntry, variant: "primary" });
-          } else {
-            const typed = E.field("ui:text-field", { label: L.entryName, required: true });
-            n = await E.modalStack(L.addEntry, typed.el, () => typed.get().trim(), { label: L.addEntry, variant: "primary" });
-          }
-          if (!n) return;
-          if (!/^[A-Za-z0-9_-]+$/.test(n)) { E.toast(L.badEntryName, "bad"); return; }
-          obj[k][n] = {}; drawMap();
-        }, { disabled: ro })));
-        drawMap();
-        out.push(group(E, label, help, box));
+        const byCompartment = path === "" && compartmentTables(schema).includes(k);
+        const entries = Object.keys(obj[k]).filter((n) => obj[k][n] !== null).map((n) => {
+          const entry = (obj[k][n] = obj[k][n] || {});
+          return E.h("div", { class: "expander" }, E.kb("ui:disclosure", { summary: `${said(E, s.title) || k}: ${n}`, open: true },
+            ...(byCompartment ? needs(s.additionalProperties, entry, n) : []),
+            ...fields(s.additionalProperties, entry, `${path}${k}.${n}.`, byCompartment ? n : compartment),
+            E.h("div", { class: "row end" }, E.btn(L.remove, "ghost", () => { obj[k][n] = null; followScopes(schema, values, draft.scopes); touch(); drawBody(); }, { disabled: ro }))));
+        });
+        out.push(group(E, label, help, E.h("div", { class: "forms-list" }, byCompartment ? noEntries(k, s, obj[k]) : null, entries,
+          E.h("div", { class: "row" }, E.btn(`＋ ${L.addEntry}`, "secondary", () => addEntry(obj[k], s, byCompartment), { disabled: ro })))));
       } else if (s.type === "object") {
         obj[k] = obj[k] || {};
-        const inner = fields(s, obj[k], `${path}${k}.`);
+        const inner = fields(s, obj[k], `${path}${k}.`, compartment);
         out.push(s["x-collapsed"] === true
           ? E.kb("ui:disclosure", { summary: label }, help ? E.kb("ui:text", { text: help, variant: "caption" }) : null, ...inner)
           : group(E, label, help, ...inner));
       } else {
-        out.push(row(E, label, input(E, s, v, ro, (x) => { obj[k] = x; }, choices, `${path}${k}`), help, s.type === "array"));
+        const from = s["x-choices-from"];
+        const options = s.enum || (from ? scopedChoices(choices[from], compartment, k, from, roles) : null);
+        const locked = `${path}${k}` === "cpt.scopes" ? usedCompartments(schema, values) : [];
+        const control = from === "roles" && roles.length && !options.length && isUnset(obj[k])
+          ? E.kb("ui:text", { text: L.rolesFirst, variant: "muted" })
+          : input(E, s, obj[k], ro, (x) => { obj[k] = x; touch(); }, options, locked);
+        out.push(row(E, label, control, [help, locked.length ? L.scopeUsed : null].filter(Boolean).join(" ") || undefined, s.type === "array" || s["x-path"] === true));
       }
     }
     return out;
   };
-  const body = fields(f.form.schema, values, "");
+  const drawBody = () => body.replaceChildren(...fields(schema, values, ""));
   const save = async () => {
+    const empty = missing(schema, values, (s, k) => said(E, s.title) || k);
+    const refuse = (head, lines) => { note.replaceChildren(E.callout("danger", head, lines.join("\n"))); note.scrollIntoView({ block: "nearest" }); };
+    if (empty.length) return refuse(L.fillFirst, empty.map((x) => x.join(" › ")));
+    const none = entryless(schema, values, f.others);
+    if (none) { drawBody(); return refuse(L.noEntries(said(E, schema.properties[none.table].title) || none.table), [L.noEntriesHint(none.compartments.join(", "))]); }
     try {
-      const r = await E.api("PUT", `/api/forms/${encodeURIComponent(f.name)}`, { values, if_sha256: f.sha256 || "" });
-      if (!r.saved) return E.toast(`${L.notSaved}: ${(r.problems || []).join(" / ")}`, "bad");
-      chip.replaceChildren(stateChip(E, "waiting"));
-      E.toast(r.accept ? L.savedWaiting : L.saved);
-      setTimeout(again, 600);
-    } catch (e) { E.toast(e.message, "bad"); }
+      const r = await E.api("PUT", `/api/forms/${encodeURIComponent(f.name)}`, { values, if_sha256: draft.sha256 });
+      if (!r.saved && !r.written) return refuse(L.notSaved, r.problems || []);
+      if (await E.settled(r)) drafts.delete(f.name);
+      await E.reload();
+      again();
+    } catch (e) { refuse(L.notSaved, [e.message]); }
   };
   const usesChoice = (x, name) => x && typeof x === "object" && (x["x-choices-from"] === name || Object.values(x).some((v) => usesChoice(v, name)));
-  const rolesMissing = usesChoice(f.form.schema, "roles") && !(choices.roles || []).length;
+  // A form that does not say its roles can only point at where roles are made.
   let roleHelp = null;
-  if (rolesMissing) {
+  if (!roles.length && usesChoice(schema, "roles") && !(choices.roles || []).length) {
     roleHelp = E.callout("warning", L.rolesMissing, L.rolesMissingHint);
-    roleHelp.append(E.h("div", { class: "row" }, E.btn(L.openCompartments, "secondary", () => go("compartments"), { small: true })));
+    roleHelp.append(E.h("div", { class: "row" }, E.btn(L.openCompartments, "secondary", () => go("compartments", undefined, back), { small: true })));
   }
-  const openForSetup = open || rolesMissing || Object.keys(values).length === 0;
-  return E.h("div", { class: "expander" }, E.kb("ui:disclosure", { summary: `${said(E, f.form.title)} — ${f.form.file}`, open: openForSetup },
-    f.error ? E.callout("warning", String(f.error)) : null,
+  drawState(); drawBody();
+  return E.h("div", { class: "expander" }, E.kb("ui:disclosure", { summary: `${title} — ${f.form.file}`, open: opened.has(f.name) || (!f.error && Object.keys(f.values || {}).length === 0) },
+    steps, update,
+    f.error && ctx.person ? E.callout("warning", String(f.error)) : null,
+    ctx.person && !ctx.accepted ? E.callout("info", L.setupBlocked) : null,
     f.form.description ? E.kb("ui:text", { text: said(E, f.form.description), variant: "caption" }) : null,
     roleHelp,
-    ...body,
-    E.h("div", { class: "row end" }, chip, E.btn(L.save, "primary", save, { disabled: ro }))));
+    body, note,
+    E.h("div", { class: "row end" }, chip, dropDraft, E.btn(L.saveOn, "primary", save, { disabled: ro }))));
 }
+const isUnset = (v) => v == null || v === "" || (Array.isArray(v) && !v.length);
 
-function input(E, s, v, ro, set, choices, path = "") {
-  const from = s["x-choices-from"] ? choices[s["x-choices-from"]] || [] : null;
-  const namedCompartments = new Set((choices.compartments || []).map((o) => choiceOf(o).value));
-  const compartment = path.split(".").find((part) => namedCompartments.has(part));
-  const scoped = (opts) => (opts && compartment ? opts.filter((o) => !o || typeof o !== "object" || !o.compartment || o.compartment === compartment) : opts);
-  const opts = scoped(s.enum || from);
+// One field. `opts` are its choices, already narrowed to where it is; `locked` ones stay on.
+function input(E, s, v, ro, set, opts, locked = []) {
   if (s.type === "boolean") return E.field("ui:switch", { label: "", hide_label: true, value: v ?? s.default ?? false, disabled: ro }, (x) => set(!!x)).el;
   if (s.type === "array") {
     if (opts && opts.length) {
       const chosen = new Set(v || []);
-      return E.h("div", { class: "checks" }, opts.map((raw) => { const o = choiceOf(raw); return E.field("ui:checkbox", { label: o.label, value: chosen.has(o.value), disabled: ro }, (on) => { on ? chosen.add(o.value) : chosen.delete(o.value); set([...chosen]); }).el; }));
+      return E.h("div", { class: "checks" }, opts.map((raw) => { const o = choiceOf(raw); return E.field("ui:checkbox", { label: o.label, value: chosen.has(o.value), disabled: ro || locked.includes(o.value) }, (on) => { on ? chosen.add(o.value) : chosen.delete(o.value); set([...chosen]); }).el; }));
     }
     return E.field("ui:textarea", { label: "", hide_label: true, value: (v || []).join("\n"), rows: 3, disabled: ro }, (x) => set(list(x))).el;
   }
   if (opts && opts.length) {
     const vals = opts.map(choiceOf);
     const known = v == null || vals.some((o) => o.value === String(v));
-    const f = E.field(vals.length <= 4 && !from ? "ui:segmented" : "ui:select", { label: "", hide_label: true, value: v == null ? "" : String(v),
+    const f = E.field(vals.length <= 4 && !s["x-choices-from"] ? "ui:segmented" : "ui:select", { label: "", hide_label: true, value: v == null ? "" : String(v),
       options: [...(s.default == null ? [{ value: "", label: L.unset }] : []), ...vals, ...(known ? [] : [{ value: String(v), label: String(v) }])], disabled: ro },
       (x) => set(x === "" ? null : s.type === "integer" || s.type === "number" ? Number(x) : x));
     return f.el;
@@ -1056,9 +1292,11 @@ function file(E) {
 }
 
 // ---------------------------------------------------------------- extension registration
+const presetTitle = (p) => ({ desk: L.presetDesk, "desk-chat": L.presetDeskChat }[p.id] || p.name || p.id);
+const panelTitle = (p) => presetTitle(p).replace(/（.*）|\(.*\)/, "");
 // The form writes a governed operator file through the server. It never runs the program
-// it registers: cpt pins the bytes, then the person's explicit accept makes them usable.
-function ext(E, arg, again) {
+// it registers: cpt pins the bytes, and the person's own save puts them in effect (src/own.rs).
+function ext(E, arg, again, go) {
   const wrap = E.h("div", {}, loading(E));
   const setField = (f, v) => {
     f.value = v;
@@ -1099,8 +1337,7 @@ function ext(E, arg, again) {
       setField(replace, !!replacing);
       msg.replaceChildren();
     };
-    const presetTitle = (p) => ({ desk: L.presetDesk, "desk-chat": L.presetDeskChat }[p.id] || p.name || p.id);
-    const presetButtons = panelPresets.map((p) => E.btn(presetTitle(p), "secondary", () => fillPanel({ ...p, title: presetTitle(p).replace(/（.*）|\(.*\)/, "") }, panels.some((x) => x.name === p.name && x.state !== "missing")), { small: true, disabled: ro }));
+    const presetButtons = panelPresets.map((p) => E.btn(presetTitle(p), "secondary", () => fillPanel({ ...p, title: panelTitle(p) }, panels.some((x) => x.name === p.name && x.state !== "missing")), { small: true, disabled: ro }));
     const deskPreset = panelPresets.find((p) => p.id === "desk");
     const deskChatPreset = panelPresets.find((p) => p.id === "desk-chat");
     if (deskPreset && deskChatPreset) {
@@ -1115,7 +1352,7 @@ function ext(E, arg, again) {
           { label: L.writeRegistration, variant: "primary" }
         );
         if (!yes) return;
-        const panelsBody = pair.map((p) => ({ name: p.name, title: presetTitle(p).replace(/（.*）|\(.*\)/, ""), program: p.program, args: p.args || [], timeout: p.timeout || 120 }));
+        const panelsBody = pair.map((p) => ({ name: p.name, title: panelTitle(p), program: p.program, args: p.args || [], timeout: p.timeout || 120 }));
         await E.saveSetting("POST", "/api/extensions/panels", { panels: panelsBody, replace: replacing }, () => again());
       }, { small: true, disabled: ro }));
     }
@@ -1142,7 +1379,7 @@ function ext(E, arg, again) {
       if (!ok) msg.replaceChildren(E.callout("danger", L.notSaved));
     }, { disabled: ro });
 
-    // Voice uses the same registration file and the same explicit accept, but has no name:
+    // Voice uses the same registration file and the same save, but has no name:
     // ext/console.toml has one [voice] table.
     const vProgram = E.field("ui:text-field", { label: L.programPath, required: true, disabled: ro });
     const vArgs = E.field("ui:textarea", { label: L.argsLines, rows: 4, disabled: ro });
@@ -1179,7 +1416,6 @@ function ext(E, arg, again) {
     }, { small: true });
     wrap.replaceChildren(
       ...[
-        acceptCallout(E, r.status, r.person, again),
         ro ? viewOnly(E) : null,
         r.read_error ? E.callout("danger", L.extReadError, String(r.read_error)) : null,
         r.parse_error ? E.callout("danger", L.extParseError, String(r.parse_error)) : null,
@@ -1197,6 +1433,7 @@ function ext(E, arg, again) {
           E.h("div", { class: "row fields" }, timeout.el, replace.el),
           msg,
           E.h("div", { class: "row end" }, rawButton, savePanel))),
+      group(E, L.formsNext, L.formsHint, E.h("div", { class: "row" }, E.btn(L.forms, "secondary", () => go("devices", undefined, { section: "ext", arg, title: L.ext }), { small: true }))),
       group(E, L.voiceRegister, L.voiceRegisterHint,
         r.voice?.state ? E.h("div", { class: "row" }, stateChipOf(r.voice.state),
           r.voice.program_state === "changed" ? E.badgeEl(L.pinChanged, "warning") : r.voice.program_state === "missing" ? E.badgeEl(L.pinMissing, "danger") : null,

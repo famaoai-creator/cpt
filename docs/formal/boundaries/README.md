@@ -21,6 +21,7 @@ python3 c11_discovery.py
 python3 c12_driver_rounds.py
 python3 c13_session_review.py
 python3 c14_accept_what_was_shown.py
+python3 c15_accept_own_save.py
 python3 capability_use.py
 uv run --no-project --with z3-solver python c8_expiry_z3.py   # Z3 を使います
 ```
@@ -45,6 +46,7 @@ uv run --no-project --with z3-solver python c8_expiry_z3.py   # Z3 を使いま�
 | C10 | `crates/cpt-client/python/cpt_client.py` の `_run` | timeout 付きの呼び出しは、cpt が残っていても、子孫プロセスが答えのパイプを保持していても、期限までに戻る。stdout は呼び出し側の上限までだけ読み、超えたら書き手を止める | プロセスとパイプの12通りで成立します。timeout、期限での kill、EOF を待たない reader、stdout の上限を外した変種では反例が出ます |
 | C11 | `src/run.rs` の `discover_compartments` | 探している間にビルドの一時フォルダが消えても止まらない。読めないフォルダがあれば、見落とさずに止まる | B が読めるとき 13 状態、読めないとき 10 状態のすべてで成り立ちます。すべての誤りで止まる版（直す前）では消えたフォルダで止まる反例（3手）、すべての誤りを飛ばす版では B を見落とす反例（4手）が出ます。探している間に人がコンパートメントのフォルダを移す場合は限界として残ります（直す前も同じ） |
 | C12 | `src/perceive.rs` の `presented_tools`・`plan_round`・`execute_round`・`execute` | 必須ツールが無ければ準備は失敗し、任意ツールは利用できるものだけが driver に見える。round ごとの計画は実行前に検査・記録され、読み取り（入力・scratch・ツール・operator の絶対パス）と書き込み（scratch だけ）を分ける。scratch は作成直後から削除責任を持ち、round/job 両方の資源上限を超えない。結果ファイルの親リンク・hard link は拒否する | scratch の所有、tool の提示、読み書き、資源、時刻、失敗、payload、記録順、結果の新しさの各模型で成立します。job 全体の上限や実行後の記録、読み書き不分離の変種では反例が出ます。実装の上限より小さな上限で同じ境界を全数検査しています |
+| C15 | `projects/console/src/own.rs`（画面での保存と承認）、`src/ext.rs` の `config_put` と `accept_file` | 人が画面で保存した変更を同時に承認しても、その人が見ていない中身は承認されない | 19 状態すべてで成り立ちます。元の中身が承認済みかを見ない変種と、書いた sha256 でなく今のファイルを承認する変種では、別のプログラムが書いた中身を承認する反例（どちらも5手）が出ます |
 
 ### 別の拡張の機能を使えるか
 

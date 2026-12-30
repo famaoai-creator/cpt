@@ -1247,7 +1247,14 @@ mod tests {
 
     #[test]
     fn what_could_not_be_read_is_said_and_is_never_all_is_well() {
-        let src = Source { exe: "/nonexistent/cpt".into(), root: "/t".into(), compartments: vec![("a".into(), "/t/a".into())], person: None, refresh: None };
+        let src = Source {
+            exe: "/nonexistent/cpt".into(),
+            root: "/t".into(),
+            compartments: vec![("a".into(), "/t/a".into())],
+            person: None,
+            person_until: None,
+            refresh: None,
+        };
         let p = next(&src, &ask()).unwrap();
         let View::List { empty, .. } = &p.view else { panic!("a list") };
         assert!(p.hint.as_deref().unwrap().contains("could not be read") && !empty.as_deref().unwrap().contains("all is well"));

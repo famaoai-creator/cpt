@@ -51,7 +51,7 @@ pub fn changes(v: &Value, ja: bool) -> Value {
         .flatten()
         .map(|f| {
             let file = f["file"].as_str().unwrap_or_default();
-            json!({ "file": file, "title": title(file, ja), "change": f["change"], "sha256": f["sha256"], "more": f["more"],
+            json!({ "file": file, "title": title(file, ja), "change": f["change"], "sha256": f["sha256"], "more": f["more"], "guards": f["guards"],
                     "compared": f["compared"], "items": f["items"].as_array().map(|l| explain(file, l, ja)) })
         })
         .collect();
@@ -365,6 +365,11 @@ impl Say {
 /// one that cannot be undone.
 fn loosens(path: &[&str], was: &Value, now: &Value) -> bool {
     match path.last() {
+        // The whole table, written or taken away at once: as each of its operations.
+        Some(&"effects") => {
+            let ops: std::collections::BTreeSet<&String> = [was, now].into_iter().filter_map(Value::as_object).flat_map(|m| m.keys()).collect();
+            ops.iter().any(|op| was[op.as_str()] != now[op.as_str()] && loosens(&["effects", op], &was[op.as_str()], &now[op.as_str()]))
+        }
         Some(&"irreversible") => now == true,
         Some(&"mode") => now == "live",
         _ => path.contains(&"effects") && (was == "irreversible" || was.is_null() && now == "irreversible"),
@@ -374,6 +379,14 @@ fn loosens(path: &[&str], was: &Value, now: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effects_written_or_taken_away_at_once_are_told_as_one_by_one() {
+        let (back, never) = (json!({ "test": "reversible" }), json!({ "merge": "irreversible" }));
+        let whole = |was: &Value, now: &Value| loosens(&["dev", "effects"], was, now);
+        assert!(whole(&Value::Null, &never) && whole(&never, &Value::Null) && whole(&never, &back));
+        assert!(!whole(&Value::Null, &back) && !whole(&back, &Value::Null) && !whole(&never, &never));
+    }
 
     #[test]
     fn a_connection_and_a_rule_say_what_they_allow_and_never_a_value_of_the_environment() {

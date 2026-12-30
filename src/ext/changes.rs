@@ -79,7 +79,7 @@ pub fn changes(root: Option<&Path>, config: &Path, state: &Path) -> Result<Value
             (_, None) => "removed",
             _ => "changed",
         };
-        let mut row = json!({ "file": file, "change": change, "sha256": b, "items": null, "more": 0, "compared": false });
+        let mut row = json!({ "file": file, "change": change, "sha256": b, "guards": super::guards(file), "items": null, "more": 0, "compared": false });
         if has_items(file) {
             let new = match b {
                 None => Some(Value::Null),

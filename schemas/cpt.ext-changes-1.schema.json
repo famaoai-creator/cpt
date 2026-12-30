@@ -53,6 +53,10 @@
               "null"
             ]
           },
+          "guards": {
+            "description": "true: the file holds limits (the gate, control packs, filters) or how updates are checked. The console always shows such a change before it is accepted.",
+            "type": "boolean"
+          },
           "items": {
             "description": "null: a file without items (a program), told by its sha256 only.",
             "type": [

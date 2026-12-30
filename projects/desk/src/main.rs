@@ -1984,6 +1984,10 @@ fn reach_of(name: &str, role: &Value) -> String {
 /// themselves stays one when others are added as tables (a table of its compartment wins).
 fn desks_of(v: &Value) -> Result<Vec<(String, String, Value)>> {
     let mut list: Vec<Value> = match v.get("desks") {
+        // Names the file, so the console can open its form at the entry that is missing.
+        None if v.get("folder").is_none() && v.get("compartment").is_none() => {
+            return Err("ext/desk.toml has no desk: add [desks.<compartment>] with its folder and roles".into());
+        }
         None => vec![v.clone()],
         Some(Value::Object(m)) if !m.is_empty() => m
             .iter()
@@ -2374,6 +2378,8 @@ mod tests {
         // Settings: one desk, or a table of them.
         // (an absolute folder: with a drive on Windows)
         let abs = |x: &str| if cfg!(windows) { format!("C:{x}") } else { x.to_owned() };
+        let none = desks_of(&json!({"cpt": {"scopes": ["acme"]}})).unwrap_err().to_string();
+        assert!(none.contains("ext/desk.toml has no desk"), "{none}");
         let one = desks_of(&json!({"folder": abs("/t/acme"), "compartment": "acme", "roles": ["w"]})).unwrap();
         assert_eq!(one.len(), 1);
         let many =
@@ -3083,6 +3089,10 @@ mod tests {
         }
     }
 
+    fn desk_default(props: &Value, key: &str) -> Value {
+        props["desks"]["additionalProperties"]["properties"][key]["default"].clone()
+    }
+
     #[test]
     fn the_console_form_sets_the_state_scopes_desk_needs() {
         let form: Value = serde_json::from_str(include_str!("../console.form.json")).unwrap();
@@ -3092,7 +3102,14 @@ mod tests {
         assert_eq!(props["desks"]["additionalProperties"]["properties"]["roles"]["x-choices-from"], "roles");
         assert_eq!(props["desks"]["additionalProperties"]["properties"]["folder"]["x-choices-from"], "compartment-folders");
         let order = |field: &Value| field["x-order"].as_f64().expect("explicit numeric form order");
-        assert!(order(&props["cpt"]) < order(&props["desks"]), "choose state scopes before adding desks");
+        assert!(order(&props["desks"]) < order(&props["cpt"]), "the page fills the state scopes from the desks");
+        // The roles the form offers to make are ones desk takes: a coordinator that only
+        // answers, and a thread role that is not the coordinator.
+        let roles = form["form"]["roles"].as_array().unwrap();
+        let of = |field: &str| roles.iter().find(|r| r["field"] == field).unwrap();
+        assert_eq!((&of("coordinator")["write"], &of("coordinator")["shell"]), (&json!([]), &json!(false)));
+        assert_eq!(of("coordinator")["name"], desk_default(props, "coordinator"));
+        assert_eq!((&of("roles")["write"], &of("roles")["shell"]), (&json!(["work"]), &json!(false)));
         assert_eq!(props["desks"]["x-entry-choices-from"], "compartments");
         let desk = &props["desks"]["additionalProperties"]["properties"];
         for (before, after) in [("folder", "roles"), ("roles", "coordinator"), ("coordinator", "channels")] {

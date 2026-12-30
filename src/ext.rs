@@ -289,6 +289,13 @@ pub const PERSONS_TO_ACCEPT: &[&str] = &[
     crate::update::FILE,
 ];
 
+/// Whether `file` holds limits, or says how an update is checked: what only the person accepts
+/// ([`PERSONS_TO_ACCEPT`]), but for `ext/`, where every extension's own settings are too.
+pub fn guards(file: &str) -> bool {
+    let files: Vec<String> = PERSONS_TO_ACCEPT.iter().filter(|f| **f != "ext/").map(|s| s.to_string()).collect();
+    file_in(&files, file)
+}
+
 /// Whether `file` is one of `files` (a name, or a folder written with a trailing `/`).
 pub fn file_in(files: &[String], file: &str) -> bool {
     files.iter().any(|f| match f.strip_suffix('/') {

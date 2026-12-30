@@ -9,8 +9,8 @@
       "en": "Outer Loop (cpt-ops)"
     },
     "description": {
-      "ja": "ゴール収束・自己修復・改善起票の設定です。保存すると承認待ちになり、cpt ext accept で有効になります。",
-      "en": "Settings for goal reconciliation, 3-class self-healing, and improvement issue filing. Saving waits for cpt ext accept."
+      "ja": "ゴール収束・自己修復・改善起票の設定です。「保存して有効にする」で使えるようになります。",
+      "en": "Settings for goal reconciliation, 3-class self-healing, and improvement issue filing. Save and apply puts it in effect."
     },
     "schema": {
       "type": "object",
