@@ -1016,7 +1016,10 @@ fn interrupted_publication_retries_without_losing_origins_or_duplicating_outputs
     assert!(w.out.is_empty());
     assert!(!t.p("b/out/one").exists());
     assert!(work::accepted_artifact_proof(&p, &id, 0).is_err());
-    // A later write of identical bytes may have acquired new source tags.
+    // The failed batch left no output. Another publication can occupy the
+    // same name with identical bytes before retry, without the new source tags.
+    t.w("b/out/one", "same bytes");
+    assert!(origin::of_path(&t.root, &t.p("b/out/one")).unwrap().is_empty());
     let from = t.p("b/one");
     audit::append(
         &t.root,
@@ -1032,10 +1035,15 @@ fn interrupted_publication_retries_without_losing_origins_or_duplicating_outputs
     assert_eq!(origin::of_path(&t.root, &out[0]).unwrap(), tags);
     assert!(!t.p("b/out/one.v2").exists());
     assert_eq!(work::show(&p, &id).unwrap().status, Status::Accepted);
-    // Repeat a partial withdrawal without moving the first file twice.
+    // Reuse a matching archive too. Withdrawal must propagate the tags
+    // even when it can skip copying the bytes.
+    let archived = format!("b/work/retracted/{id}/out/one");
+    t.w(&archived, "same bytes");
+    assert!(origin::of_path(&t.root, &t.p(&archived)).unwrap().is_empty());
     t.w(&format!("b/work/retracted/{id}/out/second"), "blocked");
     assert!(work::retract(&p, &id, "retry", by).is_err());
     assert_eq!(work::show(&p, &id).unwrap().status, Status::Accepted);
+    assert_eq!(origin::of_path(&t.root, &t.p(&archived)).unwrap(), tags);
     assert!(out[1].exists());
     assert!(work::accepted_artifact_proof(&p, &id, 1).unwrap_err().contains("pending"));
     let to = CompartmentId::new("company-a").unwrap();
@@ -1045,7 +1053,7 @@ fn interrupted_publication_retries_without_losing_origins_or_duplicating_outputs
     work::retract(&p, &id, "retry", by).unwrap();
     assert_eq!(work::show(&p, &id).unwrap().status, Status::Delivered);
     assert!(out.iter().all(|path| !path.exists()));
-    assert_eq!(origin::of_path(&t.root, &t.p(&format!("b/work/retracted/{id}/out/one"))).unwrap(), tags);
+    assert_eq!(origin::of_path(&t.root, &t.p(&archived)).unwrap(), tags);
     audit::verify(&t.root).unwrap();
 }
 

@@ -9,9 +9,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 # (source, unique fragment, replacement, test target, exact test)
 CASES = {
-    "origin_retry": ("src/life.rs", "reserve_origin(root, compartment, &dest, tags, by)?;",
-                     "if new { reserve_origin(root, compartment, &dest, tags, by)?; }",
-                     "parts", "interrupted_publication_retries_without_losing_origins_or_duplicating_outputs"),
+    "publish_origin_retry": ("src/life.rs", "reserve_origin(&p.root, &p.compartment, dest, &tags, by)?;",
+                             "if new { reserve_origin(&p.root, &p.compartment, dest, &tags, by)?; }",
+                             "parts", "interrupted_publication_retries_without_losing_origins_or_duplicating_outputs"),
+    "retract_origin_retry": ("src/life.rs", "reserve_origin(root, compartment, &dest, tags, by)?;",
+                             "if new { reserve_origin(root, compartment, &dest, tags, by)?; }",
+                             "parts", "interrupted_publication_retries_without_losing_origins_or_duplicating_outputs"),
     "decision_rollback": ("src/queue.rs", "if replaced { State::Closed } else { State::Open }",
                           "State::Open", "queue_parallel", "failed_decision_after_sync_leaves_exactly_one_open_question"),
     "review_generation": ("src/work.rs", "|| current.delivery_hash != seen.delivery_hash", "",
