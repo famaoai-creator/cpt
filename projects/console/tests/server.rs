@@ -292,7 +292,7 @@ fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_th
     let d = tempfile::tempdir().unwrap();
     let c = console(d.path());
     let h = host();
-    for m in ["/accept.js", "/settings.js", "/kits.js", "/voice.js", "/triage.js", "/review.js", "/request.js", "/gadget.js"] {
+    for m in ["/accept.js", "/settings.js", "/kits.js", "/voice.js", "/explore.js", "/grade.js", "/triage.js", "/review.js", "/request.js", "/gadget.js"] {
         let r = handle(&c, KEY, PORT, &req("GET", m, &[(h.0, &h.1)], None));
         assert_eq!((r.status, r.kind), (200, "text/javascript; charset=utf-8"), "{m}");
         let body = String::from_utf8_lossy(&r.body);

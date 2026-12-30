@@ -17,8 +17,12 @@ pub const SCHEMA: &str = "cpt.panel/1";
 
 /// How a row or a tile reads at a glance.
 pub const TONES: &[&str] = &["ok", "warn", "bad", "info", "muted"];
-/// How a column's cells are shown.
-pub const KINDS: &[&str] = &["text", "badge", "time", "number", "ratio", "code", "tokens"];
+/// How a column's cells are shown. `ratio` is a share of a limit (the higher, the worse);
+/// `rate` is a share the row judges: its bar takes the row's warn or bad tone, else none.
+/// `money` is an amount shown to the cent; null is an amount not known, never zero.
+pub const KINDS: &[&str] = &["text", "badge", "time", "number", "ratio", "rate", "money", "code", "tokens"];
+/// The most days an [`Explore`] chart covers.
+pub const MAX_DAYS: i64 = 366;
 /// View types the console draws itself.
 pub const VIEWS: &[&str] = &["table", "tiles", "list", "timeline", "calendar", "board", "text", "error", "a2ui"];
 
@@ -51,6 +55,9 @@ pub enum View {
         rows: Vec<Row>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         empty: Option<String>,
+        /// What the rows add up to, with charts that narrow them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explore: Option<Box<Explore>>,
     },
     Tiles {
         tiles: Vec<Tile>,
@@ -128,6 +135,35 @@ fn text() -> String {
 }
 fn is_text(s: &String) -> bool {
     s == "text"
+}
+
+/// A table read from its sums: a face that draws charts adds up `measure` over the rows by
+/// day, by size and by each of `groups`, and a press on a part keeps only its rows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Explore {
+    /// The conclusion, in a sentence.
+    pub lead: String,
+    /// What the sum leaves out, and what else to know before trusting it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The column summed. A row whose cell is not a number counts as unknown, not as zero.
+    pub measure: String,
+    /// The currency (`USD`) of a `money` measure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<Days>,
+    /// The columns the sum is broken down by, the first shown first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+}
+
+/// The column with each row's day (`YYYY-MM-DD`) and the days the chart covers, both ends in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Days {
+    pub key: String,
+    pub since: String,
+    pub until: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -430,7 +466,7 @@ impl Panel {
             _ => Ok(()),
         };
         match &self.view {
-            View::Table { columns, rows, .. } => {
+            View::Table { columns, rows, explore, .. } => {
                 if columns.len() > 24 || rows.len() > 5000 {
                     return Err("a table has up to 24 columns and 5000 rows".into());
                 }
@@ -441,6 +477,18 @@ impl Panel {
                 }
                 for r in rows {
                     tone(&r.tone)?;
+                }
+                if let Some(x) = explore {
+                    for k in std::iter::once(&x.measure).chain(x.days.as_ref().map(|d| &d.key)).chain(&x.groups) {
+                        if !columns.iter().any(|c| c.key == *k) {
+                            return Err(format!("explore names {k:?}, which is not a column"));
+                        }
+                    }
+                    if let Some(d) = &x.days {
+                        if !cpt_client::days_of(&d.since).zip(cpt_client::days_of(&d.until)).is_some_and(|(a, b)| (0..MAX_DAYS).contains(&(b - a))) {
+                            return Err(format!("explore days: since and until are YYYY-MM-DD, in order, up to {MAX_DAYS} days"));
+                        }
+                    }
                 }
             }
             View::Tiles { tiles } => tiles.iter().try_for_each(|t| tone(&t.tone))?,
@@ -542,6 +590,22 @@ mod tests {
         assert!(bad.check(&[]).unwrap_err().contains("ui:*"));
         let many: Vec<_> = (0..501).map(|i| serde_json::json!({ "id": format!("c{i}"), "type": "ui:text" })).collect();
         assert!(p(serde_json::json!({ "type": "a2ui", "components": many })).check(&[]).is_err());
+    }
+
+    #[test]
+    fn a_table_to_explore_names_its_own_columns_and_a_bounded_time() {
+        let p = |x: Value| -> Result<(), String> {
+            serde_json::from_value::<Panel>(json!({ "schema": SCHEMA, "title": "x", "view": { "type": "table",
+                "columns": [{ "key": "cost", "label": "Cost", "kind": "money" }, { "key": "day", "label": "Day" }], "rows": [], "explore": x } }))
+            .unwrap()
+            .check(&[])
+        };
+        let days = |a: &str, b: &str| json!({ "lead": "l", "measure": "cost", "days": { "key": "day", "since": a, "until": b }, "groups": ["day"] });
+        assert!(p(days("2026-12-01", "2026-12-30")).is_ok());
+        assert!(p(days("2026-12-30", "2026-12-01")).is_err());
+        assert!(p(days("2020-01-01", "2026-12-01")).is_err());
+        assert!(p(days("soon", "2026-12-01")).is_err());
+        assert!(p(json!({ "lead": "l", "measure": "price" })).unwrap_err().contains("price"));
     }
 
     #[test]

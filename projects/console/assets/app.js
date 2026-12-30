@@ -7,6 +7,8 @@
 //   CptConsole.kb(type, props, ...children)                   one kit component (ui:table, ui:metric, ...)
 //   CptConsole.renderA2UI(el, components, {onAction})         a flat A2UI component list
 // A panel may also give a view {type: "a2ui", components: [...]} without any script.
+import { amount, drawExplore } from "/explore.js";
+import { gradeCard } from "/grade.js";
 import { renderComponent, renderA2UI, KB_STATUS_MESSAGE_KEYS } from "/ui/kyberion-ui.js";
 
 // ---------------------------------------------------------------- key & API
@@ -144,7 +146,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
   const WORDS = {
     ja: { all: "すべて", compartments: "コンパートメント", refresh: "読み直す", pause: "自動更新を止める", resume: "自動更新を再開", paused: "停止中", updated: "更新", live: "ライブ", liveHint: "変わるとすぐ読み直します（cpt の記録を見ています）",
       settings: "設定", theme: "テーマ", palette: "コマンド", help: "キー操作", close: "閉じる", cancel: "やめる", ok: "実行", save: "保存", filter: "絞り込み…",
-      nothing: "ありません", actions: "できること", raw: "元のデータ", copied: "コピーしました", opened: "端末を開きました。端末で答えてください。",
+      nothing: "ありません", unknown: "不明", actions: "できること", raw: "元のデータ", copied: "コピーしました", opened: "端末を開きました。端末で答えてください。",
       settingsAt: "いま使っている設定", reason: "理由", answer: "答え", note: "補足（任意）", problems: "設定の問題", look: "表示", layouts: "レイアウト", keys: "キー", file: "ファイル", ext: "拡張",
       density: "密度", comfortable: "ゆったり", compact: "詰める", accent: "アクセント色", scale: "文字の大きさ", locale: "言語", seconds: "更新の間隔（秒）", start: "最初に開くレイアウト",
       layout: "レイアウト", title: "見出し", about: "何をするタブか（一行）", columns: "列数", panel: "パネル", span: "幅", rows: "高さ", add: "パネルを足す", newLayout: "新しいレイアウト", standardTitle: "目的別のタブを足せます", standardHint: "任せる・育てる・見守るなどのタブを足します。前の標準のままのタブだけを置き換え、あなたが変えたもの、作ったものは残します。", standardAdd: "足す", keptInShadow: "まだ影のままです。統制パックの条件", ruleOn: "影で試し始めました", ruleQueued: "まだ始まっていません。「あなたを待つこと」に残っています", del: "削除",
@@ -191,7 +193,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       whyLabel: "理由:", impactLabel: "影響:", waitingChip: (t) => `${t}待ち`, },
     en: { all: "All", compartments: "Compartments", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated", live: "live", liveHint: "Panels read again as soon as something changes (cpt's record is followed)",
       settings: "Settings", theme: "Theme", palette: "Commands", help: "Keys", close: "Close", cancel: "Cancel", ok: "Run", save: "Save", filter: "Filter…",
-      nothing: "Nothing", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
+      nothing: "Nothing", unknown: "Unknown", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
       settingsAt: "The settings in use", reason: "Reason", answer: "Answer", note: "Note (optional)", problems: "Settings problems", look: "Look", layouts: "Layouts", keys: "Keys", file: "File", ext: "Extensions",
       density: "Density", comfortable: "Comfortable", compact: "Compact", accent: "Accent", scale: "Text size", locale: "Language", seconds: "Refresh every (s)", start: "Layout shown first",
       layout: "Layout", title: "Title", about: "What it is for (one line)", columns: "Columns", panel: "Panel", span: "Width", rows: "Height", add: "Add a panel", newLayout: "New layout", standardTitle: "Tabs by purpose are available", standardHint: "Adds Delegate, Grow, Watch and the like. Only tabs still as they were shipped are replaced; what you changed or made stays.", standardAdd: "Add them", keptInShadow: "Still in the shadow, by a control pack", ruleOn: "The rule now records in the shadow", ruleQueued: "Not started yet; it is in your queue", del: "Delete",
@@ -279,12 +281,15 @@ cells.set("code", (v) => v == null || v === "" ? "—" : h("code", { class: "mon
 cells.set("badge", (v, _r, colKey) => v == null || v === "" ? "—" : badgeEl(v, undefined, colKey === "compartment"));
 cells.set("time", (v) => h("time", { datetime: v || undefined, title: fmtTime(v), text: fmtRelative(v) }));
 cells.set("number", (v) => v == null ? "—" : typeof v === "number" ? v.toLocaleString() : String(v));
+cells.set("money", (v) => typeof v === "number" ? amount(v) : T.unknown);
 cells.set("tokens", (v) => fmtTokens(v));
+const meter = (v, tone) => h("span", { class: "meter" }, h("i", {}, h("b", { "data-tone": tone, style: { width: Math.min(100, v * 100).toFixed(0) + "%" } })), `${Math.round(v * 100)}%`);
 cells.set("ratio", (v) => {
   if (typeof v !== "number") return "—";
-  const tone = v >= 0.9 ? "danger" : v >= 0.75 ? "warning" : "success";
-  return h("span", { class: "meter" }, h("i", {}, h("b", { "data-tone": tone, style: { width: Math.min(100, v * 100).toFixed(0) + "%" } })), `${Math.round(v * 100)}%`);
+  return meter(v, v >= 0.9 ? "danger" : v >= 0.75 ? "warning" : "success");
 });
+// A share the row judges (high may be good): the bar never colors it by its height.
+cells.set("rate", (v, row) => typeof v !== "number" ? "—" : meter(v, { bad: "danger", warn: "warning" }[row?.tone] || "neutral"));
 const cell = (kind, v, row, colKey) => (cells.get(kind) || cells.get("text"))(v, row, colKey);
 
 // ---------------------------------------------------------------- views
@@ -451,11 +456,16 @@ function drawDecisionCards(el, rows, columns, ctx) {
 }
 
 views.set("table", (el, v, ctx) => {
+  if (v.explore && v.rows.length) return drawExplore({ h, en: S.desc?.config.locale === "en", keep: (rows) => queried(rows, ctx), drawTable }, el, v, ctx);
+  drawTable(el, v, ctx);
+});
+const queried = (rows, ctx) => filtered(rows, ctx.query, (r) => Object.values(r.cells).map(plain).join(" "));
+function drawTable(el, v, ctx, most = Infinity) {
   if (!v.rows.length) return el.append(emptyEl(v.empty));
-  let rows = filtered(v.rows.slice(), ctx.query, (r) => Object.values(r.cells).map(plain).join(" "));
+  let rows = queried(v.rows.slice(), ctx);
   if (ctx.sort) {
     const { key, dir } = ctx.sort;
-    const numeric = ctx.frame?.spec.use === "answer_metrics" && key !== "compartment";
+    const numeric = (ctx.frame?.spec.use === "answer_metrics" && key !== "compartment") || v.columns.some((c) => c.key === key && c.kind === "money");
     rows.sort((a, b) => {
       const x = a.cells[key], y = b.cells[key];
       if (numeric && (x == null || y == null)) return Number(x == null) - Number(y == null);
@@ -463,12 +473,13 @@ views.set("table", (el, v, ctx) => {
       return dir * (typeof x === "number" && typeof y === "number" ? x - y : plain(x).localeCompare(plain(y)));
     });
   }
+  rows = rows.slice(0, most);
   if (!rows.length) return el.append(emptyEl());
   if (ctx.frame?.spec.use === "queue" && ctx.cardMode !== false) {
     return drawDecisionCards(el, rows, v.columns, ctx);
   }
   const hasActs = rows.some((r) => r.actions && r.actions.length);
-  const right = (c) => ["number", "tokens", "ratio"].includes(c.kind);
+  const right = (c) => ["number", "money", "tokens", "ratio", "rate"].includes(c.kind);
   const cols = v.columns.map((c) => ({ key: c.key, label: c.label, align: right(c) ? "end" : "start", mono: c.kind === "code" }));
   if (hasActs) cols.push({ key: "__acts", label: "", align: "end" });
   // The kit draws the table; cpt's cells, sorting, rows and actions are put in after.
@@ -502,7 +513,7 @@ views.set("table", (el, v, ctx) => {
     });
   });
   el.append(table);
-});
+}
 
 views.set("tiles", (el, v) => {
   el.append(h("div", { class: "tiles" }, v.tiles.map((t) => {
@@ -681,53 +692,6 @@ function kvEl(pairs) {
   return el;
 }
 // The full sample list can be large. Render one page and keep raw text out of the drawer.
-function gradeEditor(s, labels, en, drafts, onSaved) {
-  if (drafts.has(s)) return drafts.get(s);
-  const a = s.assessment;
-  if (!S.desc.person || !a?.revision || s.outcome === "failed") return null;
-  const fields = {};
-  const input = (name, title, value) => {
-    fields[name] = h("input", {class:"kb-input", required:true, pattern:"[a-zA-Z0-9_\\-]{1,128}", maxlength:128, value:value || "", autocomplete:"off"});
-    return h("label", {}, title, fields[name]);
-  };
-  const choices = s.outcome === "answer" ? ["correct","incorrect"] : ["appropriate","unnecessary"];
-  const grade = h("select", {required:true, "aria-label":en ? "Grade" : "判定"}, h("option",{value:""},en ? "Choose" : "選択してください"),
-    ...[...choices,"uncertain"].map(key => h("option",{value:key},labels[key])));
-  const save = h("button",{type:"submit",class:"kb-btn kb-btn--primary"},en ? "Save grade" : "採点を保存");
-  const message = h("p",{role:"alert"});
-  const form = h("form",{}, input("case",en ? "Case ID" : "設問 ID",a.check_case || s.case),
-    input("rubric",en ? "Rubric ID" : "基準 ID",a.check_rubric || s.rubric),
-    input("evidence",en ? "Evidence ID" : "根拠 ID"), input("reviewer",en ? "Reviewer ID" : "評価者 ID"),
-    h("label",{},en ? "Grade" : "判定",grade),message,save);
-  const editor = h("details",{},h("summary",{},(en ? "Grade " : "採点する ") + s.id), form);
-  // Keep only edited forms, scoped to this drawer. Never store review IDs in the browser.
-  const remember = () => drafts.set(s, editor);
-  form.addEventListener("input", remember);
-  form.addEventListener("change", remember);
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (save.disabled) return;
-    remember();
-    for (const field of form.elements) field.disabled = true;
-    message.textContent = en ? "Saving…" : "保存中…";
-    const review = {sample:s.sample, grade:grade.value};
-    for (const [name, field] of Object.entries(fields)) review[name] = field.value;
-    try {
-      const reply = await api("POST","/api/queue/grade",{revision:a.revision,review});
-      if (!reply.saved) throw new Error(en ? "Save failed" : "保存できませんでした");
-      drafts.delete(s);
-      onSaved(s,review.grade);
-      toast(en ? "Grade saved" : "採点を保存しました","ok");
-      refreshAll();
-    } catch (e) {
-      message.textContent = (en ? "Not saved. " : "未保存です。") + e.message;
-      for (const field of form.elements) field.disabled = false;
-      if (!form.isConnected) toast(s.id + " " + message.textContent, "bad");
-    }
-  });
-  return editor;
-}
-
 function answerSamples(detail) {
   const en = S.desc.config.locale === "en";
   const labels = en
@@ -739,14 +703,17 @@ function answerSamples(detail) {
   const size = 20;
   let start = 0;
   let rows = detail.samples;
-  const drafts = new Map(), saved = new Map();
+  const saved = new Map();
   const notice = h("p",{"aria-live":"polite"});
   const onSaved = (s, grade) => {
     saved.set(s,grade);
     notice.textContent = en ? "Reopen these results to refresh totals and priority." :
       "集計と優先確認は表示時点の内容です。最新の結果は詳細を開き直して確認できます。";
     draw();
+    refreshAll();
   };
+  const card = S.desc.person ? gradeCard({ h, api, en }, detail.samples, onSaved) : null;
+  const regrade = (s) => card && s.outcome !== "failed" && btn(s.grade || saved.has(s) ? (en ? "Grade again" : "採点し直す") : (en ? "Grade" : "採点する"), "secondary", () => card.open(s), {small:true, "aria-label":(en ? "Grade " : "採点する ")+s.id});
   const prev = btn(en ? "Previous" : "前へ", "ghost", () => { start -= size; draw(); });
   const next = btn(en ? "Next" : "次へ", "ghost", () => { start += size; draw(); });
   const draw = () => {
@@ -758,7 +725,7 @@ function answerSamples(detail) {
       return;
     }
     list.replaceChildren(...rows.slice(start, start + size).map(s => {
-      if (saved.has(s)) return h("div",{},h("strong",{},s.id + (en ? " · Saved · " : " · 保存済み · ") + labels[saved.get(s)]));
+      if (saved.has(s)) return h("div",{},h("strong",{},s.id + (en ? " · Saved · " : " · 保存済み · ") + labels[saved.get(s)]), regrade(s));
       const status = s.outcome === "failed" ? "" : labels[s.grade] || (en ? "Ungraded" : "未採点");
       const price = s.cost == null ? (en ? "Cost unknown" : "費用不明") : `${s.cost.toFixed(6)} ${detail.currency}`;
       const a = s.assessment || {};
@@ -780,10 +747,10 @@ function answerSamples(detail) {
         doAction({kind:"copy", label, text});
       };
       return h("div", {}, h("strong", {}, title), h("p", {}, info),
-        replace && h("p", {}, en ? "Replace the existing entry for this sample in queue-grades.json." :
+        !card && replace && h("p", {}, en ? "Replace the existing entry for this sample in queue-grades.json." :
           "queue-grades.json の同じ sample の記録を置き換えてください。"),
-        gradeEditor(s, labels, en, drafts, onSaved),
-        (replace || !s.grade || a.source === "program") && s.outcome !== "failed" && btn(label, "secondary", copy, {small:true, "aria-label":label+" "+s.id}));
+        regrade(s),
+        !card && (replace || !s.grade || a.source === "program") && s.outcome !== "failed" && btn(label, "secondary", copy, {small:true, "aria-label":label+" "+s.id}));
     }));
   };
   const priority = h("input", {type:"checkbox"});
@@ -802,17 +769,17 @@ function answerSamples(detail) {
     return h("p", {}, en ? `${who} · Agreement with manual review ${result.agreed}/${result.compared} · False passes ${result.false_pass}` :
       `${who} · 手動採点との一致 ${result.agreed}/${result.compared} 件 · 見逃し ${result.false_pass} 件`);
   });
-  return h("section", {}, h("h3", {}, en ? "Questions" : "質問別の結果"), ...agreement,
-    h("p", {}, S.desc.person ? (en ? "Check the evidence before saving. Saving replaces any existing grade for this answer." :
-      "根拠を確認して採点してください。保存すると同じ回答の採点を置き換えます。") :
-      (en ? "Check the evidence before adding a grade to queue-grades.json." : "根拠を確認し、採点結果を queue-grades.json に追加してください。")),
+  const all = h("section", { class: "gr-all" }, !card && h("h3", {}, en ? "Questions" : "質問別の結果"), ...agreement,
+    !card && callout("info", en ? "This console only shows" : "この画面は見るだけです", en ? "To read each question and grade it here, start cpt-console gui from a terminal and open the address it prints." :
+      "質問と回答を読みながら採点するには、端末で cpt-console gui を起動し、表示されたアドレスを開いてください。"),
     notice, h("label", {}, priority, en ? "Priority only" : "優先確認のみ"), search, h("div", {class:"row"}, prev, count, next), list);
+  return card ? [card.el, kb("ui:disclosure", { summary: `${en ? "Every question" : "質問別の結果"} (${detail.samples.length})` }, all)] : [all];
 }
 async function openDetail(r, columns, ctx) {
   if (ctx.frame?.spec.use === "answer_metrics" && Array.isArray(r.detail?.samples)) {
     const {samples, ...summary} = r.detail;
-    return openDrawer(r.compartment, kvEl(columns.map(c => [c.label, cell(c.kind, r.cells[c.key], r)])),
-      samples.length ? answerSamples(r.detail) : null, rawBlock(summary));
+    return openDrawer(r.compartment, ...(samples.length ? answerSamples(r.detail) : []),
+      kb("ui:disclosure", { summary: S.desc.config.locale === "en" ? "Totals" : "集計" }, kvEl(columns.map(c => [c.label, cell(c.kind, r.cells[c.key], r)]))), rawBlock(summary));
   }
   const actBrief = (r.actions || []).find((a) => a.brief)?.brief;
   const briefEl = actBrief ? (await triageMod()).renderDecisionBrief(E, actBrief) : null;
@@ -1385,7 +1352,7 @@ function renderFrame(f) {
     else f.body.append(kb("ui:code", { code: JSON.stringify(p.view, null, 2), language: "json" }));
   } catch (e) { f.body.replaceChildren(callout("danger", `view ${t}: ${e.message}`)); }
   // While filtering, how many rows of the whole the filter keeps (tables and lists).
-  if (f.ctx.query && !f.filterWrap.hidden) {
+  if (f.ctx.query && !f.filterWrap.hidden && !p.view.explore) { // explore counts its own
     const shown = f.body.querySelectorAll("tbody tr, .q-card, .kb-list__item, .card, .cal-chip").length;
     f.filterCount.hidden = false;
     f.filterCount.textContent = T.filterRows(shown, countOf(p.view));
@@ -1394,6 +1361,8 @@ function renderFrame(f) {
     for (const [key, node] of f.ctx.drafts) if (!f.body.contains(node)) f.ctx.drafts.delete(key);
     if (focused && f.body.contains(focused)) focused.focus({ preventScroll: true });
   }
+  // What is drawn anew keeps the keyboard's place by its name.
+  if (focused?.dataset.part) [...f.body.querySelectorAll("[data-part]")].find((x) => x.dataset.part === focused.dataset.part)?.focus({ preventScroll: true });
   f.body.scrollTop = scroll;
   if ((p.actions || []).some((a) => a.kind === "program" && typeof a.name === "string" && a.name.startsWith("say:"))) {
     requestMod().then((m) => m.attachInlineComposer(E, f)).catch(() => {});

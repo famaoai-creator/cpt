@@ -736,7 +736,7 @@ fn queue_grading_checks_the_live_grant_and_serializes_competing_reviews() {
     std::os::unix::fs::symlink(cpt_exe(), t.base.join("real")).unwrap();
     fs::write(&wrapper,r#"#!/bin/sh
 if [ "$1" = queue ]; then
-  echo '{"schema":"cpt.queue/1","items":[{"tree":"demo","compartment":"example-co","id":"q1","created":10,"kind":"answer","from":"run:r1","answer_attempt":"escalate"}]}'
+  echo '{"schema":"cpt.queue/1","items":[{"tree":"demo","compartment":"example-co","id":"q1","created":10,"kind":"answer","from":"run:r1","title":"May we ship?","answer_attempt":"escalate"}]}'
 else
   exec "$(dirname "$0")/real" "$@"
 fi
@@ -750,11 +750,21 @@ fi
     let mut body = json!({"revision":sample["assessment"]["revision"],"review":{"sample":sample["sample"],"case":"c1","rubric":"rule1","reviewer":"op","evidence":"ref","grade":"appropriate"}});
     let post = |b: &Value| call(&c, "POST", "/api/queue/grade", Some(b));
     assert_eq!(post(&body).0, 409);
+    // The text comes only to a console that acts for the person, and never in the panel.
+    let ask = || call(&c, "POST", "/api/queue/question", Some(&json!({ "sample": body["review"]["sample"] })));
+    assert_eq!(ask().0, 409);
+    assert!(!first.to_string().contains("May we ship"));
     c.write().unwrap().source.person = Some(format!("g-0a1b.{secret}"));
     fs::create_dir_all(t.base.join("config")).unwrap();
     assert_eq!(post(&body).0, 409);
     assert!(!t.base.join("config/queue-grades.lock").exists());
+    let refused = call(&c, "POST", "/api/queue/question", Some(&json!({ "sample": body["review"]["sample"] })));
+    assert!(refused.0 == 409 && !refused.1.to_string().contains("May we ship"), "{refused:?}");
     plant_console_grant(&t, "g-0a1b", secret);
+    let (code, q) = call(&c, "POST", "/api/queue/question", Some(&json!({ "sample": body["review"]["sample"] })));
+    assert_eq!((code, &q["title"], &q["outcome"], &q["answer"]), (200, &json!("May we ship?"), &json!("escalate"), &Value::Null), "{q}");
+    assert_eq!(q["revision"], body["revision"]);
+    assert!(["case", "rubric", "evidence", "reviewer"].iter().all(|k| q["ids"][k].as_str().is_some_and(cpt_client::name::id_ok)), "{q}");
     body["review"]["grade"] = json!("correct");
     assert_eq!(post(&body).0, 409);
     body["review"]["grade"] = json!("appropriate");

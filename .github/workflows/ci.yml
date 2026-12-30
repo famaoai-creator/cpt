@@ -41,6 +41,9 @@ jobs:
       - name: Test Browser Bridge panel and worker
         run: node --test projects/browser/tests/*.test.mjs
 
+      - name: Test Console charts
+        run: node --test projects/console/tests/*.test.mjs
+
       - name: Test development check selection
         run: python3 -B eval/test_development_checks.py
 

@@ -8,8 +8,9 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 mod answer_metrics;
+mod cost;
 pub use answer_metrics::review_one;
-pub(crate) use answer_metrics::save_grade;
+pub(crate) use answer_metrics::{question as graded_question, save_grade};
 mod day;
 pub(crate) mod master;
 
@@ -192,8 +193,8 @@ pub const BUILTIN: &[Builtin] = &[
         name: "cost",
         ja: "使った分",
         en: "Usage",
-        hint_ja: "トークンと定価（請求額ではありません）",
-        hint_en: "Tokens and list price (not a bill)",
+        hint_ja: "記録したトークンの推定定価。請求額ではありません",
+        hint_en: "Estimated list price of the recorded tokens, not a bill",
         filters: &["compartment"],
     },
     Builtin {
@@ -306,7 +307,7 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
         "agreements" => agreements(src, ask),
         "holds" => holds(src, ask),
         "agenda" => agenda(src, ask),
-        "cost" => cost(src, ask),
+        "cost" => cost::build(src, ask),
         "audit" => audit(src, ask),
         "extensions" => extensions(src, ask),
         _ => Err("not built".into()),
@@ -372,7 +373,7 @@ fn short(v: &Value, n: usize) -> String {
 }
 
 fn table(columns: Vec<Column>, rows: Vec<Row>, empty: &str) -> View {
-    View::Table { columns, rows, empty: Some(empty.into()) }
+    View::Table { columns, rows, empty: Some(empty.into()), explore: None }
 }
 
 fn panel(view: View, badge: Option<u64>) -> Panel {
@@ -1300,7 +1301,7 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("changes", a.t("変更", "Changes"), "number"),
     ];
     let empty = if errors.is_empty() { a.t("決定の記録はありません", "No decisions recorded").to_owned() } else { errors.join("; ") };
-    let mut p = panel(View::Table { columns: cols, rows, empty: Some(empty) }, Some(n));
+    let mut p = panel(View::Table { columns: cols, rows, empty: Some(empty), explore: None }, Some(n));
     p.actions = head;
     if !errors.is_empty() {
         p.hint = Some(errors.join("; "));
@@ -1413,44 +1414,6 @@ fn holds(src: &Source, a: &Ask) -> Result<Panel, String> {
         });
     }
     Ok(p)
-}
-
-fn cost(src: &Source, a: &Ask) -> Result<Panel, String> {
-    let v = src.json(None, &["cost", "--by", "compartment,llm,model"], "cpt.cost/1")?;
-    let rows: Vec<Row> = v["rows"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .map(|(i, r)| {
-            let t = &r["tokens"];
-            let total = ["input", "output", "cache_read", "cache_write", "cache_write_1h"].iter().map(|k| t[k].as_u64().unwrap_or(0)).sum::<u64>();
-            Row {
-                key: i.to_string(),
-                cells: cells(&[
-                    ("compartment", r["key"]["compartment"].clone()),
-                    ("llm", r["key"]["llm"].clone()),
-                    ("model", r["key"]["model"].clone()),
-                    ("launches", r["launches"].clone()),
-                    ("tokens", json!(total)),
-                    ("cost", r["cost"].clone()),
-                ]),
-                tone: Some(if r["cost"].is_null() { "muted" } else { "info" }.into()),
-                compartment: r["key"]["compartment"].as_str().map(str::to_owned),
-                actions: vec![],
-                detail: r.clone(),
-            }
-        })
-        .collect();
-    let cols = vec![
-        col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
-        col("llm", "LLM", "badge"),
-        col("model", a.t("モデル", "Model"), "code"),
-        col("launches", a.t("起動", "Launches"), "number"),
-        col("tokens", a.t("トークン", "Tokens"), "tokens"),
-        col("cost", a.t("定価", "List price"), "number"),
-    ];
-    Ok(panel(table(cols, rows, a.t("記録はまだありません", "Nothing recorded yet")), None))
 }
 
 fn audit(src: &Source, a: &Ask) -> Result<Panel, String> {

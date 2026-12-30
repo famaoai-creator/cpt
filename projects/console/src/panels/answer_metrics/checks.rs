@@ -55,15 +55,15 @@ fn read(dir: &Path, file: &str) -> Result<Vec<u8>, String> {
 }
 
 fn question_key(q: &Value) -> String {
-    cpt_client::sha256_hex(json!([q["tree"], q["compartment"], q["title"], q["options"]]).to_string())
+    super::digest(&json!([q["tree"], q["compartment"], q["title"], q["options"]]))
 }
 
 fn pin(check: &Check) -> String {
-    cpt_client::sha256_hex(json!(check).to_string())
+    super::digest(&json!(check))
 }
 
 fn sampled(q: &Value, percent: u8) -> bool {
-    let hash = cpt_client::sha256_hex(json!([q["tree"], q["compartment"], q["id"], q["created"]]).to_string());
+    let hash = super::digest(&json!([q["tree"], q["compartment"], q["id"], q["created"]]));
     u32::from_str_radix(&hash[..8], 16).expect("sha256 hex") % 100 < u32::from(percent)
 }
 
@@ -120,7 +120,7 @@ impl Book {
     }
 
     fn revision(&self, digest: &str, check: Option<&Check>) -> String {
-        cpt_client::sha256_hex(json!([digest, check, self.manual.get(digest), self.advice.get(digest)]).to_string())
+        super::digest(&json!([digest, check, self.manual.get(digest), self.advice.get(digest)]))
     }
 
     pub(super) fn assess(&self, q: &Value, outcome: &str, digest: &str, attempts: &[&Value], stats: &mut Stats) -> (Option<Review>, Value) {
@@ -295,13 +295,8 @@ fn check_grant(src: &Source, token: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Store only an explicit operator review. Refreshes and model advice cannot write.
-pub(crate) fn save_grade(src: &Source, body: &Value) -> Result<(), String> {
-    let token = src.person.as_deref().ok_or("start Console from a terminal to grade answers")?;
-    let revision = body["revision"].as_str().filter(|s| cpt_client::is_sha256(s)).ok_or("missing grade revision")?;
-    let mut input = reviews(json!([body["review"]]).to_string().as_bytes())?;
-    let (digest, review) = input.pop_first().ok_or("missing review")?;
-    // Check before running Queue sync or creating a directory or lock file.
+/// The Queue as it is now, for a console whose grant still holds.
+fn current_queue(src: &Source, token: &str) -> Result<Value, String> {
     check_grant(src, token)?;
     let snapshot = src
         .client(None)
@@ -310,9 +305,13 @@ pub(crate) fn save_grade(src: &Source, body: &Value) -> Result<(), String> {
     if !snapshot.held {
         return Err("cannot refresh Queue; retry".into());
     }
-    let queue = snapshot.value;
+    Ok(snapshot.value)
+}
+
+/// The question a sample digest names, and whether the agent answered or handed it over.
+fn graded<'a>(queue: &'a Value, wanted: &str) -> Result<(&'a Value, &'static str), String> {
     let scope = Ask::default();
-    let (q, outcome) = queue["items"]
+    queue["items"]
         .as_array()
         .into_iter()
         .flatten()
@@ -325,9 +324,45 @@ pub(crate) fn save_grade(src: &Source, body: &Value) -> Result<(), String> {
             } else {
                 return None;
             };
-            (sample(q, outcome) == digest).then_some((q, outcome))
+            (sample(q, outcome) == wanted).then_some((q, outcome))
         })
-        .ok_or("answer changed; reload the panel")?;
+        .ok_or_else(|| "answer changed; reload the panel".into())
+}
+
+/// One question's text for the person who grades it, with the IDs its record would have.
+/// Only for a console that acts for the person: panels never carry the text.
+pub(crate) fn question(src: &Source, body: &Value) -> Result<Value, String> {
+    let token = src.person.as_deref().ok_or("start Console from a terminal to grade answers")?;
+    let wanted = body["sample"].as_str().filter(|s| cpt_client::is_sha256(s)).ok_or("missing sample")?;
+    let queue = current_queue(src, token)?;
+    let (q, outcome) = graded(&queue, wanted)?;
+    let book = Book::load(src)?;
+    let key = question_key(q);
+    let check = book.check(q, &key);
+    let recorded = book.manual.get(wanted);
+    let reviewer = recorded.map_or("operator", |r| &r.reviewer);
+    // Made IDs name this question and this reply alone: queue_compare never takes two such
+    // records for the same case under the same evidence.
+    let ids = match (check, recorded) {
+        (Some(c), _) => json!({ "case": c.case, "rubric": c.rubric, "evidence": c.evidence, "reviewer": reviewer }),
+        (None, Some(r)) => json!({ "case": r.case, "rubric": r.rubric, "evidence": r.evidence, "reviewer": reviewer }),
+        (None, None) => json!({ "case": format!("auto-{}", &key[..16]), "rubric": "operator-check-v1",
+            "evidence": format!("auto-{}", &wanted[..16]), "reviewer": reviewer }),
+    };
+    let answer = (outcome == "answer").then(|| q["answer"]["note"].as_str().filter(|n| !n.trim().is_empty()).or(q["answer"]["word"].as_str()));
+    Ok(json!({ "title": q["title"], "options": q["options"].as_array().cloned().unwrap_or_default(), "outcome": outcome,
+        "answer": answer.flatten(), "rule": check.map(|c| &c.test), "ids": ids, "revision": book.revision(wanted, check) }))
+}
+
+/// Store only an explicit operator review. Refreshes and model advice cannot write.
+pub(crate) fn save_grade(src: &Source, body: &Value) -> Result<(), String> {
+    let token = src.person.as_deref().ok_or("start Console from a terminal to grade answers")?;
+    let revision = body["revision"].as_str().filter(|s| cpt_client::is_sha256(s)).ok_or("missing grade revision")?;
+    let mut input = reviews(json!([body["review"]]).to_string().as_bytes())?;
+    let (digest, review) = input.pop_first().ok_or("missing review")?;
+    // Check before running Queue sync or creating a directory or lock file.
+    let queue = current_queue(src, token)?;
+    let (q, outcome) = graded(&queue, &digest)?;
     if !matches!(
         (outcome, review.grade),
         ("answer", Grade::Correct | Grade::Incorrect) | ("escalate", Grade::Appropriate | Grade::Unnecessary) | (_, Grade::Uncertain)

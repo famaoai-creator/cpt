@@ -3,8 +3,8 @@
 use super::*;
 mod checks;
 pub use checks::review_one;
-pub(crate) use checks::save_grade;
 use checks::Book;
+pub(crate) use checks::{question, save_grade};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -144,6 +144,11 @@ struct Stats {
     samples: Vec<Value>,
 }
 
+// A digest kept in a file (or named by one): the same whichever way Console was built.
+fn digest(v: &Value) -> String {
+    cpt_client::sha256_hex(cpt_client::canonical_json(v))
+}
+
 // A later operator reply must not invalidate the review of the original escalation.
 fn sample(q: &Value, outcome: &str) -> String {
     let target = json!([
@@ -157,7 +162,7 @@ fn sample(q: &Value, outcome: &str) -> String {
         outcome,
         (outcome == "answer").then_some(&q["answer"])
     ]);
-    cpt_client::sha256_hex(target.to_string())
+    digest(&target)
 }
 
 fn ratio(n: usize, d: usize) -> Value {
@@ -365,7 +370,7 @@ fn report(a: &Ask, queue: &Value, events: &[Value], costs: &Value, grades: &Book
             return Err("answer cost overflow".into());
         }
         stats.samples.push(json!({"id":id,"sample":digest,"assessment":assessment,"outcome":outcome,"grade":grade.map(|r|r.grade),
-            "basis":grade.map(|r|cpt_client::sha256_hex(json!([c,&r.case,&r.rubric,&r.evidence]).to_string())),
+            "basis":grade.map(|r|self::digest(&json!([c,&r.case,&r.rubric,&r.evidence]))),
             "case":grade.map(|r|&r.case),"created":created,"rubric":grade.map(|r|&r.rubric),"roles":roles,"models":models,
             "review_linked":linked,"review_cost":review_cost,"combined_cost":combined_cost,"observed_runs":runs.len(),"cost":cost,"reply_seconds":elapsed}));
     }
@@ -423,6 +428,19 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
         rows.remove(0)
+    }
+
+    #[test]
+    fn kept_digests_do_not_follow_the_order_keys_came_in() {
+        let read = |text: &str| -> Value { serde_json::from_str(text).unwrap() };
+        let mut q = question("q1", "answer");
+        q["answer"] = read(r#"{"note":"n","at":105,"by":{"via":"rule:a","run":"r2"}}"#);
+        let mut other = q.clone();
+        other["answer"] = read(r#"{"by":{"run":"r2","via":"rule:a"},"at":105,"note":"n"}"#);
+        assert_eq!(sample(&q, "answer"), sample(&other, "answer"));
+        // Pinned: grades already saved name this digest.
+        let sorted = r#"["t","a","q1",100,"run:r1","private material",null,"answer",{"at":105,"by":{"run":"r2","via":"rule:a"},"note":"n"}]"#;
+        assert_eq!(sample(&q, "answer"), cpt_client::sha256_hex(sorted));
     }
 
     #[test]
