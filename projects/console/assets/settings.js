@@ -332,6 +332,42 @@ function workGuide(E, L, guide) {
       E.h("p", { text: said(E, { ja: nextJa[guide.stage] || guide.next, en: guide.next }) }));
 }
 
+// Show declarations only. A focus is a routing condition, never proof of delivery.
+export function inputFlow(E, flow, go) {
+  const tx = (ja, en) => said(E, { ja, en });
+  const advice = {
+    "create-personal": "機器を使う場合は、区画の新規作成で「本人用」を選びます。端末では cpt new self --personal を実行します。",
+    "review-personal": "既存の self の用途を確認し、本人用にする場合だけ .label.toml の先頭に personal = true を設定します。",
+    "add-device": "cpt device list で機器を確認し、本人用の区画に手動の入力元を設定します。",
+    inspect: "取り込み前に cpt device status と cpt intake status で確認します。",
+    conflict: "本人用の区画が複数あります。ラベルを確認して1つに絞ってください。",
+  };
+  const code = (text) => E.h("code", { text });
+  const personal = flow.personal.join(", ") || "—";
+  const rows = flow.sources.map((s) => {
+    const path = [s.from || s.device || s.kind, s.compartment + "/" + s.source];
+    const recipes = s.recipes.map((n) => n + (s.manual_recipes.includes(n) ? tx("（手動）", " (manual)") : ""));
+    path.push(recipes.join(", ") || tx("受信箱", "inbox"));
+    return E.h("p", {}, code(path.join(" → ")), s.uses_focus ? tx("　作業先を参照", " · uses focus") : "");
+  });
+  return group(E, tx("入力から仕事まで", "From input to work"),
+    tx("設定上の経路です。実際の到着先は取り込み後に確認してください。", "Declared routes. Check where the item landed after capture."),
+    E.h("p", { text: tx("本人用 ", "Personal ") + personal + tx("　現在の作業先 ", " · Focus ") + (flow.focus || "—") }),
+    E.h("p", { text: tx(advice[flow.stage] || flow.next, flow.next) }),
+    ...rows,
+    flow.truncated && E.h("p", { text: tx("先頭64件を表示。続きは cpt intake status で確認します。", "First 64 shown. Run cpt intake status for all sources.") }),
+    flow.sources.some((s) => s.manual_recipes.length) && E.h("p", { text: tx("手動の仕事を AI に渡すには実行役を指定します。", "Choose a role to run manual work with AI.") + " cpt work run --compartment <name> --role <role> <id>" }),
+    E.h("div", { class: "row" }, E.btn(L.compartments, "secondary", () => go("compartments")), E.btn(L.devices, "secondary", () => go("devices"))),
+    E.kb("ui:disclosure", { summary: tx("初回の設定例と確認手順", "First setup and checks") },
+      E.h("p", { text: tx("手動録音の例。本人用と受け手の .label.toml に分けて追記します。", "Manual recording example. Append each section to its own .label.toml.") }),
+      E.h("pre", { text: '# ' + personal + '\n[intake.mic]\nkind = "device"\ndevice = "microphone"\nseconds = 5' }),
+      E.h("pre", { text: '# team\n[intake.voice]\nkind = "routed"\nfrom = "' + (flow.personal[0] || "self") + '/mic"\n[recipe.notes]\non = ["voice"]\ngoal = "Summarize {path}"\nartifact = ["work/notes/{sid}.md"]' }),
+      E.h("p", { text: tx("録音の同意を得て、作業先と受け取り設定を確認してから端末で試します。確認後は作業先を解除します。", "Obtain consent and check the destination before recording. Clear focus after testing.") }),
+      E.h("pre", { text: "cpt device list\ncpt focus team --for 30m\ncpt device status\ncpt intake status\ncpt device capture mic\ncpt focus --clear\ncpt work list --compartment team" }),
+      E.h("p", { text: tx("成果物を提出後に内容を確認します。", "After delivery, inspect the artifact.") }),
+      E.h("pre", { text: "cpt work review --compartment team <id>\ncpt audit verify" })));
+}
+
 function home(E, _a, again, go, read) {
   const first = E.h("div", { "aria-live": "polite" }, loading(E));
   const rest = E.h("div", { class: "settings-pane-body" }, loading(E));
@@ -340,7 +376,7 @@ function home(E, _a, again, go, read) {
   // The manual path must not wait for model discovery or per-kit checks.
   const guidance = comp === "common" ? Promise.resolve({ stage: "select", next: "Select a work compartment in the sidebar." })
     : read(`/api/guide${comp ? `?compartment=${encodeURIComponent(comp)}` : ""}`).catch(() => ({ error: true }));
-  guidance.then((guide) => first.replaceChildren(workGuide(E, L, guide)));
+  guidance.then((guide) => first.replaceChildren(workGuide(E, L, guide), ...(guide.input_flow ? [inputFlow(E, guide.input_flow, go)] : [])));
   Promise.all([
     read(`/api/kits${comp ? `?compartment=${encodeURIComponent(comp)}` : ""}`).catch((e) => ({ error: e.message })),
     read("/api/operator").catch((e) => ({ error: e.message })),
@@ -557,8 +593,10 @@ function compartmentCreator(E, ro, again, open) {
   const grace = E.field("ui:text-field", { label: L.grace, placeholder: "3d", disabled: ro });
   const end = E.field("ui:select", { label: L.end, value: "", options: [{ value: "", label: L.unset }, { value: "stop", label: L.endStop }, { value: "close", label: L.endClose }], disabled: ro });
   const msg = E.h("div", {});
+  const personal = E.field("ui:checkbox", { label: said(E, { ja: "本人用（ツリーに1つ。機器は別途設定）", en: "Personal (one per tree, devices configured separately)" }), disabled: ro, value: false });
   const create = E.btn(L.create, "primary", async () => {
     const body = { name: name.get(), until: until.get(), grace: grace.get(), end: end.get() };
+    if (personal.get() === true) body.personal = true;
     if (!body.name) return E.toast(`${L.compartmentName}: ${E.T.required}`, "bad");
     try {
       const r = await E.api("POST", "/api/compartments", body);
@@ -571,7 +609,7 @@ function compartmentCreator(E, ro, again, open) {
   }, { disabled: ro });
   const dis = E.kb("ui:disclosure", { summary: `＋ ${L.newCompartment}` },
     E.kb("ui:text", { text: L.newCompartmentHint, variant: "caption" }),
-    E.h("div", { class: "row fields" }, name.el, until.el, grace.el, end.el),
+    E.h("div", { class: "row fields" }, name.el, until.el, grace.el, end.el), personal.el,
     msg,
     E.h("div", { class: "row end" }, create));
   if (open) (dis.matches("details") ? dis : dis.querySelector("details"))?.setAttribute("open", "");

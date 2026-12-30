@@ -776,3 +776,31 @@ fn terminal_watch_warns_again_on_a_new_edit_or_after_acceptance() {
     fs::write(&file, "# second").unwrap();
     assert!(notice());
 }
+
+/// Show declared routes, never the contents, connector arguments or focus author.
+pub(crate) fn input_flow(root: &Path, all: &[cpt::intake::Compartment]) -> serde_json::Value {
+    let personal: Vec<_> = all.iter().filter(|c| c.label.personal).map(|c| c.id.as_str()).collect();
+    let focus = state_folder().ok().and_then(|state| cpt::intake::focus(&state, root, cpt::clock::now_unix()));
+    let (stage, next) = match personal.as_slice() {
+        [] if root.join("self").exists() || all.iter().any(|c| c.id.as_str() == "self") => {
+            ("review-personal", "Review self/.label.toml before setting personal = true at the top level.")
+        }
+        [] => ("create-personal", "For personal devices: cpt new self --personal"),
+        [_] if !all.iter().any(|c| c.label.personal && c.label.intake.values().any(|s| s.device.is_some())) => {
+            ("add-device", "Run cpt device list and declare a manual device source in the personal label.")
+        }
+        [_] => ("inspect", "Check cpt device status and cpt intake status before capturing."),
+        _ => ("conflict", "Review personal labels. Only one compartment should be personal."),
+    };
+    let mut rows = all.iter().flat_map(|c| {
+        c.label.intake.iter().map(move |(name, s)| {
+            let (recipes, manual) = cpt::intake::recipe_modes(c, name);
+            let upstream = (s.kind == cpt::intake::Kind::Routed).then(|| s.upstream()).flatten().map(|(id, n)| format!("{id}/{n}"));
+            json!({"compartment":c.id,"source":name,"kind":s.kind,"from":upstream,"device":s.device,
+            "uses_focus":cpt::intake::device_uses_focus(s),"recipes":recipes,"manual_recipes":manual})
+        })
+    });
+    let sources: Vec<_> = rows.by_ref().take(64).collect();
+    json!({"stage":stage,"next":next,"personal":personal,"focus":focus.map(|f|f.compartment),
+        "sources":sources,"truncated":rows.next().is_some()})
+}

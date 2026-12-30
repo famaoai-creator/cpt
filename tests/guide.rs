@@ -140,3 +140,83 @@ fn kit_overview_distinguishes_custom_labels_and_broken_installations() {
     assert_eq!(rows[1]["next"], "conflict", "{v}");
     assert!(!v.to_string().contains("INVALID-SECRET"));
 }
+
+#[test]
+fn personal_setup_is_explicit_and_never_replaces_an_existing_label() {
+    let t = Tree::new();
+    let token = tree::console_grant(&t.state, &t.root);
+    let new = |id: &str| t.cpt("").env("CPT_CONSOLE_GRANT", &token).args(["new", id, "--personal"]).output().unwrap();
+    assert!(!t.cpt("").args(["new", "self", "--personal"]).env("CPT_SESSION", "a").output().unwrap().status.success());
+    assert!(!new("common").status.success());
+    let made = new("self");
+    assert!(made.status.success(), "{made:?}");
+    assert!(cpt::label::read(&t.root.join("self")).unwrap().personal);
+    assert!(new("self").status.success());
+    assert!(!new("other").status.success());
+    assert!(!t.root.join("other").exists());
+    let existing = Tree::new();
+    existing.label("self", "self", "allow=[]");
+    let out =
+        existing.cpt("").env("CPT_CONSOLE_GRANT", tree::console_grant(&existing.state, &existing.root)).args(["new", "self", "--personal"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(!cpt::label::read(&existing.root.join("self")).unwrap().personal);
+}
+
+#[test]
+fn input_guidance_links_routes_without_showing_private_content() {
+    let t = Tree::new();
+    assert_eq!(guide(&t, "", &[])["input_flow"]["stage"], "create-personal");
+    t.label("self", "self", "allow=[]");
+    assert_eq!(guide(&t, "", &[])["input_flow"]["stage"], "review-personal");
+    t.label("self", "self", "personal=true\n[intake.mic]\nkind='device'\ndevice='microphone'\nseconds=5");
+    t.label(
+        "team",
+        "team",
+        "[intake.voice]\nkind='routed'\nfrom='self/mic'\n[recipe.notes]\non=['voice']\ngoal='PRIVATE {path}'\nartifact=['work/notes/{sid}.md']",
+    );
+    let v = guide(&t, "", &[]);
+    let flow = &v["input_flow"];
+    assert_eq!(flow["stage"], "inspect", "{v}");
+    assert_eq!(flow["sources"][0]["uses_focus"], true);
+    assert_eq!(flow["sources"][1]["from"], "self/mic");
+    assert_eq!(flow["sources"][1]["manual_recipes"][0], "notes");
+    assert!(!v.to_string().contains("PRIVATE"));
+}
+
+#[test]
+fn concurrent_personal_creations_have_only_one_winner() {
+    let t = Tree::new();
+    let make = |id: &str| cpt::life::new_personal(&t.root, &cpt::CompartmentId::new(id).unwrap(), "person", &Default::default(), "person").is_ok();
+    std::thread::scope(|s| {
+        let a = s.spawn(|| make("alice"));
+        let b = s.spawn(|| make("bob"));
+        assert_ne!(a.join().unwrap(), b.join().unwrap());
+    });
+}
+
+#[test]
+fn root_review_requires_an_active_explicit_target_outside_sessions() {
+    use cpt::work;
+    let t = Tree::new();
+    t.labels(&[("team", ""), ("other", "")]);
+    let token = tree::console_grant(&t.state, &t.root);
+    for name in ["team", "other"] {
+        let place = work::Place { root: t.root.clone(), dir: t.root.join(name), compartment: cpt::CompartmentId::new(name).unwrap() };
+        let id = work::open(&place, "draft", vec![work::Criterion::Ask("ok?".into())], "person:t").unwrap();
+        work::deliver(&place, &id, "", "agent").unwrap();
+    }
+    let review = |name: &str| {
+        let mut cmd = t.cpt("");
+        cmd.env("CPT_CONSOLE_GRANT", &token).args(["work", "review", "--compartment", name, "w1", "--verdict", "rework", "--note", "edit"]);
+        cmd
+    };
+    assert!(!review("missing").output().unwrap().status.success());
+    assert!(!review("team").env("CPT_SESSION", "other").output().unwrap().status.success());
+    let result = review("team").output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    for (name, expected) in [("team", "open"), ("other", "delivered")] {
+        let o = t.cpt("").args(["work", "list", "--compartment", name]).output().unwrap();
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["items"][0]["status"], expected, "{v}");
+    }
+}

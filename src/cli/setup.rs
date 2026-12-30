@@ -877,7 +877,7 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
             }
         }
     };
-    let mut out = json!({"managed_root":root,"compartments":names,"common":all.iter().any(|c| c.id.is_common())});
+    let mut out = json!({"managed_root":root,"compartments":names,"common":all.iter().any(|c| c.id.is_common()),"input_flow":input_flow(&root,&all)});
     if let Some(name) = flags.get("kit") {
         out["requested_kit"] = json!(name);
     }
