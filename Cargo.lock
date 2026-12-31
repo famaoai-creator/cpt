@@ -784,6 +784,7 @@ name = "cpt-browser"
 version = "0.1.0"
 dependencies = [
  "cpt-client",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",
@@ -1062,6 +1063,15 @@ name = "cpt-services"
 version = "0.1.0"
 dependencies = [
  "cpt-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cpt-tax-slip"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
  "serde",
  "serde_json",
 ]

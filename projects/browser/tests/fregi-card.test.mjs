@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { submitTaxPayment } from '../extension/tax-payment.js';
+import { submitCard } from '../extension/procedures/fregi-card.js';
 import '../extension/bridge-inbox.js';
 
 function fixture() {
-  const expected = {
-    tax_yen: 12000, fee_yen: 123, total_yen: 12123, expires: Math.floor(Date.now()/1000)+60,
-    bill_sha256: createHash('sha256').update('el-card-v1/00000/000000000015/000').digest('hex'),
+  // The bill as cpt-tax-slip makes it from the same slip.
+  const bill = createHash('sha256').update('jp-tax/00000/000000000015/000').digest('hex');
+  const input = {
+    schema: 'cpt.payment-method/1', attempt: 't-1', reference: 'bcs-1', currency: 'JPY', fee: 123, total: 12123,
+    items: [{ payee: 'jp-tax:00000', bill, amount: 12000 }], expires: Math.floor(Date.now()/1000)+60,
   };
   const visible = { checkVisibility: () => true, getClientRects: () => [1] };
   const rows = [
@@ -24,15 +27,16 @@ function fixture() {
   const document = { visibilityState:'visible', hasFocus:()=>true,
     querySelectorAll: selector => selector === 'tr,dt' ? rows : buttons };
   // Chrome serializes the function for the isolated world. No module scope survives.
-  const invoke = vm.runInNewContext('('+submitTaxPayment.toString()+')',
+  const invoke = vm.runInNewContext('('+submitCard.toString()+')',
     { crypto:webcrypto, TextEncoder, URL, window, location, document });
-  return {expected, rows, buttons, location, document, run:()=>invoke(expected), clicks:()=>clicks};
+  return {input, rows, buttons, location, document, run:()=>invoke(input).then(r => ({...r})), clicks:()=>clicks};
 }
 
 test('only one simultaneous matching request clicks, without echoing page contents', async () => {
   const f = fixture();
   const results = await Promise.all([f.run(), f.run()]);
-  assert.deepEqual(results.sort(), [false,true]);
+  assert.deepEqual(results.sort((a, b) => a.state < b.state ? -1 : 1),
+    [{state:'dispatched'}, {state:'not_started', reason:'already_submitted_here'}]);
   assert.equal(f.clicks(),1);
 });
 
@@ -40,8 +44,13 @@ test('reject wrong site, stale request, ambiguous page, changed bill, amount or 
   for (const change of [
     f => f.location.origin += '.invalid',
     f => f.location.pathname = '/other/',
-    f => f.expected.expires -= 100,
-    f => f.expected.expires += 180,
+    f => f.input.expires -= 100,
+    f => f.input.expires += 180,
+    f => f.input.items.push(f.input.items[0]),
+    f => f.input.items[0].payee = 'jp-tax:00001',
+    f => f.input.currency = 'USD',
+    f => f.input.fee = 124,
+    f => f.input.schema = 'cpt.payment-method/2',
     f => f.document.visibilityState = 'hidden',
     f => f.rows.push(f.rows[0]),
     f => f.buttons.push(f.buttons[0]),
@@ -52,21 +61,28 @@ test('reject wrong site, stale request, ambiguous page, changed bill, amount or 
   ]) {
     const f = fixture();
     change(f);
-    assert.equal(await f.run(), false);
+    assert.equal((await f.run()).state, 'not_started');
     assert.equal(f.clicks(),0);
   }
   const f = fixture();
   const running = f.run();
   f.rows[3].cells[1].innerText = '13,000円';
-  assert.equal(await running, false);
+  assert.equal((await running).state, 'not_started');
   assert.equal(f.clicks(),0);
+});
+
+test('the function in the browser is the text the host pins', () => {
+  // src/procedure.rs pins the file from "async function" to its end.
+  const file = readFileSync(new URL('../extension/procedures/fregi-card.js', import.meta.url), 'utf8');
+  assert.equal(file.slice(file.indexOf('export async function ') + 'export '.length).trimEnd(), String(submitCard));
 });
 
 test('the side panel does not call a dispatched click a payment receipt', () => {
   const now = Date.now();
+  const manifest = JSON.parse(readFileSync(new URL('../extension/procedures/manifest.json', import.meta.url), 'utf8'));
   const view = globalThis.cptBridgeInbox.sessionView({lastPolledAt:new Date(now).toISOString(),
     sessions:[{origin:'https://eltax.f-regi.com',expires_at:new Date(now+60000).toISOString(),
-      last:{op:'tax_payment',status:'completed',tool:'bridge_tax_payment'}}]}, now);
-  assert.match(view.cards[0].step, /納付結果未確認/);
+      last:{op:'run_procedure',status:'completed',tool:'execute',procedure:manifest['fregi-card']}}]}, now);
+  assert.match(view.cards[0].step, /納付手続き実行.*納付結果未確認/);
   assert.match(view.cards[0].hint, /再送せず/);
 });

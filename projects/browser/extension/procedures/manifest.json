@@ -1,0 +1,14 @@
+{
+  "eltax-guide": {
+    "origin": "https://www.payment.eltax.lta.go.jp",
+    "start": "https://www.payment.eltax.lta.go.jp/"
+  },
+  "fregi-card": {
+    "origin": "https://eltax.f-regi.com",
+    "start": "https://eltax.f-regi.com/fc/direct/",
+    "script": "procedures/fregi-card.js",
+    "label": "納付手続き実行",
+    "done": "クリック済み・納付結果未確認",
+    "hint": "再送せず、本人認証の画面、納付完了メールまたは納付履歴を確認してください。"
+  }
+}

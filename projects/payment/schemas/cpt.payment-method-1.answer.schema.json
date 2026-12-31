@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.payment-method/1#answer",
+  "x-owner": "projects/payment",
+  "title": "What a payment method says once it may have started",
+  "type": "object",
+  "required": [
+    "state"
+  ],
+  "properties": {
+    "state": {
+      "type": "string",
+      "description": "reported: the method was told that it is paid. Any other: not known."
+    }
+  }
+}

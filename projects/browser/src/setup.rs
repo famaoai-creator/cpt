@@ -14,6 +14,12 @@ const LABEL: &str = "allow = [\"browser-bridge\"]\n[intake.browser]\nkind = \"dr
 const LIMIT: usize = 16 << 20;
 const LEGACY_HOST_NAME: &str = "com.kyberion.browser_bridge";
 
+/// A bundled file of the extension, as it is installed.
+pub fn asset(name: &str) -> Option<&'static [u8]> {
+    static ALL: std::sync::LazyLock<Vec<(&'static str, Vec<u8>)>> = std::sync::LazyLock::new(assets);
+    ALL.iter().find(|(n, _)| *n == name).map(|(_, bytes)| bytes.as_slice())
+}
+
 fn assets() -> Vec<(&'static str, Vec<u8>)> {
     let mut manifest: Value = serde_json::from_str(include_str!("../extension/manifest.json")).expect("bundled manifest");
     manifest["key"] = json!(include_str!("extension-key.txt").trim());
@@ -27,7 +33,9 @@ fn assets() -> Vec<(&'static str, Vec<u8>)> {
         "bridge-inbox.js",
         "built-in-ai.js",
         "content.js",
-        "tax-payment.js",
+        "procedures/fregi-card.js",
+        "procedures/index.js",
+        "procedures/manifest.json",
         "operation-policy.js",
         "pii-rules.generated.js",
         "sidepanel.css",
@@ -51,6 +59,8 @@ fn deploy(dir: &Path, write: bool) -> Result<(), String> {
     safe(dir)?;
     if write {
         bridge::private_dir(dir)?;
+        safe(&dir.join("procedures"))?;
+        bridge::private_dir(&dir.join("procedures"))?;
     }
     for (name, bytes) in assets() {
         let file = dir.join(name);
@@ -542,8 +552,11 @@ mod tests {
         let manifest = fs::read(dir.join("manifest.json")).unwrap();
         let value: Value = serde_json::from_slice(&manifest).unwrap();
         assert_eq!(value["key"], include_str!("extension-key.txt").trim());
-        for file in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/extension")).unwrap() {
-            assert!(dir.join(file.unwrap().file_name()).is_file());
+        for folder in ["", "procedures"] {
+            for file in fs::read_dir(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/extension")).join(folder)).unwrap() {
+                let file = file.unwrap();
+                assert!(file.path().is_dir() || dir.join(folder).join(file.file_name()).is_file());
+            }
         }
         fs::remove_file(dir.join("background.js")).unwrap();
         assert!(deploy(&dir, false).is_err());

@@ -72,4 +72,11 @@ AI のタブ選択は、共有・記録用のタブを変更しません。タ�
 
 ## 都税のカード納付
 
-本人のブラウザで最終確認後の実行まで依頼する場合は [cpt-payment の設定](../payment/README.md) を参照してください。通常の bridge はこの専用操作を公開しません。専用モードは bridge --tax-payment --mailbox の順で起動し、bridge_tax_payment だけを提供します。サイトの本人認証は本人の端末で行います。
+決まったサイトの決まった手続きだけを任せるときは、`cpt-browser bridge --procedure <名前> --mailbox <dir>` を別の接続にします。出すツールは、手続きのサイトを開く `prepare` と、手続きを一度走らせる `execute` だけです。通常の bridge には出ません。
+
+| 名前 | `prepare` | `execute` |
+| --- | --- | --- |
+| `eltax-guide` | eLお支払サイトを開く | なし |
+| `fregi-card` | F-REGI の直接納付を開く | 確認画面が依頼と合えば「納付手続き実行」を一度押す |
+
+手続きは拡張に同梱した関数です（`extension/procedures/`）。足すときは、関数と `manifest.json` の項目を1つ、`index.js` と `src/setup.rs` の一覧に1行ずつ足します。セッションや接続からコードは受け取りません。ホストは関数の sha256 を付けて頼み、読み込み直していない古い拡張は断ります。ツールのエラーは「何も始まらず、この後も始まらない」という意味です。始まったかもしれないときは `{"state":"unknown"}` を返します。使い方の例は[納税キット](../../kits/tax-payment/README.md)、依頼の形は [cpt-payment](../payment/README.md) にあります。

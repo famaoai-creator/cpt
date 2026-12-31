@@ -1,4 +1,4 @@
-// Private helper for cpt-payment. stdout is a bounded pipe to the parent only.
+// Private helper for cpt-tax-slip. stdout is a bounded pipe to the parent only.
 import Foundation
 import ImageIO
 import Vision

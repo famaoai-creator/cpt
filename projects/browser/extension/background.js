@@ -2,7 +2,7 @@
 // and the pure inbox/send helpers (globalThis.cptBridgeInbox).
 import './pii-rules.generated.js';
 import './bridge-inbox.js';
-import { submitTaxPayment } from './tax-payment.js';
+import { PROCEDURES } from './procedures/index.js';
 import { BROWSER_OPERATION_POLICY } from './operation-policy.js';
 
 const SAFE_OPERATIONS = new Set(BROWSER_OPERATION_POLICY.safe);
@@ -2706,6 +2706,38 @@ async function storeControlArtifact(requestId, name, mime, dataB64) {
   };
 }
 
+// `not_started` only while the page was not touched, or by the procedure's own word. Once the
+// script was handed to the page, an error says nothing of what it did: `unknown`.
+async function runProcedure(sessionId, origin, step) {
+  const notStarted = (reason) => ({ state: 'not_started', reason });
+  const procedure = Object.hasOwn(PROCEDURES, step.procedure) ? PROCEDURES[step.procedure] : null;
+  if (!procedure) return notStarted('no_such_procedure');
+  const source = new TextEncoder().encode(String(procedure));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', source));
+  const sha256 = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+  if (sha256 !== step.sha256) return notStarted('reload_the_extension');
+  let tab;
+  try {
+    tab = await requireControlTab(sessionId, origin);
+  } catch {
+    return notStarted('no_tab_on_the_site');
+  }
+  if (!tab.active) return notStarted('tab_not_active');
+  if (!(await hasHostAccess([origin]))) return notStarted('need_host_permission');
+  try {
+    const [answer] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [0] },
+      world: 'ISOLATED',
+      func: procedure,
+      args: [step.input],
+    });
+    const { state, reason } = answer?.result || {};
+    return state === 'not_started' ? notStarted(String(reason)) : { state: 'dispatched' };
+  } catch {
+    return { state: 'unknown' };
+  }
+}
+
 async function executeControlStep(item) {
   const payload = item.payload || {};
   const step = payload.step || {};
@@ -2726,16 +2758,8 @@ async function executeControlStep(item) {
     }
 
     switch (step.op) {
-      case 'tax_payment': {
-        if (origin !== 'https://eltax.f-regi.com') throw new Error('納付先が異なります');
-        const bound = await requireControlTab(sessionId, origin);
-        if (!bound.active) throw new Error('納付タブが選択されていません');
-        const [answer] = await chrome.scripting.executeScript({
-          target: { tabId: bound.id, frameIds: [0] },
-          world: 'ISOLATED', func: submitTaxPayment, args: [step.payment],
-        });
-        if (answer?.result !== true) throw new Error('納付内容を照合できません。再送せず履歴を確認してください');
-        result.outcome = { status: 'click_dispatched' };
+      case 'run_procedure': {
+        result.outcome = await runProcedure(sessionId, origin, step);
         break;
       }
       case 'open_tab': {

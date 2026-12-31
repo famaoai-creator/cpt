@@ -1,35 +1,66 @@
-"""Two racing handoffs, cancellation, and lost replies after recording the claim.
+"""A bill is taken by one payment, and a payment by one attempt, whichever methods race.
 
-Code: projects/payment/src/main.rs transition, run
-Property: at most one URL is handed out for a bill, only within its window and after a matching review.
-  Lost responses, reconciliation and cancellation never reopen a claim.
-Result: exhaustive two-worker interleavings with skipped or successful delivery.
-  Removing the store version check admits two deliveries.
+Code: projects/payment/src/ledger.rs `Ledger::add`, `Ledger::save`, `Payment::run`, `Payment::cancel`
+Property: two payments never hold the same bill, one that was refused holds none, and of the
+  attempts that race for a payment at most one asks its method, and only after a matching review
+Result: holds in every interleaving of two plans that share a bill, and of two attempts by
+  different methods with a cancellation. Taking the bills one by one leaves a refused payment
+  holding one; writing without the version lets two methods be asked.
+
+A plan is one SQL transaction. The bill's identity has no method in it, so the methods
+need no rule of their own. Limits: one compartment and one ledger; a payment made
+elsewhere is not seen.
 """
-from itertools import product
+from itertools import permutations, product
 
 
-def check(cas):
-    # Each worker reads the same planned version. Cancellation can race either.
-    for events in product(("first", "second", "cancel", "receipt"), repeat=4):
-        for valid, outcome in product((False, True), ("lost", "held", "expired", "ok")):
-            state, used, deliveries = "planned", set(), 0
-            for event in events:
-                if event == "receipt":
-                    if state == "waiting":
-                        state = "reported"
-                elif event == "cancel":
-                    if state == "planned":
-                        state = "cancelled"
-                elif event not in used and valid and (not cas or state == "planned"):
-                    used.add(event)
-                    state = "waiting"
-                    deliveries += int(outcome == "ok")
-                if deliveries > 1 or (deliveries and (not valid or outcome != "ok")):
-                    return False
+def plans(atomic):
+    """Two plans of bills {1, 2} and {2, 3}, bill by bill or as one step."""
+    steps = [(who, bill) for who, bills in (("a", (2, 1)), ("b", (3, 2))) for bill in bills]
+    if atomic:
+        orders = (((w, b) for w in order for v, b in steps if v == w) for order in permutations("ab"))
+    else:
+        orders = (o for o in permutations(steps) if all(o.index(x) < o.index(y) for x, y in zip(steps[::2], steps[1::2])))
+    for order in orders:
+        held, refused = {}, set()
+        for who, bill in order:
+            if who in refused:
+                continue
+            if bill in held:
+                refused.add(who)
+                if atomic:
+                    held = {b: w for b, w in held.items() if w != who}
+            else:
+                held[bill] = who
+        if refused & set(held.values()) or len(refused) != 1:
+            return False
+    return True
+
+
+def attempts(cas):
+    """Each worker reads, then writes, then asks its own method; the person may cancel."""
+    steps = [("site", "read"), ("site", "write"), ("api", "read"), ("api", "write"), ("cancel", "read"), ("cancel", "write")]
+    for order in permutations(steps):
+        if any(order.index((w, "read")) > order.index((w, "write")) for w in ("site", "api", "cancel")):
+            continue
+        for reviewed in product((False, True), repeat=2):
+            ok = dict(zip(("site", "api"), reviewed), cancel=True)
+            state, version, seen, asked = "planned", 1, {}, 0
+            for who, step in order:
+                if step == "read":
+                    seen[who] = (state, version)
+                    continue
+                was, at = seen[who]
+                if was != "planned" or not ok[who] or (cas and at != version):
+                    continue
+                state, version = ("cancelled" if who == "cancel" else "running"), version + 1
+                asked += who != "cancel"
+            if asked > 1 or (asked and state == "cancelled") or (asked and not any(reviewed)):
+                return False
     return True
 
 
 if __name__ == "__main__":
-    assert check(True) and not check(False)
-    print("payment_handoff: at most one handoff, stale claim mutant rejected")
+    assert plans(True) and not plans(False)
+    assert attempts(True) and not attempts(False)
+    print("payment_handoff: one payment per bill, one attempt per payment; both mutants rejected")

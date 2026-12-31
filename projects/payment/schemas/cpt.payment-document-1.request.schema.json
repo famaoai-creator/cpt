@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.payment-document/1#request",
+  "x-owner": "projects/payment",
+  "title": "Read an original into what is to be paid",
+  "description": "Given to the provider of [cpt.uses.document]. It pays nothing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "compartment",
+    "document"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.payment-document/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "document": {
+      "description": "The provider's own: a file, or what the person typed."
+    }
+  }
+}

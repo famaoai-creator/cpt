@@ -144,15 +144,8 @@ impl Mailbox {
         }
         let step = &p["step"];
         let op = step["op"].as_str().unwrap_or_default();
-        if op == "tax_payment" {
-            let deadline = validate_payment(s["origin"].as_str().unwrap_or_default(), &step["payment"], at)?;
-            if step.as_object().map(|m| m.len()) != Some(3)
-                || !step["step_id"].is_string()
-                || step["payment"].as_object().map(|m| m.len()) != Some(5)
-                || deadline > s["expires_unix"].as_i64().unwrap_or_default()
-            {
-                return Err("invalid payment step".into());
-            }
+        if op == crate::procedure::OP {
+            crate::procedure::admissible(step, s["origin"].as_str().unwrap_or_default(), s["expires_unix"].as_i64().unwrap_or_default(), at)?;
         } else if !(LOOK_OPS.contains(&op) || STEP_OPS.contains(&op) || COMMIT_OPS.contains(&op)) {
             return Err(format!("{op:?} is not a step a session may ask for"));
         }
@@ -355,23 +348,6 @@ impl Mailbox {
     pub fn control_close(&self, id: &str) -> Result<(), String> {
         std::fs::remove_file(self.control_path(id)?).map_err(|_| format!("no control session {id}"))
     }
-}
-
-pub fn validate_payment(origin: &str, a: &Value, at: i64) -> Result<i64, String> {
-    let expires = a["expires"].as_i64().unwrap_or_default();
-    let tax = a["tax_yen"].as_u64().ok_or("tax_yen")?;
-    let fee = a["fee_yen"].as_u64().ok_or("fee_yen")?;
-    if origin != "https://eltax.f-regi.com"
-        || !a["bill_sha256"].as_str().is_some_and(cpt_client::is_sha256)
-        || !(1..10_000_000).contains(&tax)
-        || fee > 1_000_000
-        || a["total_yen"] != tax + fee
-        || expires <= at
-        || expires > at.saturating_add(120)
-    {
-        return Err("invalid payment target, quote or expiry".into());
-    }
-    Ok(expires)
 }
 
 /// A session's step, checked against its tool's operations and its session's site.
