@@ -137,21 +137,21 @@ impl Key {
     }
 
     /// The 65 bytes `r || s || v` of the transfer.
-    pub fn sign(&self, d: &Domain, t: &Transfer) -> Option<String> {
+    pub fn sign(&self, d: &Domain, t: &Transfer) -> String {
         self.sign_digest(&digest(d, t, 0))
     }
 
-    fn sign_digest(&self, digest: &[u8; 32]) -> Option<String> {
+    fn sign_digest(&self, digest: &[u8; 32]) -> String {
         // Deterministic (RFC 6979), and always the low `s` that token contracts require.
-        let (sig, v) = self.0.sign_prehash_recoverable(digest).ok()?;
+        let (sig, v) = self.0.sign_prehash_recoverable(digest);
         let mut out = sig.to_bytes().to_vec();
         out.push(27 + v.to_byte());
-        Some(hex(&out))
+        hex(&out)
     }
 }
 
 fn address_of(key: &k256::ecdsa::VerifyingKey) -> Address {
-    let point = key.to_encoded_point(false);
+    let point = key.to_sec1_point(false);
     let hash = keccak(&[&point.as_bytes()[1..]]);
     let mut a = [0; 20];
     a.copy_from_slice(&hash[12..]);
@@ -218,10 +218,10 @@ mod tests {
         let d = digest(&usdc(), &t, AFTER);
         assert_eq!(hex(&d), "0xd11f1fb6f95e521838858254326d198cfc84c37a192e789a5028d17c60d95574");
         assert_eq!(
-            key.sign_digest(&d).unwrap(),
+            key.sign_digest(&d),
             "0x1d506dbbc2719e00b362a555ac24207025875462d014b98b77ea776289af1b35014ae5e6ad26a9566c450c12f85a5d5dd83eb79ca91e0c8bffd87f4ed4cf20501b"
         );
-        let signed = key.sign(&usdc(), &t).unwrap();
+        let signed = key.sign(&usdc(), &t);
         assert!(signer(&usdc(), &t, 0, &signed) == Some(key.address()));
     }
 

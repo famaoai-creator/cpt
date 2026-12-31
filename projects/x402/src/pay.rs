@@ -164,7 +164,7 @@ impl Buyer {
         let before = a.expires.min(left(a.expires)?.saturating_add(t.timeout));
         left(before)?;
         let transfer = Transfer { from: self.key.address(), to: o.pay_to, value: units, before, nonce: evm::nonce(&a.attempt) };
-        let signature = self.key.sign(&o.token, &transfer).ok_or("cannot_sign")?;
+        let signature = self.key.sign(&o.token, &transfer);
         Ok((required.answer(t, &transfer, &signature, &a.attempt), transfer))
     }
 
