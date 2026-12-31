@@ -465,8 +465,8 @@ schema = "cpt.kit/3"
 name = "correction-flags"
 version = 1
 
-[uses.coverage]
-contract = "cpt.work-corrections-read/1"   # 名前は例
+[uses.corrections]
+contract = "cpt.work-corrections-read/1"
 need = "required"
 why = "本人の訂正を旗にする"
 ```

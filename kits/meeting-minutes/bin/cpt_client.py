@@ -122,6 +122,19 @@ class Cpt:
         """Program `ext`'s settings, as the person wrote them in <config>/ext/<ext>.toml."""
         return self.call(["settings", ext], "cpt.settings/1").value
 
+    def use(self, ext, name, compartment, contract, request, within, max_bytes=MAX_ANSWER):
+        """Ask the program of another extension that the person let `ext` use as `name`
+        ([cpt.uses.<name>] of <config>/ext/<ext>.toml) for `request`, by `contract`, in at
+        most `within` seconds. cpt settles which program, and runs what the person pinned.
+
+        The Answer's value is the program's, of that contract and compartment. Not `held`:
+        nothing was run, and the value says why (`state`, `message`), and with `quiet` that
+        it is only not there. A required use without a program is a CptError."""
+        args = ["ext", "call", ext, name, "--compartment", compartment, "--contract", contract, "--within", within, "--max-answer", max_bytes]
+        # cpt stops the program at `within`; the rest is its own work before and after.
+        a = self.send(args, request, "cpt.ext-call/1", max_bytes + (1 << 16), within + 60)
+        return Answer(a.value["answer"], True) if a.held else a
+
     def _run(self, args, stdin, schema, max_bytes, timeout=None):
         if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0):
             raise CptError("usage", "timeout must be a positive number of seconds")

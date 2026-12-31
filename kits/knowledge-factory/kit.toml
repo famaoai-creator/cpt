@@ -1,4 +1,4 @@
-schema = "cpt.kit/2"
+schema = "cpt.kit/3"
 name = "knowledge-factory"
 version = 3
 description = "Knowledge flags open a curator's work in each compartment: it fixes the compartment's knowledge/ and reports what it changed; the person (or a rule) accepts the report. correction-flags turns the person's rework, reject and withdrawn acceptances into flags (pointers only); a definition the corrections show is wrong is proposed (propose_definition) for the person or a define rule."
@@ -6,6 +6,11 @@ description = "Knowledge flags open a curator's work in each compartment: it fix
 skills = ["skills/curator"]
 # The operator's timer runs correction-flags.py per compartment (README.md).
 programs = ["bin/cpt_client.py", "bin/correction-flags.py"]
+
+[uses.corrections]
+contract = "cpt.work-corrections-read/1"
+need = "optional"
+why = "the person's corrections of Work, as flags (correction-flags); without it, the cpt-work-coverage beside cpt"
 
 [request]
 # The compartment that takes knowledge flags. Its sessions flag with the cpt tool

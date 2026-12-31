@@ -161,7 +161,31 @@ enum Mode {
     Corrections { compartment: String, after: u64 },
 }
 
-fn run(mode: &Mode) -> Result<Value, String> {
+/// What this program does for another extension's (`[cpt.provides]` of the extension the person
+/// registers it as): the corrections, as `--corrections` prints them.
+const CORRECTIONS: &str = "cpt.work-corrections-read/1";
+const MAX_REQUEST: u64 = 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct After {
+    after: u64,
+}
+
+fn provide(cpt: &str, contract: &str, input: impl Read) -> Result<Value, cpt_client::Error> {
+    let failed = |kind: &str, message: String| cpt_client::Error { kind: kind.into(), message };
+    if contract != CORRECTIONS {
+        return Err(failed("usage", format!("cpt-work-coverage does not provide {contract}: {CORRECTIONS}")));
+    }
+    if !std::path::Path::new(cpt).is_absolute() {
+        return Err(failed("usage", "provide needs cpt's absolute path: cpt runs a copy of this program, with no cpt beside it".into()));
+    }
+    cpt_client::uses::provide(contract, input, MAX_REQUEST, |c, asked: After| {
+        run(&Cpt::new(cpt), &Mode::Corrections { compartment: c.to_owned(), after: asked.after })
+    })
+}
+
+fn run(cpt: &Cpt, mode: &Mode) -> Result<Value, String> {
     let input = match mode {
         Mode::Coverage { .. } => plan(io::stdin().lock())?,
         Mode::Lifecycle { compartment, .. } | Mode::Propose { compartment, .. } | Mode::Corrections { compartment, .. } => {
@@ -173,7 +197,6 @@ fn run(mode: &Mode) -> Result<Value, String> {
         name::check("role", role)?;
     }
     let compartment = &input.compartment;
-    let cpt = Cpt::installed().map_err(|e| e.to_string())?;
     let scope = cpt.call_bounded(&["work", "scope"], "cpt.work-scope/1", 65536).map_err(|e| e.to_string())?;
     if !scope.held || scope.value["compartment"] != compartment.as_str() {
         return Err("run inside the requested compartment".into());
@@ -216,7 +239,7 @@ fn run(mode: &Mode) -> Result<Value, String> {
         return Err("Work status changed during the scan, retry the report".into());
     }
     if let Mode::Propose { role, .. } = mode {
-        let advice = advice::propose(&cpt, compartment, role, &result)?;
+        let advice = advice::propose(cpt, compartment, role, &result)?;
         if !advice["run"].is_null() && snapshot()?["items"] != answer["items"] {
             return Err("Work inventory changed during AI analysis; use --summary to review current counts before retrying".into());
         }
@@ -231,14 +254,21 @@ fn main() {
        cpt-work-coverage --summary <compartment>
        cpt-work-coverage --propose <compartment> <read-only-role>
        cpt-work-coverage --corrections <compartment> [--after <audit-line>]
+       cpt-work-coverage provide <absolute-cpt> cpt.work-corrections-read/1 < request.json
 --propose asks the configured AI for advice using only aggregate counts.
 --corrections lists the person's rework, reject and acceptance withdrawals after the
   audit line (oldest first, at most 200): pointers to the Work and its review rounds, no text.
+provide answers another extension's program, which cpt starts ([cpt.provides]).
 --summary returns lifecycle counts without individual Work IDs.
 --lifecycle reports all Work in this compartment without reading a plan.
 --check exits 3 for missing references or an empty plan. Errors exit 1, usage errors 2.
 Run in the target compartment. Example input:
 {"compartment":"company-a","expected":["board/2026-12"]}"#;
+    if let [_, first, cpt, contract] = &std::env::args().collect::<Vec<_>>()[..] {
+        if first == "provide" {
+            cpt_client::uses::end(provide(cpt, contract, io::stdin().lock()));
+        }
+    }
     let mut args = std::env::args_os().skip(1);
     let mode = match (args.next(), args.next()) {
         (Some(arg), Some(c)) if (arg == "--lifecycle" || arg == "--summary") && args.next().is_none() => {
@@ -278,7 +308,7 @@ Run in the target compartment. Example input:
         eprintln!("{HELP}");
         std::process::exit(2);
     }
-    match run(&mode) {
+    match Cpt::installed().map_err(|e| e.to_string()).and_then(|cpt| run(&cpt, &mode)) {
         Ok(v) => {
             println!("{v}");
             if matches!(mode, Mode::Coverage { check: true }) && (v["expected"] == 0 || v["expected"] != v["registered"]) {

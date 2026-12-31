@@ -3,8 +3,10 @@
 
 Usage: correction-flags.py /absolute/path/to/cpt /path/to/compartment [--coverage /absolute/path/to/cpt-work-coverage]
 
-Run by the operator (a timer), outside every session, in one compartment. It asks
-`cpt-work-coverage --corrections` for the person's rework, reject and acceptance withdrawals
+Run by the operator (a timer), outside every session, in one compartment. It asks whoever
+the person let it use as `corrections` ([cpt.uses.corrections] of ext/knowledge-factory.toml,
+the contract cpt.work-corrections-read/1), or where none is declared the `cpt-work-coverage`
+beside cpt (or --coverage), for the person's rework, reject and acceptance withdrawals
 after the last one it flagged, and puts one flag per correction in that compartment's
 inbox/flags/ (`cpt intake put`), where the knowledge-factory recipe `curate` opens the
 curator's work. A flag is a pointer only (the Work, the audit line, the review rounds): the
@@ -28,6 +30,8 @@ from cpt_client import Cpt, CptError, run
 SCHEMA = "cpt.correction-flags/1"
 EXT = "knowledge-factory"
 KEY = "corrections.after_line"
+USE = "corrections"
+CONTRACT = "cpt.work-corrections-read/1"
 SOURCE = "flags"
 EVENTS = ("rework", "reject", "acceptance_withdrawn")
 WORK_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
@@ -77,10 +81,10 @@ def flag_text(c):
 def checked(answer, compartment, after):
     """The corrections of `answer`, each checked: the compartment asked, after the cursor, in order."""
     if answer.get("compartment") != compartment or answer.get("after") != after:
-        raise CptError("protocol", "cpt-work-coverage answered for another compartment or cursor")
+        raise CptError("protocol", "the corrections are of another compartment or cursor")
     items = answer.get("corrections")
     if not isinstance(items, list) or len(items) > 200 or not isinstance(answer.get("truncated"), bool):
-        raise CptError("protocol", "cpt-work-coverage's corrections are not a list of at most 200")
+        raise CptError("protocol", "the corrections are not a list of at most 200")
     last = after
     for c in items:
         line = c.get("audit_line") if isinstance(c, dict) else None
@@ -96,17 +100,27 @@ def checked(answer, compartment, after):
             or len(rounds) > 20
             or not all(isinstance(r, str) and ROUND.match(r) for r in rounds)
         ):
-            raise CptError("protocol", f"cpt-work-coverage gave a correction that is not one: {str(c)[:200]}")
+            raise CptError("protocol", f"there is a correction that is not one: {str(c)[:200]}")
         last = line
     return items
+
+
+def corrections(client, coverage, compartment, after):
+    """What the provider the person named answers; `coverage` is the program where none is declared."""
+    if coverage is not None:
+        return Cpt(coverage, cwd=client.cwd).call(["--corrections", compartment, "--after", str(after)], "cpt.work-corrections/1", MAX_ANSWER, timeout=600).value
+    answer = client.use(EXT, USE, compartment, CONTRACT, {"after": after}, within=600, max_bytes=MAX_ANSWER)
+    if not answer.held:
+        raise CptError("unavailable", f"{answer.value.get('message')}: no flag was put")
+    return answer.value
 
 
 def main(argv):
     if len(argv) not in (2, 4) or (len(argv) == 4 and argv[2] != "--coverage"):
         usage()
     exe, folder = argv[0], argv[1]
-    coverage = argv[3] if len(argv) == 4 else os.path.join(os.path.dirname(exe), "cpt-work-coverage")
-    if not os.path.isabs(exe) or not os.path.isabs(coverage):
+    coverage = argv[3] if len(argv) == 4 else None
+    if not os.path.isabs(exe) or (coverage is not None and not os.path.isabs(coverage)):
         raise CptError("usage", "give cpt and cpt-work-coverage as absolute paths")
     folder = os.path.realpath(folder)
     client = Cpt(exe, cwd=folder)
@@ -116,8 +130,13 @@ def main(argv):
     if not isinstance(compartment, str) or not compartment:
         raise CptError("usage", f"{folder} is not a compartment's folder")
 
+    if USE not in (client.call(["settings", EXT], "cpt.settings/1", timeout=30).value.get("uses") or []):
+        coverage = coverage or os.path.join(os.path.dirname(exe), "cpt-work-coverage")
+    elif coverage is not None:
+        raise CptError("usage", f"ext/{EXT}.toml names who gives the corrections ([cpt.uses.{USE}]): leave --coverage out")
+
     after, version = cursor(client, compartment)
-    answer = Cpt(coverage, cwd=folder).call(["--corrections", compartment, "--after", str(after)], "cpt.work-corrections/1", MAX_ANSWER, timeout=600).value
+    answer = corrections(client, coverage, compartment, after)
     items = checked(answer, compartment, after)
 
     put, present, done, failure = [], [], after, None

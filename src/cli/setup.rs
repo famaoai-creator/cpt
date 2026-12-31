@@ -145,6 +145,30 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     return Ok(ExitCode::from(u8::from(!ready)));
                 }
                 ["resolve", ..] => return Err(usage_of(&["ext", "resolve"])),
+                ["call", ext, name, "--compartment", c, "--contract", contract, "--within", secs, more @ ..] => {
+                    operator_program("cpt ext call", env_session.as_deref())?;
+                    use cpt::ext::uses::{Asked, MAX_CALL, MAX_WITHIN_SECS};
+                    let number = |flag: &str, n: &str, most: u64| match n.parse::<u64>() {
+                        Ok(n) if (1..=most).contains(&n) => Ok(n),
+                        _ => Err(CptError::usage(format!("{flag} is a whole number from 1 to {most}, not {n:?}"))),
+                    };
+                    let within = std::time::Duration::from_secs(number("--within", secs, MAX_WITHIN_SECS)?);
+                    let answer = match more {
+                        [] => 1 << 20,
+                        ["--max-answer", n] => number("--max-answer", n, MAX_CALL)?,
+                        _ => return Err(usage_of(&["ext", "call"])),
+                    };
+                    let bytes = cpt_client::files::read_at_most(std::io::stdin().lock(), MAX_CALL)
+                        .map_err(|e| CptError::usage(format!("the request on standard input: {e}")))?;
+                    let request = serde_json::from_slice(&bytes).map_err(|e| CptError::usage(format!("the request on standard input is not JSON: {e}")))?;
+                    let asked = Asked { contract, request, bounds: cpt_client::uses::Bounds { within, answer } };
+                    let c = cpt::CompartmentId::new(c)?;
+                    let (v, answered) = cpt::ext::uses::call(&root_of(None, &cwd)?, &config, &state_folder()?, ext, name, &c, &asked)?;
+                    // On one line: indented, an answer near its limit is over the caller's.
+                    println!("{v}");
+                    return Ok(ExitCode::from(u8::from(!answered)));
+                }
+                ["call", ..] => return Err(usage_of(&["ext", "call"])),
                 ["files"] => {
                     let state = state_folder()?;
                     print_json("cpt.ext-files/1", &json!({ "config": config, "items": cpt::ext::files(&config, &state) }));

@@ -94,7 +94,7 @@ cost           --by --since
 def            --type
 do             --apply --compartment --file --json --lang --llm --no-run --task --what
 document       --out --to
-ext            --compartment --sha256 --shown
+ext            --compartment --contract --max-answer --sha256 --shown --within
 guide          --compartment --kit
 hold           --reason
 intake         --compartment --every --file --keep --name --no-run --now --text

@@ -362,6 +362,18 @@ match cpt.uses("meeting", "transcribe", compartment).call("cpt.meeting-transcrib
 }
 ```
 
+Rust でないプログラムは `cpt ext call` を通します。同じ処理が cpt の中で動きます。Python では `Cpt.use` です。
+
+```python
+a = Cpt(exe, cwd=folder).use("knowledge-factory", "corrections", compartment, "cpt.work-corrections-read/1", {"after": 0}, within=600)
+if a.held:
+    ...            # a.value は相手の答え
+elif not a.value["quiet"]:
+    ...            # 不調。a.value["message"] を結果に出す
+```
+
+`cpt ext call <拡張> <用途> --compartment <c> --contract <約束> --within <秒> [--max-answer <バイト>]` は、要求の JSON を標準入力から読み（64 MiB まで）、`cpt.ext-call/1` を答えます。答えがあれば `answer` に入り、終了コードは 0 です。`optional` で使えないときは `state`・`message`・`quiet` を返して 1 です。`required` で使えないときと相手の失敗は `cpt.error/1` です。答えの上限は、指定しなければ 1 MiB です。セッションからは呼べません。
+
 提供するプログラムは `<command> <約束の名前>` で起動されます。要求の JSON を標準入力から読み、答えの JSON を1つ標準出力に書いて、0 で終わります。失敗は 0 以外で終わり、標準エラーの最後に `cpt.error/1` を書けば、その種類が使う側に届きます。
 
 - 要求と答えには、`schema`（約束の名前）と `compartment` が必ず入ります。要求の2つは `cpt_client` が入れます。答えのどちらかが違えばエラーです。

@@ -181,6 +181,97 @@ fn a_program_calls_the_pinned_provider_and_takes_only_an_answer_to_what_it_asked
     assert_eq!(without(call()).0, "absent");
 }
 
+/// `cpt ext call`, for a program that is not in Rust: the same call, by the Python client.
+#[cfg(unix)]
+#[test]
+fn a_python_program_calls_the_pinned_provider_through_cpt() {
+    let t = T::new();
+    let program = t.t.base.join("voice.sh");
+    let provider = |body: &str| {
+        tree::program(&program, &format!("#!/bin/sh\nrequest=$(cat)\n{body}\n"));
+        let sha256 = cpt_client::sha256_file(&program).unwrap();
+        t.ext(
+            "voice",
+            &format!("[cpt]\nscopes = [\"company-a\"]\n[cpt.provides.\"{CONTRACT}\"]\ncommand = ['{}', 'local']\nsha256 = '{sha256}'\n", program.display()),
+        );
+        t.accept();
+    };
+    let script = r#"
+import json, sys
+from cpt_client import Cpt, CptError
+exe, tree, c, contract, within = sys.argv[1:]
+try:
+    a = Cpt(exe, cwd=tree).use("meeting", "transcribe", c, contract, {"event": "e-1", "compartment": "company-b"}, int(within), 1 << 20)
+    print(json.dumps({"held": a.held, "value": a.value}))
+except CptError as e:
+    print(json.dumps({"kind": e.kind, "message": e.message}))
+"#;
+    let ask = |c: &str, contract: &str, within: &str| -> Value {
+        let mut python = t.t.cpt("");
+        let vars: Vec<_> = python.get_envs().map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned()))).collect();
+        python = std::process::Command::new("python3");
+        for (k, v) in vars {
+            match v {
+                Some(v) => python.env(k, v),
+                None => python.env_remove(k),
+            };
+        }
+        let client = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-client/python");
+        python.env("PYTHONPATH", client).env("PYTHONDONTWRITEBYTECODE", "1").env("CPT_CONSOLE_GRANT", "s3cret");
+        let out = python.args(["-c", script, env!("CARGO_BIN_EXE_cpt")]).arg(&t.t.root).args([c, contract, within]).output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
+    };
+    let call = || ask("company-a", CONTRACT, "20");
+
+    t.consumer("need = \"optional\"");
+    t.accept();
+    let v = call();
+    assert_eq!((&v["held"], &v["value"]["state"], &v["value"]["quiet"]), (&json!(false), &json!("absent"), &json!(true)), "{v}");
+    let good = r#"printf '{"schema":"%s","compartment":"company-a","args":"%s","grant":"%s","request":%s}' "$2" "$*" "$CPT_CONSOLE_GRANT" "$request""#;
+    provider(good);
+    let v = call();
+    assert_eq!((&v["held"], &v["value"]["args"], &v["value"]["grant"]), (&json!(true), &json!(format!("local {CONTRACT}")), &json!("")), "{v}");
+    assert_eq!(v["value"]["request"], json!({ "schema": CONTRACT, "compartment": "company-a", "event": "e-1" }));
+    let v = ask("company-b", CONTRACT, "20");
+    assert_eq!((&v["value"]["state"], &v["value"]["quiet"]), (&json!("out-of-scope"), &json!(false)), "{v}");
+    assert_eq!(ask("company-a", "cpt.back/1", "20")["kind"], "usage");
+    assert_eq!(ask("company-a", CONTRACT, "0")["kind"], "usage");
+
+    // An answer near the limit comes through whole.
+    provider(r#"printf '{"schema":"%s","compartment":"company-a","n":[0' "$2"; head -c 500000 /dev/zero | tr '\000' 1 | sed 's/1/,0/g'; echo ']}'"#);
+    assert_eq!(call()["value"]["n"].as_array().map(Vec::len), Some(500_001));
+
+    // Another program at its path is not run; a required use is then an error.
+    let ran = t.t.base.join("ran");
+    tree::program(&program, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
+    assert_eq!(call()["value"]["state"], "changed");
+    t.consumer("need = \"required\"");
+    t.accept();
+    let v = call();
+    assert!(v["message"].as_str().is_some_and(|m| m.contains("unavailable") && m.contains("changed")), "{v}");
+    assert!(!ran.exists());
+
+    for (body, within, kind, said) in [
+        ("echo '{\"schema\":\"cpt.error/1\",\"kind\":\"refused\",\"error\":\"not granted\"}' >&2; exit 1", "20", "refused", "not granted"),
+        ("head -c 1100000 /dev/zero", "20", "error", "1048576"),
+        (r#"echo "{\"schema\":\"$2\",\"compartment\":\"company-b\"}""#, "20", "error", "company-a"),
+        ("sleep 30", "1", "error", "timeout"),
+    ] {
+        provider(body);
+        let v = ask("company-a", CONTRACT, within);
+        assert!(v["kind"] == kind && v["message"].as_str().is_some_and(|m| m.contains(said)), "{body}: {v}");
+    }
+
+    // An operator's program asks, never a session.
+    let out =
+        t.t.cpt("")
+            .args(["ext", "call", "meeting", "transcribe", "--compartment", "company-a", "--contract", CONTRACT, "--within", "5"])
+            .env("CPT_SESSION", "company-a")
+            .output()
+            .unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("operator's"), "{out:?}");
+}
+
 #[test]
 fn check_tells_what_is_wrong_from_what_is_only_not_there() {
     let t = T::new();

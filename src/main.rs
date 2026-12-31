@@ -196,6 +196,9 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt ext resolve <ext> <use> --compartment <c>
                                            the program another extension provides for [cpt.uses.<use>] of <ext>,
                                            or why there is none (exit 1)  [operator's programs, not a session]
+  cpt ext call <ext> <use> --compartment <c> --contract <contract> --within <seconds> [--max-answer <bytes>]
+                                           ask that program: the request (a JSON object) on standard input, its answer
+                                           in cpt.ext-call/1, or why there is none (exit 1)  [operator's programs]
   cpt ext generation list | check <manifest> | register <manifest> <sha256>
                                            register generation engine extensions
   cpt ext status | accept                  the operator's files (connections, channels, devices, gate,

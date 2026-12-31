@@ -109,4 +109,39 @@ fn a_correction_becomes_a_pointer_flag_in_its_own_compartment_only() {
     assert_eq!(run(&b)["put"], serde_json::json!([]));
     assert!(fs::read_dir(b.join("inbox/flags")).map(|d| d.count() == 0).unwrap_or(true), "company-a's correction never reaches company-b");
     assert_eq!(run(&a)["put"], serde_json::json!([]), "the cursor moved past the flag");
+
+    // By contract: what the kit asks for, and the person writes.
+    const CONTRACT: &str = "cpt.work-corrections-read/1";
+    let kit = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kits/knowledge-factory/kit.toml")).unwrap();
+    assert!(kit.contains(&format!("[uses.corrections]\ncontract = \"{CONTRACT}\"\nneed = \"optional\"\n")), "{kit}");
+    let own = |scopes: &str| {
+        let text = format!("[cpt]\nscopes = [{scopes}]\n[cpt.uses.corrections]\ncontract = \"{CONTRACT}\"\nneed = \"optional\"\n");
+        fs::write(config.join("ext/knowledge-factory.toml"), text).unwrap();
+        json(person(&tree, &["ext", "accept"]));
+    };
+    let flag = |dir: &Path, more: &[&str]| command(Path::new("python3"), dir).arg(&flags).arg(&cpt).arg(dir).args(more).output().unwrap();
+    let refused = |out: Output, said: &str| {
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.code() == Some(2) && out.stdout.is_empty() && err.contains(said), "{err}");
+    };
+    json(program(&a, &["work", "deliver", "w1"]));
+    json(person(&a, &["work", "review", "w1", "--verdict", "rework", "--note", "and it ends in March"]));
+    own("\"company-a\", \"company-b\"");
+    // Declared, and nobody provides it: said, and the program beside cpt does not stand in.
+    refused(flag(&a, &[]), "absent");
+    refused(flag(&a, &["--coverage", coverage.to_str().unwrap()]), "leave --coverage out");
+    let provides = |sha256: &str| {
+        let command = serde_json::json!([coverage, "provide", cpt]);
+        let text = format!("[cpt]\nscopes = [\"company-a\"]\n[cpt.provides.\"{CONTRACT}\"]\ncommand = {command}\nsha256 = \"{sha256}\"\n");
+        fs::write(config.join("ext/work-coverage.toml"), text).unwrap();
+        json(person(&tree, &["ext", "accept"]));
+    };
+    provides(&"0".repeat(64));
+    refused(flag(&a, &[]), "changed");
+    provides(&cpt_client::sha256_file(coverage).unwrap());
+    let v = json(flag(&a, &[]));
+    assert_eq!(v["put"].as_array().unwrap().len(), 1, "{v}");
+    assert!(a.join("inbox/flags").join(v["put"][0].as_str().unwrap()).is_file());
+    assert_eq!(json(flag(&a, &[]))["put"], serde_json::json!([]));
+    refused(flag(&b, &[]), "out-of-scope");
 }

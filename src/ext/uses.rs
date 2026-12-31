@@ -44,6 +44,51 @@ pub fn resolve(root: &Path, config: &Path, state: &Path, ext: &str, name: &str, 
     Ok((described(ext, name, c.as_str(), &answer), answer.state == State::Ready))
 }
 
+/// What a program asks of a use: the contract it speaks, and the most it waits for and reads.
+pub struct Asked<'a> {
+    pub contract: &'a str,
+    pub request: Value,
+    pub bounds: cpt_client::uses::Bounds,
+}
+
+/// The most of a request, and of an answer, `cpt ext call` takes; and the longest it waits.
+pub const MAX_CALL: u64 = 64 << 20;
+pub const MAX_WITHIN_SECS: u64 = 86_400;
+
+/// Ask the provider of use `name` of extension `ext` in `c`, as [`resolve`] settles it now:
+/// `cpt.ext-call/1`, and whether there is an answer. The call is the client's own
+/// ([`cpt_client::uses::Uses`]): this is it for a program that is not in Rust.
+pub fn call(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    ext: &str,
+    name: &str,
+    c: &crate::CompartmentId,
+    asked: &Asked,
+) -> Result<(Value, bool), crate::CptError> {
+    use cpt_client::uses::Called;
+    let (resolved, ready) = resolve(root, config, state, ext, name, c)?;
+    // No cpt is started by it: it gives the provider this process's basics and cpt's folders.
+    let cpt = cpt_client::Cpt::new("cpt");
+    let called = cpt.uses(ext, name, c.as_str()).call_resolved((&resolved, ready), asked.contract, &asked.request, &asked.bounds).map_err(|e| {
+        match crate::error::Kind::ALL.into_iter().find(|k| k.word() == e.kind) {
+            Some(kind) => crate::CptError::new(kind, e.message),
+            None => format!("{}: {}", e.kind, e.message).into(),
+        }
+    })?;
+    let (mut v, answered) = match called {
+        Called::Answer(answer) => (json!({ "answer": answer }), true),
+        Called::Without(why) => (json!({ "message": why.to_string(), "quiet": why.quiet }), false),
+    };
+    v["schema"] = json!("cpt.ext-call/1");
+    v["ext"] = json!(ext);
+    v["use"] = json!(name);
+    v["compartment"] = json!(c);
+    v["state"] = resolved["state"].clone();
+    Ok((v, answered))
+}
+
 fn described(ext: &str, name: &str, c: &str, answer: &Answer) -> Value {
     let mut v = json!(answer);
     v["ext"] = json!(ext);
