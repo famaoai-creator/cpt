@@ -33,6 +33,12 @@
         "name": {
           "type": "string"
         },
+        "members": {
+          "description": "Member results in declared order for a group run.",
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/properties/run" }
+        },
         "id": {
           "type": "string",
           "description": "This run's id: also `loop_run` in the audit log's line of the run, so the loop's log and the audit log can be put side by side."

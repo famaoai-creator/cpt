@@ -1095,16 +1095,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cpt-tick"
-version = "0.1.0"
-dependencies = [
- "cpt-client",
- "jsonschema",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "cpt-voice"
 version = "0.1.0"
 dependencies = [

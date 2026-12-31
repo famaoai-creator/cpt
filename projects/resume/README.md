@@ -53,7 +53,7 @@ cpt-resume check-settings
 
 ## 定期実行
 
-`tick` が回らなければ、条件が揃っても続きは起動しません。通知判定など他の tick と合わせて回す場合は、束ね（[cpt-tick](../tick/README.md)）に登録して `cpt loop` への登録を1件にし、止まったことに `cpt-tick status` で気づける形を推奨します（間隔の目安は5分）。単独で登録する場合は `cpt loop` に `cpt-resume tick --cpt {cpt}` を登録するか、OS タイマーから定期実行してください。
+`tick` が回らなければ、条件が揃っても続きは起動しません。通知判定など他の tick と合わせて回す場合は、[ループグループ](../../docs/reference/work.md#loop-group) を使って `cpt loop` への登録を1件にし、止まったことに `cpt loop group resident status` で気づける形を推奨します（間隔の目安は5分）。単独で登録する場合は `cpt loop` に `cpt-resume tick --cpt {cpt}` を登録するか、OS タイマーから定期実行してください。
 
 ## Console パネル
 

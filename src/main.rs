@@ -529,6 +529,9 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
 
 Loops (<config>/loops.toml [loop.<name>]: a program the OS runs for a compartment, such as an
 extension's tick; held by all, compartment:<c> or loop:<name>):
+  cpt loop group <name> run               run members in order, continuing after failure (exit 2)
+  cpt loop group <name> status            member freshness and watch health (exit 1 if unhealthy)
+  cpt loop group <name> schedule [show|export|install|remove]  one OS job for [loop_group.<name>]
   cpt loop [list]                          each loop: its last runs and whether it stalled
   cpt loop status [<name>]                 the same; exit 1 if one stalled or the watch is late
   cpt loop run <name>                      what the OS runs: one run (skipped when held or still

@@ -247,6 +247,44 @@ cpt loop watch schedule [show|install|remove]  # ループの監視の OS ジョ
   - ループの監視自身が止まったときは、`cpt loop status` が終了コード 1 と理由（`watch.late`）で示します。ループが登録されているのに監視がない、または監視が30分動いていないときです（`status <name>` でも同じです）。ループの登録は人の判断で、監視の登録は別の判断です。規則がループを登録したときに監視の登録を許していなければ、ループだけが登録され、そのことを表示します。外の監視（cron、監視サービス）からは `cpt loop status` の終了コードを見てください。
 - セッションの中からは動きません。プログラムが cpt に触れるのは、cpt のコマンドを通してだけです。
 
+<a id="loop-group"></a>
+
+### 複数のループを順に実行する
+
+同じ周期で動くループをまとめると、OS には実行用のジョブを1件登録します。全ループ共通の監視は別に動きます。たとえば次の設定で、通知判定の後に再開処理を実行します。
+
+```toml
+# <config>/loops.toml
+[loop.notify]
+compartment = "acme"
+program = "/abs/path/cpt-notify"
+args = ["tick", "--cpt", "{cpt}"]
+timeout = "5m"
+
+[loop.resume]
+compartment = "acme"
+program = "/abs/path/cpt-resume"
+args = ["tick", "--cpt", "{cpt}"]
+timeout = "5m"
+
+[loop_group.resident]
+members = ["notify", "resume"]
+every = "5m"
+```
+
+```sh
+cpt ext accept
+cpt loop group resident schedule show
+cpt loop group resident schedule install
+cpt loop group resident status
+```
+
+- 既存の個別登録は設定変更前に `cpt loop schedule <name> remove` で外します。メンバーの変更やグループの削除の前にも `cpt loop group resident schedule remove` を実行します。登録済みグループのメンバーを指定した `schedule <name> show` と `install` は、同じグループを照会・再登録します。登録の判断はグループの OS ジョブ名に対して行います。
+- メンバーは1〜16件で、各ループは1グループにだけ属します。個別の `every` は省略するかグループと揃えます。後続のために有限のタイムアウトが必要です。引数は32個まで、実行パスと各引数は空白だけを除く1行1024文字までです。区画は各ループの停止制御と通知先に使います。ツリー全体を扱うプログラムの処理範囲は変わりません。
+- `cpt loop group resident run` で一巡します。外部タイマーには `cpt loop group resident schedule export` を使えます。グループの並行起動、停止中や実行中のメンバーはスキップします。失敗やタイムアウトでも次へ進み、失敗があれば終了コードは2です。割り込みや記録不能時は一巡を中止します。グループ所属中は個別の `loop run` を使えません。
+- グループでは管理ツリーを作業場所にし、`{root}` をそのパスに置き換えます。子には基本環境と cpt のフォルダ指定だけを渡します。子の標準出力・標準エラーは破棄し、`run.members` に終了状態と監査用の実行 ID を返します。
+- `status` は順番に各ループの記録と成功からの経過分数を表示します。未成功、`stall_after` 超過、連続失敗などによる停止、監視の遅れのいずれかがあれば終了コードは1です。通常の `cpt loop status` と同じ台帳を参照します。
+
 <a id="run-work"></a>
 
 ## 作業をエージェントに渡す（`cpt work run`）と改善のループ
