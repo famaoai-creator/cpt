@@ -290,7 +290,7 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
             let derived = match remember {
                 Some(scope) => {
                     let q = cpt::queue::get(&state, id)?;
-                    let rule = cpt::remember::rule_for(&root, &q, word, scope).map_err(CptError::refused)?;
+                    let rule = cpt::remember::rule_for(&root, &config, &q, word, scope).map_err(CptError::refused)?;
                     // The very rule there already is what remembering means: nothing to write.
                     let id_of = cpt::autonomy::rule_id(&rule);
                     let there = cpt::autonomy::load(&config).map(|p| p.rules.iter().any(|r| r.id == id_of)).unwrap_or(false);

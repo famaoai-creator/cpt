@@ -729,6 +729,64 @@ fn a_program_asks_for_a_write_outside_sessions_through_the_same_decision() {
     assert_eq!(t.seen().len(), 1);
 }
 
+#[test]
+fn a_write_that_spends_needs_a_rule_with_a_limit_and_an_amount_that_can_be_read() {
+    let t = T::new();
+    let pay = |args: Value| t.cpt(&["act", "request", "company-b", "--tool", "fake:merge", "--args", &args.to_string()]);
+    let bill = |total: i64| json!({ "total": total, "currency": "JPY", "items": [{ "payee": "a:1" }] });
+    // Asked before the tool was said to spend, with no amount at all.
+    let (ok, early, all) = pay(json!({ "pr": 1 }));
+    assert!(ok && early["done"] == false, "{all}");
+    let connections = t.config.join("connections.toml");
+    let before = fs::read_to_string(&connections).unwrap();
+    let spend = "spend = { merge = { amount = \"total\", currency = \"currency\", to = \"items.payee\" } }\n";
+    fs::write(&connections, format!("{before}{spend}")).unwrap();
+    let wide = "[[rule]]\ndecision = \"act\"\nirreversible = true\nmode = \"live\"\n";
+    t.policy(wide);
+    let (ok, v, all) = pay(bill(300));
+    assert!(ok && v["done"] == false && v["waits"].as_str().unwrap().contains("300 JPY"), "a wide rule from before never spends: {all}");
+    for unread in
+        [json!({}), json!({ "total": "300", "currency": "JPY", "items": [{ "payee": "a:1" }] }), json!({ "total": 300, "currency": "JPY", "items": [] })]
+    {
+        let (ok, _, all) = pay(unread);
+        assert!(!ok && all.contains("spends"), "{all}");
+    }
+    let limit = "[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nto = [\"fake\"]\ntools = [\"merge\"]\nirreversible = true\nmode = \"live\"\n\
+                 spend = { currency = \"JPY\", each = 500, month = 700, payees = [\"a:1\"] }\n";
+    t.policy(&format!("{limit}{wide}"));
+    let (ok, v, all) = pay(bill(400));
+    assert!(ok && v["done"] == true && v["outcome"] == "ok", "{all}");
+    let (ok, v, all) = pay(bill(301));
+    assert!(ok && v["done"] == false && v["waits"].as_str().unwrap().contains("spend.month"), "{all}");
+    // Rewritten, the rule has a new id and the same count.
+    t.policy(&limit.replace("each = 500", "each = 499"));
+    let (ok, v, all) = pay(bill(301));
+    assert!(ok && v["done"] == false && v["waits"].as_str().unwrap().contains("spend.month"), "{all}");
+    assert_eq!(t.seen().len(), 1);
+    // The tick takes the 300 that waited; the others still wait, and the one from before
+    // is made by nobody, for its amount cannot be read.
+    let (ok, v, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().iter().map(|s| s["args"]["total"].as_i64().unwrap()).collect::<Vec<_>>(), [400, 300], "{all}");
+    assert!(v["acts"].as_array().unwrap().iter().any(|a| a["act"] == early["act"] && a["not_done"].as_str().unwrap().contains("spends")), "{v}");
+    let (ok, _, all) = t.cpt(&["act", "deliver", early["act"].as_str().unwrap()]);
+    assert!(!ok && all.contains("spends"), "{all}");
+    assert_eq!(t.seen().len(), 2);
+
+    // What the declaration may not say.
+    let bad = |from: &str, to: &str| {
+        fs::write(&connections, format!("{before}{}", spend.replace(from, to))).unwrap();
+        let (ok, _, all) = pay(bill(1));
+        assert!(!ok && all.contains("spend"), "{to}: {all}");
+    };
+    bad("merge =", "search =");
+    bad("merge =", "\"mer*\" =");
+    bad("merge =", "other =");
+    bad("\"total\"", "\"\"");
+    bad(", to = \"items.payee\"", "");
+    assert_eq!(t.seen().len(), 2);
+}
+
 const ANNOUNCE: &str = r#"schema = "cpt.process/1"
 name = "file-issue"
 version = 3
@@ -1123,7 +1181,7 @@ fn the_persons_queue_shows_waiting_writes_and_what_a_filter_holds_and_answers_th
     let subject = format!("{}:{id}", write.compartment);
     fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n[[rule]]\ndecision = \"act\"\nmode = \"shadow\"\nirreversible = true\n").unwrap();
     let p = cpt::autonomy::load(&t.config).unwrap();
-    cpt::autonomy::decide(&t.root, &t.state, &p, &cpt::act::ask(&e, &subject, None, vec![]), 4).unwrap();
+    cpt::autonomy::decide(&t.root, &t.state, &p, &cpt::act::ask(&e, &subject, None, vec![], None), 4).unwrap();
     let v = cpt::queue::answer(&t.root, &t.state, &t.config, &write.id, "deliver", "", "person:test", "terminal", 4).unwrap();
     let l = cpt::autonomy::ledger(&t.state).unwrap();
     assert_eq!(l.iter().find(|d| d.subject == subject).expect("recorded in the shadow").agreed, Some(true), "{l:?}");

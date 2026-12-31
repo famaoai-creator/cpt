@@ -382,7 +382,8 @@ fn every_toml_rule_reads_as_valid_cedar() {
         "owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nrecipe = \"r\"\nhours = \"22:00-06:00\"\ndaily = 3\n\
          [[rule]]\ndecision = \"share\"\nto = [\"company-c\"]\nkeys = [\"k\"]\n[[rule]]\ndecision = \"release\"\nfrom = [\"company-a\"]\nkeys = [\"k\"]\n\
          [[rule]]\ndecision = \"prune\"\nkeep_days = 30\n[[rule]]\ndecision = \"close\"\ncompartment = \"company-x\"\n[[rule]]\ndecision = \"tools\"\ntools = [\"ffmpeg\"]\n\
-         [[rule]]\ndecision = \"record\"\ncompartment = \"company-b\"\nsource = \"company-b/cal\"\ndaily = 1\n",
+         [[rule]]\ndecision = \"record\"\ncompartment = \"company-b\"\nsource = \"company-b/cal\"\ndaily = 1\n\
+         [[rule]]\ndecision = \"act\"\n[[rule]]\ndecision = \"act\"\nspend = { currency = \"JPY\", each = 1, month = 2, payees = [\"a:\\\"1\"] }\n",
     );
     let p = load(&d).unwrap();
     for e in &p.rules {
@@ -588,6 +589,7 @@ fn a_capture_started_yesterday_goes_on_counted_against_all_of_todays_starts() {
         compartment: "company-b".into(),
         subject: subject.into(),
         what: "record".into(),
+        spend: None,
         mode: Mode::Live,
         sampled: false,
         agreed: None,
@@ -990,6 +992,7 @@ fn decided(rule: &str, mode: Mode, day: &str, agreed: Option<bool>) -> Decided {
         compartment: "company-b".into(),
         subject: "company-b:w0".into(),
         what: "accept".into(),
+        spend: None,
         mode,
         sampled: false,
         agreed,
@@ -1134,4 +1137,129 @@ fn cedar_integer_annotations_reject_negative_fractional_and_nan() {
         std::fs::write(d.path().join("autonomy.cedar"), bad).unwrap();
         assert!(crate::autonomy::load(d.path()).is_err(), "{bad}");
     }
+}
+
+const SPEND: &str = "[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nto = [\"pay\"]\nirreversible = true\nmode = \"live\"\n\
+                     spend = { currency = \"JPY\", each = 500, day = 700, month = 1000, payees = [\"a:1\", \"b:2\"] }\n";
+
+/// A write that pays `amount` to `to`.
+fn pay<'a>(subject: &'a str, amount: i64, currency: &str, to: &[&str]) -> Ask<'a> {
+    Ask {
+        decision: "act",
+        compartment: "company-b",
+        subject,
+        what: "irreversible",
+        to: Some("pay"),
+        tool: Some("execute"),
+        effect: Some("irreversible"),
+        spend: Some(crate::spend::Spend { amount, currency: currency.into(), to: to.iter().map(|x| x.to_string()).collect() }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_write_that_spends_is_decided_only_by_a_rule_with_a_limit_for_everyone_it_pays() {
+    let noon = 1_765_022_400; // 2025-12-06
+    let at = |p: &Policy, a: &Ask| mode_of(kernel::decide(p, a, &facts(), noon));
+    let wide = "[[rule]]\ndecision = \"act\"\nirreversible = true\nmode = \"live\"\n";
+    let old = policy(&format!("owner = \"P\"\n{wide}"));
+    let plain = Ask { spend: None, ..pay("company-b:a-1", 1, "JPY", &["a:1"]) };
+    assert_eq!(at(&old, &plain), Ok(Mode::Live));
+    assert!(at(&old, &pay("company-b:a-1", 1, "JPY", &["a:1"])).unwrap_err().contains("no act rule with a spend limit"));
+    // Nor does a Cedar rule.
+    let d = tmp("spend-cedar");
+    write(&d, POLICY_FILE, "owner = \"P\"\n");
+    write(&d, CEDAR_FILE, "@mode(\"live\") @irreversible(\"true\") permit (principal, action == Cpt::Action::\"act\", resource);\n");
+    let cedar = load(&d).unwrap();
+    assert_eq!(at(&cedar, &plain), Ok(Mode::Live));
+    assert!(at(&cedar, &pay("company-b:a-1", 1, "JPY", &["a:1"])).is_err());
+
+    // The wide rule stays behind the one with a limit, and takes nothing it leaves.
+    let p = policy(&format!("owner = \"P\"\n{SPEND}{wide}"));
+    assert_eq!(at(&p, &pay("company-b:a-1", 500, "JPY", &["a:1", "b:2"])), Ok(Mode::Live), "exactly each");
+    assert!(at(&p, &pay("company-b:a-1", 501, "JPY", &["a:1"])).unwrap_err().contains("spend.each"));
+    for other in [pay("company-b:a-1", 1, "USD", &["a:1"]), pay("company-b:a-1", 1, "JPY", &["a:1", "c:3"]), pay("company-b:a-1", 1, "JPY", &["a:11"])] {
+        assert!(at(&p, &other).is_err(), "{other:?}");
+    }
+    assert_eq!(at(&policy(&format!("owner = \"P\"\n{SPEND}")), &plain), Err("no rule delegates it".into()), "a limit takes no other write");
+}
+
+#[test]
+fn what_rules_spent_counts_over_every_rule_of_the_compartment_and_currency() {
+    let p = policy(&format!("owner = \"P\"\n{SPEND}"));
+    let noon = 1_765_022_400; // 2025-12-06
+    let spent = |rule: &str, mode, day: &str, compartment: &str, amount, currency: &str| Decided {
+        decision: "act".into(),
+        compartment: compartment.into(),
+        spend: Some(crate::spend::Counted { amount, currency: currency.into() }),
+        ..decided(rule, mode, day, None)
+    };
+    let at =
+        |ledger: Vec<Decided>, amount| mode_of(kernel::decide(&p, &pay("company-b:a-1", amount, "JPY", &["a:1"]), &kernel::Facts { ledger, ..facts() }, noon));
+    // Another rule's, as after the rule was rewritten: its id is new, the count is not.
+    let today = || spent("r-before", Mode::Live, "2025-12-06", "company-b", 400, "JPY");
+    assert_eq!(at(vec![today()], 300), Ok(Mode::Live), "exactly the day");
+    assert!(at(vec![today()], 301).unwrap_err().contains("spend.day"));
+    let earlier = || spent("r-before", Mode::Live, "2025-12-01", "company-b", 600, "JPY");
+    assert_eq!(at(vec![earlier()], 400), Ok(Mode::Live), "exactly the month");
+    assert!(at(vec![earlier()], 401).unwrap_err().contains("spend.month"));
+    assert!(at(vec![spent("r-x", Mode::Live, "2025-12-07", "company-b", 700, "JPY")], 1).is_err(), "a clock set back forgets nothing");
+    for not_counted in [
+        spent("r-x", Mode::Live, "2025-11-30", "company-b", 1000, "JPY"),
+        spent("r-x", Mode::Shadow, "2025-12-06", "company-b", 1000, "JPY"),
+        spent("r-x", Mode::Live, "2025-12-06", "company-c", 1000, "JPY"),
+        spent("r-x", Mode::Live, "2025-12-06", "company-b", 1000, "USD"),
+    ] {
+        assert_eq!(at(vec![not_counted.clone()], 500), Ok(Mode::Live), "{not_counted:?}");
+    }
+    assert!(at(vec![spent("r-x", Mode::Live, "2025-12-06", "company-b", i64::MAX, "JPY"); 2], 1).is_err(), "no overflow");
+}
+
+#[test]
+fn a_pack_lowers_what_a_rule_may_spend_and_cedar_reads_the_amount() {
+    let noon = 1_765_022_400;
+    let at = |p: &Policy, amount| mode_of(kernel::decide(p, &pay("company-b:a-1", amount, "JPY", &["a:1"]), &facts(), noon));
+    let p = policy(&format!("# pack low [spend_max.JPY]\\neach = 100\\nday = 9000\nowner = \"P\"\npacks = [\"low\"]\n{SPEND}"));
+    assert_eq!(at(&p, 100), Ok(Mode::Live));
+    assert!(at(&p, 101).unwrap_err().contains("(100: spend.each)"));
+    assert_eq!(p.rules[0].rule.spend.as_ref().unwrap().day, Some(700), "a looser limit changes nothing");
+    let d = tmp("spend-pack");
+    write(&d, POLICY_FILE, &format!("owner = \"P\"\npacks = [\"big\"]\n{SPEND}"));
+    write(&d, "controls/big.cedar", "@reason(\"big\") forbid (principal, action == Cpt::Action::\"act\", resource) when { context has spend && context.spend.amount >= 200 && context.spend.to.contains(\"a:1\") };");
+    let p = load(&d).unwrap();
+    assert_eq!(at(&p, 199), Ok(Mode::Live));
+    assert!(at(&p, 200).unwrap_err().contains("big"));
+    for (bad, why) in [
+        (SPEND.replace("month = 1000, ", ""), "month"),
+        (SPEND.replace("each = 500", "each = 800"), "at most day"),
+        (SPEND.replace("decision = \"act\"", "decision = \"send\"").replace("irreversible = true\n", ""), "spend is for act"),
+    ] {
+        write(&d, POLICY_FILE, &format!("owner = \"P\"\n{bad}"));
+        assert!(load(&d).unwrap_err().contains(why), "{bad}");
+    }
+}
+
+#[test]
+fn writes_decided_at_once_never_pass_the_limit_together() {
+    let (root, state, d) = (tmp("spend-root"), tmp("spend-state"), tmp("spend-config"));
+    write(&root, crate::ROOT_FILE, "");
+    write(&d, POLICY_FILE, &format!("owner = \"P\"\n{SPEND}"));
+    let (p, now) = (load(&d).unwrap(), 1_765_022_400);
+    // Each was considered while nothing was spent: only the record can tell them apart.
+    let subjects: Vec<String> = (0..8).map(|n| format!("company-b:a-{n}")).collect();
+    let ready: Vec<_> = subjects
+        .iter()
+        .map(|s| match consider(&state, &p, &pay(s, 200, "JPY", &["a:1"]), now).unwrap() {
+            Considered::Rule(r) => r,
+            Considered::Person(why) => panic!("{why}"),
+        })
+        .collect();
+    let live = std::thread::scope(|t| {
+        let all: Vec<_> =
+            subjects.iter().zip(&ready).map(|(s, r)| t.spawn(|| record(&root, &state, &p, &pay(s, 200, "JPY", &["a:1"]), r, now).unwrap())).collect();
+        all.into_iter().map(|h| h.join().unwrap()).filter(|o| matches!(o, Outcome::Live { .. })).count()
+    });
+    assert_eq!(live, 3, "600 of 700");
+    let l = ledger(&state).unwrap();
+    assert_eq!(l.iter().filter_map(|d| d.spend.as_ref()).map(|s| s.amount).sum::<i64>(), 600);
 }

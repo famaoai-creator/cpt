@@ -43,7 +43,7 @@ prepare = true
 | `currencies`、`max_items` | 払える通貨と、一度に払える請求の数（既定は1） |
 | `prepare` | 先に `prepare` で用意が要るか（人が入力するタブなど） |
 
-`connection` のコネクタは、`execute` を必ず `irreversible` と宣言してください。コネクタは台帳を知らないので、台帳を通さず直接呼べるエージェントには渡さないでください。
+`connection` のコネクタは、`execute` を必ず `irreversible` と宣言し、金額の場所を `spend = { execute = { amount = "total", currency = "currency", to = "items.payee" } }` と書いてください。`spend` があると、規則は金額の上限と相手先を書いたものだけが決めます（[金額を限って任せる](../../docs/reference/autonomy.md)）。コネクタ自身が本人の承認を確かめる手段（`solo-office` の総合振込）では、省いてもかまいません。コネクタは台帳を知らないので、台帳を通さず直接呼べるエージェントには渡さないでください。
 
 ## 操作
 

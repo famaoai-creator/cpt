@@ -155,6 +155,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("grace_max_days", r.grace_max_days.is_some(), &["new"][..]),
             ("tools", !r.tools.is_empty(), &["tools", "act"][..]),
             ("irreversible", r.irreversible, &["act"][..]),
+            ("spend", r.spend.is_some(), &["act"][..]),
             ("key_record", r.key_record.is_some(), KEYED),
             ("lead_minutes", r.lead_minutes.is_some(), &["record"][..]),
             ("grace_minutes", r.grace_minutes.is_some(), &["record"][..]),
@@ -178,6 +179,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             if let Some((t, e)) = r.tools.iter().find_map(|t| cpt_core::pattern::Pattern::parse(t).err().map(|e| (t, e))) {
                 return Err(format!("{}: tools has {t:?}: {e}", path.display()));
             }
+        }
+        if let Some(Err(e)) = r.spend.as_ref().map(crate::spend::Limit::check) {
+            return Err(format!("{}: a rule's spend: {e}", path.display()));
         }
         if r.review_waiting && !r.review_delivered {
             return Err(format!("{}: review_waiting needs review_delivered = true (it re-judges a delivery as --auto does)", path.display()));
@@ -339,6 +343,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 only: None,
                 files: Vec::new(),
                 what: Vec::new(),
+                // Writes that spend are for rules written in TOML, which name their limits.
+                spend: None,
                 // act: `@irreversible("true")` lets the rule decide irreversible writes too.
                 irreversible: match spec.annotations.get("irreversible").map(String::as_str) {
                     None | Some("false") => false,
@@ -548,6 +554,9 @@ fn fold(
         rule.sample = rule.sample.max(p.sample_min);
         if let Some(m) = p.daily_max {
             rule.daily = Some(rule.daily.map_or(m, |d| d.min(m)));
+        }
+        if let Some(s) = &mut rule.spend {
+            s.at_most(&p.spend_max);
         }
         windows.extend(p.hours.iter().cloned());
         if !p.live && rule.mode == Mode::Live {

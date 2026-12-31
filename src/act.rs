@@ -13,7 +13,9 @@
 //! What a connector's tools do is the operator's to say, in `connections.toml`:
 //! `reads = [...]` (only read: called freely) and `effects = { "<tool or pattern>" =
 //! "reversible" | "irreversible" }`. A tool in neither is refused. An irreversible write
-//! is inline only under a rule that says `irreversible = true`.
+//! is inline only under a rule that says `irreversible = true`. One that spends (`spend`
+//! says where its arguments name the amount) is decided only by a rule with a limit, or by
+//! the person (see [`crate::spend`]).
 //!
 //! A write asked for in a matter's work (see [`crate::matter`]) must be one the matter's
 //! current state lists in `actions`; when it is done, the matter is told (`act` causes).
@@ -365,8 +367,23 @@ fn input_outcomes(
     Ok(out)
 }
 
-/// The decision's question, as the person's policy reads it.
-pub fn ask<'a>(e: &'a Envelope, subject: &'a str, m: Option<&'a MatterCtx>, flags: Vec<String>) -> crate::autonomy::Ask<'a> {
+/// What making `e` spends, as the operator's declaration reads its arguments now; `None` for
+/// a tool not declared to spend. A write whose amount cannot be read is not made.
+pub fn spend_of(config: &Path, e: &Envelope) -> Result<Option<crate::spend::Spend>, String> {
+    let conns = crate::connect::Connections::load(config)?;
+    let Some(d) = conns.spend.get(&e.connection).and_then(|t| t.get(&e.tool)) else { return Ok(None) };
+    d.read(&e.args).map(Some).map_err(|why| format!("'{}' spends (connections.toml), and {why}", e.action()))
+}
+
+/// The decision's question, as the person's policy reads it. `spend`: [`spend_of`] when the
+/// write would be made; `None` when only something is said about it.
+pub fn ask<'a>(
+    e: &'a Envelope,
+    subject: &'a str,
+    m: Option<&'a MatterCtx>,
+    flags: Vec<String>,
+    spend: Option<crate::spend::Spend>,
+) -> crate::autonomy::Ask<'a> {
     crate::autonomy::Ask {
         decision: "act",
         compartment: e.compartment.as_str(),
@@ -375,6 +392,7 @@ pub fn ask<'a>(e: &'a Envelope, subject: &'a str, m: Option<&'a MatterCtx>, flag
         to: Some(&e.connection),
         tool: Some(&e.tool),
         effect: Some(e.effect.word()),
+        spend,
         matter: m.map(|m| (m.process.as_str(), m.state.as_str(), m.visited.clone())),
         flags,
         ..Default::default()
@@ -440,6 +458,10 @@ fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::C
         derived_from: r.derived_from.clone(),
         filtered,
     };
+    let spend = match spend_of(r.config, &e) {
+        Ok(s) => s,
+        Err(why) => return Ok(Verdict::Refused(why)),
+    };
     let matter_key = mctx.as_ref().map_or(MatterKey::Unrelated, |m| MatterKey::Entry {
         matter: m.id.clone(),
         state: m.state.clone(),
@@ -456,7 +478,7 @@ fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::C
         Err(format!("a filter flagged it ({}): it is not made at once; a rule or the person decides", flags.join(", ")))
     } else {
         let subject = format!("{}:{}", e.compartment, e.id);
-        let a = ask(&e, &subject, mctx.as_ref(), Vec::new());
+        let a = ask(&e, &subject, mctx.as_ref(), Vec::new(), spend);
         let policy = crate::autonomy::load(r.config)?;
         match crate::autonomy::consider(r.state, &policy, &a, r.now)? {
             crate::autonomy::Considered::Person(why) => Err(why),
@@ -907,6 +929,8 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     if e.derived_from.iter().any(|x| &x.owner != c) {
         return Err(crate::CptError::refused(format!("action {id} carries another compartment's information: it is not called")));
     }
+    // Whoever decides: an amount nobody can read is not paid (asked before it was declared).
+    spend_of(config, &e)?;
     // Under the matters' lock until it is recorded as executing: its matter does not move
     // between the check that it is still asked for and its start.
     let stay = e.matter.as_ref().map(|_| crate::matter::lock(state, c)).transpose()?;

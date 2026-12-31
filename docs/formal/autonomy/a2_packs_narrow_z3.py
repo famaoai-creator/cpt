@@ -12,9 +12,12 @@ One rule (the code, step by step):
   fold   sample = max(rule, packs' sample_min); daily = min(rule, packs' daily_max) (None:
          no cap); windows = the rule's and every pack's hours; shadowed_by when a pack has
          live = false and the rule is live; shadow_agreed_min = max of the packs'
+         spend.each = min(rule's, packs' spend_max) (a rule always has one; day and month fold
+         the same way)
          until_max_days = min(rule, packs') for new (None: no limit)
   matches   new: an until_max_days the request has no until within -> no rule (Person)
-  consider  close: a pack's close_requires_handover, data deleted, not handed over -> Person;
+  consider  act: it spends more than the folded each -> Person;
+         close: a pack's close_requires_handover, data deleted, not handed over -> Person;
          close: a pack's close_requires_backup, data deleted, not backed up -> Person;
          backup: a pack's backup_requires_owner_consent, a part resting on a claim -> Person;
          held -> Person; a window does not hold -> Person; decided today >= daily ->
@@ -48,7 +51,7 @@ def pack_vars(i):
         has_fail=Bool(f"has_fail{i}"), fail=Int(f"fail{i}"),
         cedar_err=Bool(f"cedar_err{i}"), cedar_forbid=Bool(f"cedar_forbid{i}"), cedar_shadow=Bool(f"cedar_shadow{i}"),
         has_umax=Bool(f"has_umax{i}"), umax=Int(f"umax{i}"), crh=Bool(f"crh{i}"),
-        crb=Bool(f"crb{i}"), rco=Bool(f"rco{i}"),
+        crb=Bool(f"crb{i}"), has_smax=Bool(f"has_smax{i}"), smax=Int(f"smax{i}"), rco=Bool(f"rco{i}"),
     )
 
 
@@ -61,7 +64,7 @@ def domain(s, rule, packs, req):
     s.add(req["decided"] >= 0, req["agreed"] >= 0, req["hash"] >= 0, req["hash"] < 1, req["fail_policy"] >= 1)
 
 
-def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed", until_fold="min"):
+def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed", until_fold="min", spend_fold="min"):
     """The rank, and the breaker's failures limit, with the packs `present` (z3 Bools)."""
     dropped = Or([And(on, Or(p["forbid"], rule["keys"] < p["keys_min"])) for p, on in zip(packs, present)])
     # fold
@@ -74,10 +77,12 @@ def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed", u
     if breaker_fold == "fixed":  # Some(failures().min(n)): against the default 3
         fail_has, fail = BoolVal(True), If(fail_has, fail, 3)
     has_um, um = rule["has_umax"], rule["umax"]
+    each = rule["each"]
     for p, on in zip(packs, present):
         pick_u = (lambda d, m: If(d < m, d, m)) if until_fold == "min" else (lambda d, m: If(d > m, d, m))
         um = If(And(on, p["has_umax"]), If(has_um, pick_u(um, p["umax"]), p["umax"]), um)
         has_um = Or(has_um, And(on, p["has_umax"]))
+        each = If(And(on, p["has_smax"], p["smax"] < each if spend_fold == "min" else BoolVal(True)), p["smax"], each)
         sample = If(And(on, p["sample_min"] > sample), p["sample_min"], sample)
         pick = (lambda d, m: If(d < m, d, m)) if daily_fold == "min" else (lambda d, m: If(d > m, d, m))
         daily = If(And(on, p["has_dmax"]), If(has_daily, pick(daily, p["dmax"]), p["dmax"]), daily)
@@ -92,6 +97,7 @@ def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed", u
     person = Or(dropped, req["held"], Not(windows), And(has_daily, req["decided"] >= daily))
     # matches (new): the until is within the folded until_max_days
     person = Or(person, And(req["is_new"], has_um, Or(Not(req["has_until"]), req["until_days"] > um)))
+    person = Or(person, And(req["spends"], req["amount"] > each))
     # consider (close): a pack's close_requires_handover
     person = Or(person, Or([And(on, p["crh"], req["close_delete"], Not(req["handed_over"])) for p, on in zip(packs, present)]))
     # consider (close): a pack's close_requires_backup; (backup): backup_requires_owner_consent
@@ -108,13 +114,13 @@ def outcome(rule, packs, present, req, daily_fold="min", breaker_fold="fixed", u
     return rank, If(fail_has, fail, 3)  # Breaker::failures(): unwrap_or(3)
 
 
-def one_rule(daily_fold="min", breaker_fold="fixed", until_fold="min"):
+def one_rule(daily_fold="min", breaker_fold="fixed", until_fold="min", spend_fold="min"):
     rule = dict(live=Bool("r_live"), sample=Real("r_sample"), has_daily=Bool("r_has_daily"), daily=Int("r_daily"),
                 in_hours=Bool("r_in_hours"), keys=Int("r_keys"), keyrec_short=Bool("r_keyrec_short"),
-                has_umax=Bool("r_has_umax"), umax=Int("r_umax"))
+                each=Int("r_each"), has_umax=Bool("r_has_umax"), umax=Int("r_umax"))
     req = dict(held=Bool("held"), decided=Int("decided"), agreed=Int("agreed"), hash=Real("hash"),
                has_fail_policy=Bool("has_fail_policy"), fail_policy=Int("fail_policy"),
-               is_new=Bool("is_new"), has_until=Bool("has_until"), until_days=Int("until_days"),
+               spends=Bool("spends"), amount=Int("amount"), is_new=Bool("is_new"), has_until=Bool("has_until"), until_days=Int("until_days"),
                close_delete=Bool("close_delete"), handed_over=Bool("handed_over"), backed_up=Bool("backed_up"),
                is_backup=Bool("is_backup"), owner_consent=Bool("owner_consent"))
     packs = [pack_vars(i) for i in range(NPACKS)]
@@ -123,8 +129,8 @@ def one_rule(daily_fold="min", breaker_fold="fixed", until_fold="min"):
     s = Solver()
     domain(s, rule, packs, req)
     s.add(And([Implies(b, a) for b, a in zip(before, after)]))  # after: more packs
-    r0, f0 = outcome(rule, packs, before, req, daily_fold, breaker_fold, until_fold)
-    r1, f1 = outcome(rule, packs, after, req, daily_fold, breaker_fold, until_fold)
+    r0, f0 = outcome(rule, packs, before, req, daily_fold, breaker_fold, until_fold, spend_fold)
+    r1, f1 = outcome(rule, packs, after, req, daily_fold, breaker_fold, until_fold, spend_fold)
     s.add(Or(r1 > r0, f1 > f0))
     return s.check()
 
@@ -185,6 +191,9 @@ if __name__ == "__main__":
     ok &= r == sat
     r = one_rule(until_fold="max")
     print(f"  {'OK  ' if r == sat else 'FAIL'} mutation: until_max_days folded with max (expect a counterexample): {'found' if r == sat else 'none?'}")
+    ok &= r == sat
+    r = one_rule(spend_fold="last")
+    print(f"  {'OK  ' if r == sat else 'FAIL'} mutation: a pack's spend_max replaces the limit (expect a counterexample): {'found' if r == sat else 'none?'}")
     ok &= r == sat
     for strategy, expected in [("skip", sat), ("compare", sat), ("refuse", unsat)]:
         r = first_match(strategy)

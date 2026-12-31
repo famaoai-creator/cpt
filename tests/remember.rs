@@ -236,6 +236,24 @@ fn an_irreversible_write_is_not_derived_from_and_the_answer_is_not_given() {
 }
 
 #[test]
+fn a_write_that_spends_is_not_derived_from_but_the_person_may_answer_it() {
+    let t = T::new();
+    t.policy("");
+    let connections = t.config.join("connections.toml");
+    let spend = "spend = { create_order = { amount = \"total\", currency = \"currency\", to = \"payee\" } }\n";
+    fs::write(&connections, fs::read_to_string(&connections).unwrap() + spend).unwrap();
+    t.launch("r1");
+    let a = t.call("r1", "create_order", json!({ "total": 300, "currency": "JPY", "payee": "a:1" }));
+    assert!(text(&a).contains("Not done yet"), "{a}");
+    let (q, grant) = (t.question("act:"), t.grant());
+    let (ok, _, all) = t.cpt(&["queue", "answer", &q, "deliver", "--remember", "always"], Some(&grant));
+    assert!(!ok && all.contains("with its limits"), "{all}");
+    assert!(!t.policy_text().contains("[[rule]]") && t.seen().is_empty());
+    let (ok, _, all) = t.cpt(&["queue", "answer", &q, "deliver"], Some(&grant));
+    assert!(ok && t.seen().len() == 1, "{all}");
+}
+
+#[test]
 fn a_negative_answer_with_remember_is_refused_before_answering() {
     let t = T::new();
     t.policy("");
