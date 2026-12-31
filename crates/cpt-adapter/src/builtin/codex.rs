@@ -285,6 +285,16 @@ impl Adapter for Codex {
     /// same event comes again with the same total: a call is counted when the total moves.
     /// Cached input and cache writes are counted within the input; reasoning within the
     /// output.
+    fn generated_skill_dir(&self) -> Option<&'static str> {
+        Some(".system")
+    }
+
+    fn explain_failure(&self, error: &str) -> Option<String> {
+        let e = error.to_ascii_lowercase();
+        (e.contains("401 unauthorized") || e.contains("not logged in") || e.contains("refresh_token_expired")).then(||
+            "Codex authentication failed. In the compartment folder run `cpt run --print --llm codex` (use your connection name). Find CODEX_HOME in env. Replace <path> with that exact directory in `CODEX_HOME='<path>' codex login status` and `CODEX_HOME='<path>' codex login`. Do not copy credentials.".to_owned())
+    }
+
     fn usage(&self, _source: usize, file: &str, records: &[String]) -> Result<Vec<Usage>, String> {
         let mut conversation =
             file.rsplit('/').next().and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.get(n.len().saturating_sub(36)..)).map(str::to_owned);
@@ -436,4 +446,15 @@ fn config(hook: &str, r: &Rules, readable: &[String]) -> Result<String, String> 
         t.extend(o);
     }
     toml::to_string(&t).map_err(|e| format!("cannot write Codex config: {e}"))
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::*;
+    #[test]
+    fn action_for_missing_sign_in_does_not_echo_provider_details() {
+        let why = Codex.explain_failure("unexpected status 401 Unauthorized: Missing bearer or basic authentication: private").unwrap();
+        assert!(why.contains("CODEX_HOME") && why.contains("codex login status") && !why.contains("private"));
+        assert!(Codex.explain_failure("model unavailable").is_none());
+    }
 }

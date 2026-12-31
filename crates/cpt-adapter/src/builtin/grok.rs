@@ -408,9 +408,10 @@ impl Adapter for Grok {
     /// Grok says "Not signed in", "Authentication required" or "Run `grok login`": outside
     /// cpt, that signs in the person's own Grok and not the compartment's.
     fn explain_failure(&self, error: &str) -> Option<String> {
-        ["Not signed in", "Authentication required", "grok login", "/login"].iter().any(|w| error.contains(w)).then(|| {
-            format!("{error} (this compartment's Grok Build has no valid sign-in: a person runs `cpt run --llm grok` in the compartment's folder and signs in with /login)")
-        })
+        ["Not signed in", "Authentication required", "grok login", "/login"]
+            .iter()
+            .any(|w| error.contains(w))
+            .then(|| "Not signed in. Start `cpt run --llm grok` in this compartment and use /login. Use the connection name for a named connection.".to_owned())
     }
 
     /// What Grok 2.0.31 says when the plan is used up: "You hit your free usage limit.", "You

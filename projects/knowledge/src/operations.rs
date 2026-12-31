@@ -135,6 +135,18 @@ fn review_flag(result: &Value, pair: Option<(&str, &str)>) -> Result<Option<Stri
 pub fn run(cpt: &str, folder: &str, action: &str, args: &[String]) -> Result<bool> {
     match (action, args) {
         ("recommend-input" | "recommend-stream", [policy]) => recommend(cpt, folder, policy, action == "recommend-stream")?,
+        ("check-claim", [policy, owner, note, hash, number]) => {
+            let line = number.parse::<usize>().ok().filter(|n| *n > 0).ok_or("expected a 1-based source line")?;
+            let analysis = Analysis::load(policy, None)?;
+            let input = files::read_string_at_most(io::stdin(), 8192)?;
+            let claim = input.strip_suffix("\r\n").or_else(|| input.strip_suffix('\n')).unwrap_or(&input);
+            let row = super::read(cpt, folder, owner, note, hash, "check-claim")?;
+            let source = row["text"].as_str().and_then(|s| s.lines().nth(line - 1)).ok_or("source line unavailable")?;
+            let mut result = analysis.check_claim(owner, note, hash, source, claim)?;
+            result["source"] = json!({"owner":owner,"note":note,"sha256":hash,"line":line});
+            result["claim_sha256"] = json!(cpt_client::sha256_hex(claim.as_bytes()));
+            println!("{result}");
+        }
         ("graph-html", [policy]) => {
             let data = graph(cpt, folder, policy)?;
             let payload = serde_json::to_string(&data["graph"])?.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026");
@@ -149,11 +161,18 @@ pub fn run(cpt: &str, folder: &str, action: &str, args: &[String]) -> Result<boo
                 println!("{}", json!({"queued":false,"reason":"no_local_stale_or_changed_notes"}));
             }
         }
-        ("sync-reviews", [policy]) => {
+        ("sync-reviews", [policy]) | ("review-excerpt", [policy, _, _, _, _, _, _]) => {
             let bytes = files::read_file_at_most(Path::new(policy), 256 * 1024)?;
             let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid policy JSON")?;
-            let updates = files::read_at_most(io::stdin(), 256 * 1024)?;
-            let reviews = decisions(&updates)?;
+            let reviews = if let [_, owner, note, hash, date, kind, id] = args {
+                let source = super::okf::Source::read(io::stdin())?;
+                let row = super::read(cpt, folder, owner, note, hash, "review-excerpt")?;
+                let text = row["text"].as_str().ok_or("missing excerpt")?;
+                source.verified_excerpt(kind, id, text).ok_or("excerpt does not match the original source")?;
+                vec![json!({"owner":owner,"note":note,"sha256":hash,"as_of":date})]
+            } else {
+                decisions(&files::read_at_most(io::stdin(), 256 * 1024)?)?
+            };
             let a = Analysis::parse(&bytes, None, cpt_client::now_unix().div_euclid(86400))?;
             let data = snapshot(cpt, folder, &[], Request::Analyze(&a))?;
             merge(&mut value, reviews, nodes(&data)?)?;

@@ -318,3 +318,56 @@ fn a_kit_brings_skills_to_common_and_never_overwrites_one() {
 
 #[path = "support/hook.rs"]
 mod test_hook;
+
+#[test]
+fn generated_skills_are_isolated_without_trusting_unmanaged_entries() {
+    let t = tree();
+    let p = t.placed("codex");
+    let root = p.agent_home.join("skills");
+    let generated = root.join(".system");
+    for content in ["first", "second"] {
+        fs::create_dir(&generated).unwrap();
+        fs::write(generated.join("SKILL.md"), content).unwrap();
+        let retained = skills::place_for_launch(&p).unwrap();
+        assert_eq!(retained.len(), 1);
+        assert!(!generated.exists());
+        assert!(!retained[0].starts_with(&root));
+        assert_eq!(fs::read_to_string(retained[0].join("SKILL.md")).unwrap(), content);
+    }
+    fs::create_dir(&generated).unwrap();
+    std::thread::scope(|s| {
+        let jobs = [0, 1].map(|_| s.spawn(|| skills::place_for_launch(&p).unwrap()));
+        assert_eq!(jobs.into_iter().map(|j| j.join().unwrap().len()).sum::<usize>(), 1);
+    });
+    std::os::unix::fs::symlink(&p.dir, &generated).unwrap();
+    assert!(skills::place_for_launch(&p).is_err());
+    assert!(generated.is_symlink());
+    fs::remove_file(&generated).unwrap();
+    fs::create_dir(root.join("unknown")).unwrap();
+    assert!(skills::place_for_launch(&p).is_err());
+    assert!(root.join("unknown").exists());
+}
+
+#[test]
+fn retained_usage_is_scoped_link_safe_and_warns_at_the_budget() {
+    let t = tree();
+    let plan = t.placed("codex");
+    let home = &plan.agent_home;
+    let retained = home.join(".cpt-retained-test");
+    fs::create_dir(&retained).unwrap();
+    fs::write(home.join("unrelated"), "not counted").unwrap();
+    fs::write(retained.join("one"), "1234").unwrap();
+    let usage = skills::retained(home);
+    assert_eq!((usage.directories, usage.bytes, usage.warning()), (1, 4, false));
+    std::os::unix::fs::symlink(home, retained.join("link")).unwrap();
+    let usage = skills::retained(home);
+    assert!(usage.incomplete && usage.warning());
+    assert_eq!(usage.bytes, 4);
+    fs::remove_file(retained.join("link")).unwrap();
+    fs::File::create(retained.join("big")).unwrap().set_len(32 << 20).unwrap();
+    let usage = skills::retained(home);
+    assert!(usage.warning() && !usage.incomplete);
+    assert_eq!(usage.bytes, (32 << 20) + 4);
+    let quick = skills::retained_for_warning(home);
+    assert!(quick.warning() && quick.incomplete && quick.bytes <= usage.bytes);
+}

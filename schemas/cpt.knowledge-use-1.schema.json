@@ -29,6 +29,15 @@
         "sha256": { "$ref": "#/$defs/sha256" }
       }
     },
+    "citation": {
+      "type": "object",
+      "required": ["kind", "note_line", "artifact_line"],
+      "properties": {
+        "kind": { "const": "exact-line" },
+        "note_line": { "type": "integer", "minimum": 1 },
+        "artifact_line": { "type": "integer", "minimum": 1 }
+      }
+    },
     "attested_by": { "type": "string" }
   },
   "$defs": { "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }

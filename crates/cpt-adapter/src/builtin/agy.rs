@@ -466,8 +466,12 @@ impl Adapter for Agy {
     }
 
     fn explain_failure(&self, error: &str) -> Option<String> {
-        (error.contains("Not logged in") || error.contains("agy login") || error.contains("Authentication required") || error.contains("unauthenticated"))
-            .then(|| format!("{error} (this compartment's Antigravity CLI has no sign-in yet: run `cpt run --llm agy -- login` or `cpt run --llm agy` once)"))
+        (error.contains("Not logged in") || error.contains("agy login") || error.contains("Authentication required") || error.contains("unauthenticated")).then(
+            || {
+                "Not logged in. Start `cpt run --llm agy` in this compartment and sign in interactively. Use the connection name for a named connection."
+                    .to_owned()
+            },
+        )
     }
 
     fn usage_limit(&self, error: &str) -> Option<crate::UsageLimit> {

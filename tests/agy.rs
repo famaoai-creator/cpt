@@ -188,7 +188,8 @@ fn it_publishes_context_windows_list_prices_and_recent_features() {
     let pro = limits.iter().find(|m| m.model == "gemini-3.1-pro").unwrap();
     assert_eq!(pro.price.as_ref().unwrap().long_context_from, Some(200_001));
 
-    assert!(Agy.explain_failure("Not logged in. Run agy login").unwrap().contains("cpt run --llm agy -- login"));
+    let hint = Agy.explain_failure("Not logged in. Run agy login. private-detail").unwrap();
+    assert!(hint.contains("cpt run --llm agy") && !hint.contains("-- login") && !hint.contains("private-detail"));
     assert!(Agy.explain_failure("rate limit").is_none());
     assert_eq!(Agy.usage_limit("5-hour usage limit reached").map(|l| l.resets), Some(None));
     assert_eq!(Agy.usage_limit("NON_RETRYABLE_QUOTA_EXCEEDED · resets 4:30pm").map(|l| l.resets), Some(Some((16, 30))));
