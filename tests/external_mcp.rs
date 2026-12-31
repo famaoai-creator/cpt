@@ -724,6 +724,8 @@ fn onboarding_cli_manages_json_toml_dedup_user_edits_and_permissions() {
             name,
             "--install-skill",
             "--force",
+            "--minutes",
+            "15",
             "--propose",
             "--why",
             why,
@@ -732,6 +734,8 @@ fn onboarding_cli_manages_json_toml_dedup_user_edits_and_permissions() {
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         validate_schema("cpt.proposal-1.schema.json", &v);
         let shown = cpt::external_setup_plan::summary_lines(v["text"].as_str().unwrap()).unwrap();
+        assert!(shown.iter().any(|line| line == "lifetime: 15 minutes"));
+        assert!(!shown.iter().any(|line| line.contains("hours:")));
         assert!(shown.iter().any(|line| line.contains("skill force: true")), "{shown:?}");
         assert!(shown.iter().any(|line| line == "role: none (the whole compartment)"), "{shown:?}");
         assert_eq!(v["what"], "mcp");

@@ -186,3 +186,32 @@ fn keyring_file_backend_round_trips_and_cleans_on_revoke_and_expiry() {
         None => std::env::remove_var("CPT_SECRET_BACKEND"),
     }
 }
+
+#[test]
+fn named_token_collision_preserves_the_winning_grant() {
+    use crate::external_setup_plan::{execute, prepare, GrantSetupRequest};
+    let (dir, root, state) = setup();
+    let path = dir.path().join("named");
+    let request = GrantSetupRequest {
+        compartment: "alpha".into(),
+        destination: "agy".into(),
+        role: None,
+        mode: Mode::Both,
+        profile: Profile::Full,
+        hours: 1,
+        minutes: Some(5),
+        token_file: Some(path.clone()),
+        client: None,
+        server_name: "cpt".into(),
+        token_storage: TokenStorage::GrantFile,
+        install_skill: false,
+        force: false,
+    };
+    let first = prepare(request.clone(), &root, &state, None).unwrap();
+    let second = prepare(request, &root, &state, None).unwrap();
+    execute(&first, "person:test", None).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    assert!(execute(&second, "person:test", None).is_err());
+    assert!(std::fs::read(&path).unwrap() == original);
+    assert_eq!(list(&state).len(), 1);
+}

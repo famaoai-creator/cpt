@@ -431,10 +431,6 @@ pub fn execute(prepared: &Prepared, by: &str, proposal: Option<&str>) -> Result<
     let (grant_file, installed_skill) = match set_up {
         Ok(x) => x,
         Err(e) => {
-            if let Some(named) = &req.token_file {
-                // The grant is being rolled back; do not leave its token behind.
-                let _ = std::fs::remove_file(named);
-            }
             let mut left: Vec<String> = Vec::new();
             if let Err(x) = crate::external::revoke(Some(&prepared.root), state, &g.id, by) {
                 left.push(format!("grant {} may still be live (cpt mcp revoke {}): {x}", g.id, g.id));
@@ -512,7 +508,7 @@ pub fn summary_lines(text: &str) -> Result<Vec<String>, String> {
             Some(m) => format!("lifetime: {m} minutes"),
             None => format!("lifetime: {} hours", r.hours),
         },
-        format!("destination: {}; mode: {}; profile: {}; hours: {}", r.destination, r.mode.as_str(), r.profile.as_str(), r.hours),
+        format!("destination: {}; mode: {}; profile: {}", r.destination, r.mode.as_str(), r.profile.as_str()),
         match r.token_storage {
             crate::external::TokenStorage::GrantFile => "token storage: grant_file (the token stays in a private grant file)".to_owned(),
             crate::external::TokenStorage::Keychain => "token storage: keychain (the token stays in the OS store)".to_owned(),
