@@ -130,6 +130,7 @@ pub fn finish<E: Into<Box<dyn std::error::Error>>>(program: &str, result: Result
 
 pub use cpt_core::endpoint;
 
+pub mod connector;
 #[cfg(feature = "extension-contracts")]
 pub mod contracts;
 /// The variables cpt reads that programs built on it name. A program (or its tests) names
