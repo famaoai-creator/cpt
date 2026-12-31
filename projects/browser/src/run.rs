@@ -144,7 +144,9 @@ impl Mailbox {
         }
         let step = &p["step"];
         let op = step["op"].as_str().unwrap_or_default();
-        if !(LOOK_OPS.contains(&op) || STEP_OPS.contains(&op) || COMMIT_OPS.contains(&op)) {
+        if op == crate::procedure::OP {
+            crate::procedure::admissible(step, s["origin"].as_str().unwrap_or_default(), s["expires_unix"].as_i64().unwrap_or_default(), at)?;
+        } else if !(LOOK_OPS.contains(&op) || STEP_OPS.contains(&op) || COMMIT_OPS.contains(&op)) {
             return Err(format!("{op:?} is not a step a session may ask for"));
         }
         if !step["file"].is_null() || !step["secret_name"].is_null() {

@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { submitCard } from '../extension/procedures/fregi-card.js';
 
 const event = () => ({ addListener(fn) { this.receive = fn; } });
 
 test('worker confines tab operations and keeps control values out of the panel', async (t) => {
-  const origin = 'https://shop.example';
+  let origin = 'https://shop.example';
   const site = { id: 1, url: origin + '/cart?private=1#private', active: true, windowId: 1, status: 'complete' };
   const session = 'bcs-' + randomUUID();
   const state = { connected: { tabId: 7 } };
@@ -80,11 +81,11 @@ test('worker confines tab operations and keeps control values out of the panel',
   push.onMessage.receive({ type: 'setup_probe', token });
   assert.deepEqual(replies.pop(), { type: 'setup_ack', token });
   chrome.runtime.onStartup.receive();
-  async function run(op) {
+  async function run(op, more = {}) {
     request = {
       request_id: 'bbr-' + randomUUID(), request_kind: 'control_step',
       expires_at: new Date(Date.now() + 60000).toISOString(),
-      payload: { origin, session_id: session, lease_id: 'lcs-' + randomUUID(), step: { op, tab_id: 1 } },
+      payload: { origin, session_id: session, lease_id: 'lcs-' + randomUUID(), step: { op, tab_id: 1, ...more } },
     };
     const response = await new Promise((resolve) => onMessage.receive({ type: 'bridge:poll-inbox' }, { url }, resolve));
     assert.equal(response.ok, true, response.error);
@@ -105,6 +106,31 @@ test('worker confines tab operations and keeps control values out of the panel',
   assert.ok(!replies.some((r) => r.type === 'store_artifact'));
   site.pendingUrl = 'https://other.example/';
   assert.equal((await run('snapshot')).status, 'failed');
+  const scripts = [];
+  chrome.scripting.executeScript = async (opts) => { scripts.push(opts); return [{ result: { state: 'dispatched' } }]; };
+  const sha256 = createHash('sha256').update(String(submitCard)).digest('hex');
+  const step = { procedure: 'fregi-card', sha256, input: { total: 1 } };
+  const procedure = async (more = {}) => (await run('run_procedure', { ...step, ...more })).result.outcome;
+  assert.deepEqual(await procedure(), { state: 'not_started', reason: 'no_tab_on_the_site' });
+  origin = 'https://eltax.f-regi.com';
+  site.url = origin + '/fc/direct/fixture';
+  site.active = true;
+  delete site.pendingUrl;
+  assert.equal((await run('select_tab')).status, 'completed');
+  scripts.length = 0; // the content scripts that select_tab put in
+  assert.deepEqual(await procedure({ sha256: '0'.repeat(64) }), { state: 'not_started', reason: 'reload_the_extension' });
+  assert.deepEqual(await procedure({ procedure: 'toString' }), { state: 'not_started', reason: 'no_such_procedure' });
+  assert.equal(scripts.length, 0);
+  assert.deepEqual(await procedure(), { state: 'dispatched' });
+  assert.equal(scripts[0].world, 'ISOLATED');
+  assert.deepEqual(scripts[0].target, { tabId: 1, frameIds: [0] });
+  assert.equal(scripts[0].func, submitCard);
+  assert.deepEqual(scripts[0].args, [{ total: 1 }]);
+  chrome.scripting.executeScript = async () => [{ result: { state: 'not_started', reason: 'page_mismatch' } }];
+  assert.deepEqual(await procedure(), { state: 'not_started', reason: 'page_mismatch' });
+  // The page may have been left by the click itself: an error is not "nothing happened".
+  chrome.scripting.executeScript = async () => { throw new Error('frame removed'); };
+  assert.deepEqual(await procedure(), { state: 'unknown' });
   assert.ok(writes.length);
   assert.doesNotMatch(writes.join(''), /lease_id|control_step/);
 });

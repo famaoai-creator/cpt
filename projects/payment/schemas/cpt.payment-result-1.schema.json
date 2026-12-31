@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.payment-result/1",
+  "x-owner": "projects/payment",
+  "title": "What cpt-payment answers",
+  "type": "object",
+  "required": [
+    "schema",
+    "submitted"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "cpt.payment-result/1"
+    },
+    "submitted": {
+      "enum": [
+        false,
+        null
+      ],
+      "description": "null: money may have moved, or it is not known."
+    },
+    "error": {
+      "type": "string"
+    },
+    "detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "read": {
+      "type": "object",
+      "required": [
+        "items",
+        "currency"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "payee",
+              "bill",
+              "amount",
+              "document_sha256"
+            ],
+            "properties": {
+              "payee": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[^:]+:.+$",
+                "description": "<scheme>:<identifier>, such as jp-tax:00000. A method declares the schemes it can pay."
+              },
+              "bill": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "The bill's own identity, hashed by whoever read it. It names no payment method."
+              },
+              "amount": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000000000000
+              },
+              "document_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "due": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          }
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^p-[0-9a-f]{32}$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "state": {
+      "enum": [
+        "planned",
+        "prepared",
+        "running",
+        "unknown",
+        "reported",
+        "settled",
+        "cancelled"
+      ]
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "fee": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000000
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000000000
+    },
+    "not_before_unix": {
+      "type": "integer"
+    },
+    "expires_unix": {
+      "type": "integer"
+    },
+    "attempt": {
+      "type": "object",
+      "required": [
+        "id",
+        "method",
+        "until"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "until": {
+          "type": "integer"
+        },
+        "act": {
+          "type": "string"
+        }
+      }
+    },
+    "evidence": {
+      "enum": [
+        "receipt",
+        "statement",
+        "inquiry"
+      ]
+    },
+    "next_action": {
+      "type": "string"
+    },
+    "open_manually": {
+      "type": "string"
+    },
+    "occurrence": {
+      "type": "string"
+    },
+    "definition": {
+      "type": "string"
+    },
+    "methods": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The methods that can take it. None is chosen."
+    },
+    "call": {
+      "type": "object",
+      "required": [
+        "act",
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "act": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "asked",
+            "reported",
+            "not_started"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "error"
+      ]
+    },
+    {
+      "required": [
+        "read"
+      ]
+    },
+    {
+      "required": [
+        "id",
+        "version",
+        "state"
+      ]
+    }
+  ]
+}

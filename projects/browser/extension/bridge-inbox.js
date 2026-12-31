@@ -363,14 +363,17 @@
       } else if (['failed', 'expired', 'declined'].includes(status)) {
         hint = '再試行の前に、操作が反映されたか AI と確認してください。';
       }
-      const label = stepLabels.get(status);
+      // A site procedure says itself what its end means: "completed" may not be the whole of it.
+      const procedure = last?.procedure;
+      if (procedure?.hint) hint = clean(procedure.hint);
+      const label = procedure?.done && status === 'completed' ? clean(procedure.done) : stepLabels.get(status);
       const until = new Date(session.expires_at).toLocaleTimeString('ja-JP');
       cards.push({
         origin: clean(session.origin),
         purpose: clean(session.purpose),
         paused: status === 'paused',
         deadline: '期限 ' + until + ' ／ ID ' + clean(session.session_id).slice(4, 12),
-        step: last ? '直近の操作　' + (operationNames.get(last.op) || '操作') + ' ・ ' + (label || '不明') + '（' + clean(last.tool) + '）'
+        step: last ? '直近の操作　' + (clean(procedure?.label) || operationNames.get(last.op) || '操作') + ' ・ ' + (label || '不明') + '（' + clean(last.tool) + '）'
           : '最初の操作を待っています',
         hint,
       });
