@@ -17,7 +17,7 @@ impl ExternalServer {
             ),
             tool(
                 "do_plan",
-                "Read-only cpt do planning locked to this grant's compartment. Returns cpt.do/1 JSON with stage and plan_sha256 without changing any files.",
+                "Read-only cpt do planning locked to this grant's compartment. Returns cpt.do/1 JSON with stage and plan_sha256 without changing any files. Direct use requires egress to this grant's destination.",
                 json!({
                     "what": { "type": "string", "description": "what you want done" },
                     "file": { "type": "string", "description": "optional file inside this compartment" },
@@ -196,14 +196,14 @@ impl ExternalServer {
                 ),
                 tool(
                     "raise_issue",
-                    "Raise an issue in this compartment's decisions ledger (does not decide it).",
+                    "Raise an issue in this compartment's decisions ledger (does not decide it). Direct use requires egress to this grant's destination.",
                     json!({ "case": { "type": "string" }, "title": { "type": "string" }, "subject": { "type": "string" }, "ref": { "type": "string" } }),
                     &["case", "title"],
                     local_write_ann(),
                 ),
                 tool(
                     "propose_decision",
-                    "Propose a value for an issue in this compartment's decisions ledger (only a person or rule decides).",
+                    "Propose a value for an issue in this compartment's decisions ledger (only a person or rule decides). Direct use requires egress to this grant's destination.",
                     json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "value": { "description": "text or JSON" }, "reason": { "type": "string" } }),
                     &["case", "issue", "value", "reason"],
                     local_write_ann(),
@@ -264,13 +264,13 @@ impl ExternalServer {
                     &["id"],
                     local_write_ann(),
                 ),
-                tool("connector_read", "Start or reuse one scoped connector session. Supply the returned session on subsequent reads and act_request. See scope_status.",
+                tool("connector_read", "Start or reuse one scoped connector session. Direct use requires egress to this grant's destination. Supply the returned session on subsequent reads and act_request. See scope_status.",
                     json!({"connection":{"type":"string"},"tool":{"type":"string"},"args":{"type":"object"},"session":{"type":"string"}}),
                     &["connection","tool"],external_action_ann()),
-                tool("connector_close","End the connector session and discard its references.",json!({"session":{"type":"string"}}), &["session"],local_write_ann()),
+                tool("connector_close","End the connector session and discard its references. Direct use requires egress to this grant's destination.",json!({"session":{"type":"string"}}), &["session"],local_write_ann()),
                 tool(
                     "act_request",
-                    "Request a declared connector write. Session writes need immediate approval. Check outcome and next_action before continuing. Never retry an unknown outcome.",
+                    "Request a declared connector write. Session use requires egress to this grant's destination; a stateless answer that may not leave is withheld instead. Session writes need immediate approval. Check outcome and next_action before continuing. Never retry an unknown outcome.",
                     json!({
                         "connection": { "type": "string" },
                         "tool": { "type": "string" },
@@ -309,7 +309,7 @@ impl ExternalServer {
                 out.push(tool(
                     "send",
                     &format!(
-                        "Draft an envelope to be sent on one of this compartment's channels: {}. Give text or file (one of them). Nothing is sent immediately: cpt delivers it when the person or a send rule decides.",
+                        "Draft an envelope to be sent on one of this compartment's channels: {}. Give text or file (one of them). Direct use requires egress to this grant's destination. Nothing is sent immediately: cpt delivers it when the person or a send rule decides.",
                         names.join("; ")
                     ),
                     json!({

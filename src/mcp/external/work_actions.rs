@@ -13,7 +13,6 @@ impl ExternalServer {
         };
         let result: Result<String, String> = match name {
             "work_show" => {
-                self.require_egress(live, "work_show", &Origin::new())?;
                 let w = work::show(&Self::place(live), work_id()?)?;
                 let origins = self.work_origins(live, name, &w, None)?;
                 self.audit(live, "work_show", "read", true, None, json!({ "work": w.id, "derived_from":origins }))?;
@@ -32,10 +31,6 @@ impl ExternalServer {
                 let artifacts = strings("artifacts")?;
                 let checks = strings("checks")?;
                 let asks = strings("asks")?;
-                // A conflict can disclose the id of an existing Work.
-                if !artifacts.is_empty() {
-                    self.require_egress(live, name, &Origin::new())?;
-                }
                 for art in &artifacts {
                     if art.len() > work::MAX_CRITERION_BYTES || !crate::name::line_ok(art, work::MAX_CRITERION_BYTES) {
                         return Err("invalid artifact path".into());
@@ -57,7 +52,6 @@ impl ExternalServer {
             }
             "work_checkpoint" => {
                 self.require_action(live, name, "write")?;
-                self.require_egress(live, name, &Origin::new())?;
                 let id = work_id()?;
                 let mut origins = Origin::new();
                 work::checkpoint(&Self::place(live), id, a["checkpoint"].clone(), &Self::actor(&live.grant), |w| {
@@ -70,7 +64,6 @@ impl ExternalServer {
             }
             "work_evidence" => {
                 self.require_action(live, "work_evidence", "write")?;
-                self.require_egress(live, name, &Origin::new())?;
                 let id = work_id()?;
                 let i = a["criterion"].as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < work::MAX_CRITERIA).ok_or("invalid criterion index")?;
                 let place = Self::place(live);
@@ -94,7 +87,6 @@ impl ExternalServer {
             "work_handoff_preview" => return self.work_handoff_preview(live, a),
             "work_deliver" => {
                 self.require_action(live, "work_deliver", "write")?;
-                self.require_egress(live, name, &Origin::new())?;
                 let id = work_id()?;
                 let mut origins = Origin::new();
                 work::deliver_checked(&Self::place(live), id, work_note()?, &Self::actor(&live.grant), |w| {

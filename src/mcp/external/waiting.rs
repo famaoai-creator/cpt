@@ -57,7 +57,6 @@ fn row(q: &Question) -> Value {
 
 impl ExternalServer {
     pub(super) fn waiting(&self, live: &Live, a: &Value) -> Result<String, CptError> {
-        self.require_egress(live, "waiting", &Origin::new())?;
         if !a.is_null() && !a.is_object() {
             return Err(CptError::usage("expected an arguments object"));
         }

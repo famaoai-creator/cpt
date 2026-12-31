@@ -91,9 +91,9 @@ impl ExternalServer {
     }
 
     /// A proposal writes only the person's local queue, but it is still a write-like action:
-    /// holds and read-only roles stop it, and direct use requires egress to this destination.
+    /// holds and read-only roles stop it. Egress to this destination is checked once in the
+    /// central tool dispatch before this handler runs.
     fn allow_proposal(&self, live: &Live, name: &str) -> Result<(), String> {
-        self.require_action(live, name, "write")?;
-        self.require_egress(live, name, &Origin::new())
+        self.require_action(live, name, "write")
     }
 }

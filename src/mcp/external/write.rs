@@ -4,7 +4,6 @@ impl ExternalServer {
     pub(super) fn work_write(&self, live: &Live, args: &Value) -> Result<String, CptError> {
         const MAX_WORK_DEPTH: usize = 16;
         self.require_action(live, "work_write", "write")?;
-        self.require_egress(live, "work_write", &Origin::new())?;
         let raw_path = args["path"].as_str().ok_or_else(|| CptError::usage("missing 'path'"))?;
         if !crate::name::line_ok(raw_path, 4096) {
             return Err(CptError::usage("path must be a non-empty single line without control characters"));

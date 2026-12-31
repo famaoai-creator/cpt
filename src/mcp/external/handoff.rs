@@ -2,7 +2,6 @@ use super::*;
 
 impl ExternalServer {
     pub(super) fn work_handoff_preview(&self, live: &Live, args: &Value) -> Result<String, CptError> {
-        self.require_egress(live, "work_handoff_preview", &Origin::new())?;
         let work_id = args["work"].as_str().filter(|id| crate::name::id_ok(id)).ok_or_else(|| CptError::usage("invalid 'work' id"))?;
         let criterion = args["criterion"]
             .as_u64()

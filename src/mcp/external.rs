@@ -384,7 +384,6 @@ impl ExternalServer {
         let s = |k: &str| required_text(a, k);
         let answered: Result<String, String> = match name {
             "scope_status" => self.scope_status(live, phase),
-            "do_plan" => self.do_plan(live, a),
             "delegate" => {
                 if !live.grant.mode.allows_delegate() {
                     live.recovery.set(Recovery::Mode);
@@ -394,7 +393,8 @@ impl ExternalServer {
                 }
                 self.delegate(live, a, progress_token, notify)
             }
-            "read"
+            "do_plan"
+            | "read"
             | "listen"
             | "list"
             | "search"
@@ -427,19 +427,29 @@ impl ExternalServer {
             | "agenda"
             | "waiting"
             | "send" => {
-                if !live.grant.mode.allows_tools() {
+                // Planning changes nothing, so do_plan is not limited to tools mode.
+                if name != "do_plan" && !live.grant.mode.allows_tools() {
                     live.recovery.set(Recovery::Mode);
                     let msg = format!("grant '{}' (mode '{}') does not allow tool '{name}'", live.grant.id, live.grant.mode.as_str());
                     let _ = self.audit(live, name, "external-tool", false, Some(&msg), json!({}));
                     return Err(CptError::refused(msg));
                 }
+                // Even a confirmation, an error or a conflicting Work id is an answer to the
+                // destination: the baseline check stands before a direct handler that returns
+                // its own answer. A stateless connector write is the one exception: it has
+                // its own post-dispatch disclosure gate, so an answer that may not leave is
+                // withheld without inviting replay.
+                let independent_answer_gate = name == "act_request" && a.get("session").is_none();
+                if !independent_answer_gate {
+                    self.require_egress(live, name, &Origin::new())?;
+                }
                 match name {
+                    "do_plan" => self.do_plan(live, a),
                     "read" | "listen" => return self.perceive(live, name, s("path")?, a),
                     "list" => self.list(live, a),
                     "search" => return self.search(live, a),
                     "inspect" => self.inspect(live, s("path")?),
                     "kit_overview" => {
-                        self.require_egress(live, name, &Origin::new())?;
                         if a.as_object().is_some_and(|args| !args.is_empty()) {
                             return Err(CptError::usage("kit_overview takes no arguments"));
                         }
@@ -621,7 +631,6 @@ impl ExternalServer {
         if !crate::run::compartments(&live.grant.root)?.iter().any(|(id, _)| id == &target) {
             return Err(format!("compartment '{target}' is not in {}", live.grant.root.display()));
         }
-        self.require_egress(live, "definitions", &Origin::new())?;
         let text = match (a["type"].as_str(), a["name"].as_str()) {
             (Some(t), Some(n)) => pretty(&crate::defs::show(&live.grant.root, &target, t, n)?),
             (t, None) => pretty(&crate::defs::list(&live.grant.root, Some(std::slice::from_ref(&target)), t)?),
@@ -654,7 +663,6 @@ impl ExternalServer {
     }
 
     fn agenda(&self, live: &Live, a: &Value) -> Result<String, String> {
-        self.require_egress(live, "agenda", &Origin::new())?;
         let closed = a["all"].as_bool().unwrap_or(false);
         let items = crate::agenda::list(
             &live.grant.root,

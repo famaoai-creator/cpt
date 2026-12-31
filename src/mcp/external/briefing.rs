@@ -260,7 +260,6 @@ impl ExternalServer {
     }
 
     pub(super) fn work_view(&self, live: &Live, phase: Phase, name: &str, args: &Value) -> Result<String, String> {
-        self.require_egress(live, name, &Origin::new())?;
         let root = &live.grant.root;
         let c = &live.grant.compartment;
         if !args.is_null() && !args.is_object() {

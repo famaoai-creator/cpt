@@ -151,7 +151,6 @@ impl ExternalServer {
         }
         let slot = slot.unwrap_or(&mut transient);
         if read || requested.is_some() {
-            self.require_egress(l, name, &Origin::new())?;
             let binding = binding(&conns, connection).ok_or("connector has no external_session opt-in")?;
             match (&*slot, requested) {
                 (Some(s), Some(id))

@@ -315,6 +315,46 @@ fn confidential_compartment_refuses_direct_egress_and_guides_to_delegate() {
 }
 
 #[test]
+fn central_egress_covers_direct_tools_without_closing_delegate_or_stateless_connector_writes() {
+    let t = setup_tree();
+    t.label("secret-co", "secret-co", concat!("allow = [\"local-llm\"]\n", "[channel.slack]\nkind = \"slack\"\ntoken = \"slack-tok\"\nto = [\"general\"]\n",));
+    let secret = cpt::CompartmentId::new("secret-co").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &secret, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    let (ok, text) = call(&s, "scope_status", json!({}));
+    assert!(ok, "scope_status remains how the client learns why direct egress is refused: {text}");
+    let names = tool_names(&s);
+    for expected in ["do_plan", "raise_issue", "propose_decision", "connector_read", "connector_close", "send"] {
+        assert!(names.iter().any(|n| n == expected), "the fixture should list {expected}: {names:?}");
+    }
+    for name in names.iter().filter(|n| !matches!(n.as_str(), "scope_status" | "delegate" | "act_request")) {
+        let error = refusal(&s, name, json!({}));
+        assert_eq!(error["kind"], "egress_denied", "{name}: {error}");
+    }
+
+    // The check is before the write-like handler too: nothing is drafted or raised locally.
+    let error = refusal(&s, "raise_issue", json!({"case":"c1","title":"must not land"}));
+    assert_eq!(error["kind"], "egress_denied", "{error}");
+    assert!(cpt::ledger::issues(&t.root, &secret, Some("c1"), cpt::ledger::View::default()).unwrap().is_empty(), "no issue was raised");
+    let error = refusal(&s, "send", json!({"channel":"slack","to":"general","text":"must not land"}));
+    assert_eq!(error["kind"], "egress_denied", "{error}");
+    assert!(!t.root.join("secret-co/out").exists(), "no envelope was drafted");
+
+    // A stateless connector write has its own post-dispatch withholding gate; a sessionful one
+    // uses references disclosed directly, so the central baseline check applies to it.
+    let error = refusal(&s, "act_request", json!({}));
+    assert_ne!(error["kind"], "egress_denied", "{error}");
+    let error = refusal(&s, "act_request", json!({"session":"s1"}));
+    assert_eq!(error["kind"], "egress_denied", "{error}");
+
+    // Delegate is the documented alternative, not another direct answer. It may fail for its
+    // own configuration reasons here, but the central direct-egress check must not intercept it.
+    let error = refusal(&s, "delegate", json!({}));
+    assert_ne!(error["kind"], "egress_denied", "{error}");
+}
+
+#[test]
 fn scope_status_reports_phase_hold_role_expiry_and_channels() {
     let t = setup_tree();
     let dev = cpt::CompartmentId::new("dev").unwrap();
