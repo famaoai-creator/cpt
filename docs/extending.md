@@ -42,7 +42,7 @@ adapter は入出力をしません。ファイルを読まず、何も起動せ
 
 cpt の外でエージェントを使うときのサインインと設定がホームのどこにあるかも、adapter が `Describe` の `home_private` で示します（ホームからの相対パス。`/` で終わればフォルダ。`/` で始まるパス、`*`、`..` は使えません）。cpt は、どのエージェントを起動するときも、組み込みの adapter すべての場所をサンドボックスとファイルの道具の両方で閉じます（Claude Code は `~/.claude/` と `~/.claude.json`、Codex は `~/.codex/`、Devin は `~/.config/devin/` と `~/.local/share/devin/`、Grok は `~/.grok/`）。中核はこれらの名前を持ちません。読み込んだ WASM の adapter の宣言は、形だけ確かめます（閉じる対象は組み込みの分です）。
 
-サインインなどアカウントを扱うだけで、セッションを始めないサブコマンド（Claude Code と Devin の `auth`、Codex・Cursor・Grok の `login` など）は、adapter が `Describe` の `account_commands` で示します。フックが動かず `SessionEnd` も来ないので、cpt はこの起動を、プロセスが終わっていれば aborted でなく ended と記録します。書けるのはサブコマンドの名前だけです（引数やプロンプトは断ります）。書かない adapter の起動は、これまでどおりすべてセッションとして扱います。
+サインインなどアカウントを扱うだけで、セッションを始めないサブコマンド（Claude Code と Devin の `auth`、Codex・Cursor・Grok の `login` など）は、adapter が `Describe` の `account_commands` で示します。フックが動かず `SessionEnd` も来ないので、cpt はこの起動を、プロセスが終わっていれば aborted でなく ended と記録し、起動前のファイルの確認も省きます（`--carries` を付けたときを除く）。書けるのはサブコマンドの名前だけです（引数やプロンプトは断ります）。書かない adapter の起動は、これまでどおりすべてセッションとして扱います。
 
 エージェントの一覧も中核には持ちません。`connections.toml` の `agent = "<名前>"` は組み込みの adapter の名前で、書かなければ adapter の既定（`cpt_adapter::builtin::DEFAULT`、Claude Code）です。定義なしでラベルの `allow` に書ける名前（`claude`・`codex`・`devin`・`grok`・`cursor`・`agy`）は、`Describe` の `sign_in`（エージェントが自分でサインインする）が真の adapter です。API の adapter は接続でキーの取り方を書くので、定義が要ります。知らない `agent` の名前は、ある名前を挙げて断ります。設定の書き方は変わりません。
 
