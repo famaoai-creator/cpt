@@ -113,4 +113,4 @@ VIEWS = {"check": check, "take": take, "bank": bank, "match": match, "undo": und
 
 def view(o):
     out = VIEWS[o["schema"].split("/")[0].replace("cpt.office-", "")](o)
-    return "\n".join(out + ([f"→ {o['next']}"] if o.get("next") else [])).strip("\n")
+    return "\n".join(out + o.get("payments", []) + ([f"→ {o['next']}"] if o.get("next") else [])).strip("\n")

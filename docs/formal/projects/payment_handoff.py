@@ -1,11 +1,14 @@
-"""A bill is taken by one payment, and a payment by one attempt, whichever methods race.
+"""A bill is held by one payment at a time, and a payment by one attempt, whichever methods race.
 
-Code: projects/payment/src/ledger.rs `Ledger::add`, `Ledger::save`, `Payment::run`, `Payment::cancel`
+Code: projects/payment/src/ledger.rs `Ledger::add`, `Ledger::save`, `Ledger::release`,
+  `Payment::run`, `Payment::cancel`
 Property: two payments never hold the same bill, one that was refused holds none, and of the
-  attempts that race for a payment at most one asks its method, and only after a matching review
+  attempts that race for a payment at most one asks its method, and only after a matching review.
+  A bill a payment lets go of has no attempt that may be asking
 Result: holds in every interleaving of two plans that share a bill, and of two attempts by
-  different methods with a cancellation. Taking the bills one by one leaves a refused payment
-  holding one; writing without the version lets two methods be asked.
+  different methods with a cancellation that frees the bill. Taking the bills one by one leaves a
+  refused payment holding one; writing without the version lets two methods be asked; letting go of
+  the bills apart from the version check frees the bill of a payment that is being made.
 
 A plan is one SQL transaction. The bill's identity has no method in it, so the methods
 need no rule of their own. Limits: one compartment and one ledger; a payment made
@@ -37,7 +40,7 @@ def plans(atomic):
     return True
 
 
-def attempts(cas):
+def attempts(cas, together=True):
     """Each worker reads, then writes, then asks its own method; the person may cancel."""
     steps = [("site", "read"), ("site", "write"), ("api", "read"), ("api", "write"), ("cancel", "read"), ("cancel", "write")]
     for order in permutations(steps):
@@ -45,16 +48,21 @@ def attempts(cas):
             continue
         for reviewed in product((False, True), repeat=2):
             ok = dict(zip(("site", "api"), reviewed), cancel=True)
-            state, version, seen, asked = "planned", 1, {}, 0
+            state, version, seen, asked, freed = "planned", 1, {}, 0, False
             for who, step in order:
                 if step == "read":
                     seen[who] = (state, version)
                     continue
                 was, at = seen[who]
+                if who == "cancel" and was == "planned" and not together:
+                    freed = True  # its own write, not one with the version check
                 if was != "planned" or not ok[who] or (cas and at != version):
                     continue
                 state, version = ("cancelled" if who == "cancel" else "running"), version + 1
                 asked += who != "cancel"
+                freed = freed or who == "cancel"
+            if freed and asked:
+                return False
             if asked > 1 or (asked and state == "cancelled") or (asked and not any(reviewed)):
                 return False
     return True
@@ -62,5 +70,5 @@ def attempts(cas):
 
 if __name__ == "__main__":
     assert plans(True) and not plans(False)
-    assert attempts(True) and not attempts(False)
-    print("payment_handoff: one payment per bill, one attempt per payment; both mutants rejected")
+    assert attempts(True) and not attempts(False) and not attempts(True, together=False)
+    print("payment_handoff: one payment per bill, one attempt per payment; all three mutants rejected")

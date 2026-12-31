@@ -5,9 +5,9 @@
 | 受け持ち | だれが |
 | --- | --- |
 | 原本を読み、請求の同一性と金額を出す | `cpt.payment-document/1` を提供する拡張（[cpt-tax-slip](../tax-slip/README.md) など） |
-| 一つの請求を一度だけ走らせ、結果が分かるまで再送しない | cpt-payment |
+| 一つの請求を、同時に二つの支払いで走らせず、結果が分かるまで再送しない | cpt-payment |
 | してよいかを決める | `cpt act`（`autonomy.toml` の規則、または人の判断） |
-| 実際に払う | `cpt.payment-method/1` を守るコネクタ（[cpt-browser の手続き](../browser/README.md)など） |
+| 実際に払う | `cpt.payment-method/1` を守るコネクタ（[cpt-browser の手続き](../browser/README.md)、[solo-office の総合振込](../../kits/solo-office/README.md)など） |
 
 請求書の管理や入金の記帳は帳簿の役目です。帳簿には、ここが返す `id` だけを控えてください。
 
@@ -68,10 +68,11 @@ prepare = true
 | `read` | `document` だけ | 読んだ `items` を返す。台帳は変えない |
 | `plan` | `payment` | `planned`。`id`、`version`、予定の定義 `definition`、その識別子 `occurrence`、払える手段 `methods` を返す |
 | `status` | `id` | 今の状態と `version` |
-| `cancel` | `id`、`version` | `planned` を `cancelled` にする。同じ請求の再登録はできない |
+| `cancel` | `id`、`version` | `planned` か `prepared` を `cancelled` にし、請求を手放す。同じ請求は、新しい `plan` で登録できる |
 | `prepare` | 下の6項目 | `prepared`。手段に用意を頼む。お金は動かない。やり直せる |
 | `execute` | 下の6項目 | `running`。手段に一度だけ頼む。案内だけの手段は `open_manually` を返す |
 | `check` | `id`、`version` | 頼んだ結果を `cpt act` の記録から読む。手段には何も頼まない |
+| `not_paid` | `id`、`version`、`payment`、`unpaid_confirmed`、`reason` | 払われていないと確かめた `unknown` を、やり直せる状態に戻す。理由を `not_paid` に残す |
 | `settle` | `id`、`version`、`payment`、`evidence`、`receipt_sha256` | `settled`。`evidence` は `receipt`・`statement`・`inquiry` のどれか |
 
 `prepare` と `execute` の6項目は、`id` と `version`、`method`（手段の名前）、`reference`（ブラウザのセッションなど。無ければ `null`）、`occurrence`、`payment`、`unpaid_confirmed` と `service_available`（未納と受付を人が確かめたら `true`）です。`methods` が複数でも選びません。使う人が名指します。失敗しても別の手段には替えません。
@@ -83,15 +84,18 @@ prepare = true
 ```text
 planned ─ prepare → prepared ─ execute → running ─ 手段が払ったと答えた → reported ─ settle → settled
    └────────────── execute ───────────────┘ │  └ 期限までに分からない → unknown ─ settle → settled
+                                             │                              └ not_paid → 元の状態
                                              └ 何も始まっていない → 元の状態（やり直せる）
 ```
 
 - `running` は、手段に頼む前に書きます。頼んだ直後に落ちても、再送はしません。期限は `execute` から120秒以内で、予定の終了も超えません。
-- 元に戻るのは、始まっていないと分かったときだけです。手段がエラーを返した、判断が取り下げ・却下になった、期限後も cpt に依頼の記録がない、のどれかです。
-- `unknown` では、`attempt.act` を `cpt act show` で見て、支払先の履歴を確かめます。払われていないと確かめられたら `cpt act settle <act> not-made --reason …` で記録し、`check` を実行すると、やり直せる状態に戻ります。払われていたら `settle` です。
+- `check` で元に戻るのは、始まっていないと分かったときだけです。手段がエラーを返した、判断が取り下げ・却下になった、期限後も cpt に依頼の記録がない、のどれかです。
+- `unknown` では、`attempt.act` を `cpt act show` で見て、支払先の履歴を確かめます。払われていないと確かめられたら `not_paid`、払われていたら `settle` です。手段がまだ動ける `running` の間は、どちらも断ります。
 - `store_unconfirmed_check_status`、`conflict_check_status`、出力の消失では、まず `status` を見ます。
 
-請求の一意性は、区画の台帳の中だけで守ります。ほかの区画、番号を変えた再発行、ほかの経路の支払いは見つけられません。hold は、受付時と、手段に頼む直前に確かめます。
+一つの請求を持てる支払いは、同時に一つだけです。登録済みの請求を `plan` すると `already_registered` で断り、`detail` にその請求を持つ支払いの `id` を返します。`plan` の答えを失ったときも、これで見つかります。
+
+一意性は、区画の台帳の中だけで守ります。ほかの区画、番号を変えた再発行、ほかの経路の支払いは見つけられません。hold は、受付時と、手段に頼む直前に確かめます。
 
 ## 手段を足す
 
@@ -100,6 +104,7 @@ planned ─ prepare → prepared ─ execute → running ─ 手段が払った�
 - `execute` は `attempt`、`reference`、`items`、`currency`、`fee`、`total`、`expires`（Unix 秒）を受け取ります。`attempt` は試行ごとに違うので、冪等キーに使えます。
 - `isError` は、何も始まっておらず、この後も始まらないときだけ返します。`expires` を過ぎたら始めません。
 - それ以外は、本文に JSON を返します。支払いが済んだと確認できたら `{"state":"reported"}`、それ以外は `{"state":"unknown"}` です。
+- 払われたかは分からないが、その試行ではもう何もしないなら（ファイルを渡した、など）、`{"state":"unknown","ended":true}` を返します。期限を待たずに `unknown` になります。
 - 接続の秘密は `connections.toml` の仕組みで渡します。依頼の引数では受け取りません。
 
 検証は、リポジトリ直下で次を実行します。

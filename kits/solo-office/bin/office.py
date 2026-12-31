@@ -52,7 +52,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpt_client import Cpt, CptError, FOUND, fail, run  # noqa: E402
 from officelib import (BANK, CAPITAL, FEES, MAX_SLIP, MAX_SOURCE, OWNER_OUT, PROFILE, RECEIVABLE, SALES, STATE,  # noqa: E402
                        SUSPENSE_IN, SUSPENSE_OUT, TAX, UNPAID, Bad, Ledger, Profile, Taker, Tax, add_months, day, entry, line,
-                       locked, names, payer, plain, read_capped, save, sha256, whole, withholding, yen, zengin)
+                       locked, names, payer, plain, read_capped, save, sha256, whole, withholding, yen)
+from payments import Payments  # noqa: E402
+import transfer  # noqa: E402
 from view import view  # noqa: E402
 
 SOURCE = "documents"
@@ -62,6 +64,7 @@ TIMEOUT = 120
 TOKYO = dt.timezone(dt.timedelta(hours=9))
 MAX_FEE = 1100  # the most a transfer fee takes off a payment
 DEBIT_DAYS = 10  # between a receipt "drawn from the business account" and the bank's row
+LIVE = ("asked", "approved", "written")  # a payment run that still has its bills
 WEEK = "月火水木金土日"
 
 
@@ -80,6 +83,8 @@ class Office:
         if os.path.commonpath([os.path.realpath(self.books), os.path.realpath(self.folder)]) == os.path.realpath(self.folder):
             raise Bad("books はコンパートメントの外に置きます（AI が台帳を書き換えられないように）")
         self.cpt = Cpt(exe, cwd=self.folder)
+        program = line(s.get("payment"), "payment", 1024, True)
+        self.payments = Payments(program, line(s.get("payment_method", "transfer"), "payment_method", 63), self) if program else None
         if self.cpt.call(["caller"], "cpt.caller/1", timeout=TIMEOUT).value.get("session"):
             raise Bad("cpt のセッションの外で動かしてください")
         self.today = today
@@ -622,7 +627,7 @@ class Office:
         with locked(self.books):
             ledger = self.ledger()
             b = ledger.batches.get(ref)
-            if b is None or b["state"] not in ("asked", "written"):
+            if b is None or b["state"] not in LIVE:
                 raise Bad(f"支払い {ref} は{'いま ' + STATE[b['state']] + ' です' if b else '台帳にありません'}")
             core = {k: b[k] for k in ("bills", "total", "on")}
             if sha256(json.dumps(core, ensure_ascii=False, sort_keys=True).encode()) != b["sha256"]:
@@ -637,53 +642,51 @@ class Office:
                 return {"schema": "cpt.office-pay-file/1", "batch": ref, "file": None, "why": f"まだ答えがありません（cpt queue の {b['question']}）"}, FOUND
             if b["on"] < str(self.today):
                 raise Bad(f"振込日 {b['on']} が過ぎています。pay cancel {ref} のあと、作り直してください")
-            folder = os.path.join(self.books, "payments")
-            os.makedirs(folder, exist_ok=True)
-            path = os.path.join(folder, f"{ref}.txt")
-            data = self.transfer(b)
-            save(path, data)
+            if self.payments is None or (b["state"] == "written" and not b.get("payment")):
+                path, digest = transfer.write(self.books, ledger, b, transfer.sender(self.profile.bank), str(self.today))
+                return self.paid_file(b, path, digest)
             if b["state"] == "asked":
-                ledger.append([{"kind": "pay-state", "date": str(self.today), "data": {"batch": ref, "state": "written", "file_sha256": sha256(data)}}])
-        return {"schema": "cpt.office-pay-file/1", "batch": ref, "file": path, "sha256": sha256(data), "total": b["total"], "count": len(b["bills"]),
+                ledger.append([{"kind": "pay-state", "date": str(self.today), "data": {"batch": ref, "state": "approved", "from": transfer.sender(self.profile.bank)}}])
+        # Not under the lock: the connector takes it to make the file.
+        why = None if b["state"] == "written" else self.payments.pay(ref)
+        b = self.ledger().batches[ref]
+        if b["state"] != "written":
+            return {"schema": "cpt.office-pay-file/1", "batch": ref, "file": None, "why": why}, FOUND
+        path = transfer.path_of(self.books, ref)
+        return self.paid_file(b, path, sha256(read_capped(path, MAX_SOURCE, "振込データ")))
+
+    @staticmethod
+    def paid_file(b, path, digest):
+        return {"schema": "cpt.office-pay-file/1", "batch": b["id"], "file": path, "sha256": digest, "total": b["total"], "count": len(b["bills"]),
                 "next": "銀行の総合振込（ファイル伝送）に読ませ、銀行の画面で件数と合計を見てから承認します。払ったことは bank で明細を入れると付きます"}
 
-    def transfer(self, b):
-        """総合振込, the Zengin record format: 120-byte records, JIS (half-width kana as one byte)."""
-        me = self.profile.bank
-        for k, n in (("bank_code", 4), ("branch_code", 3), ("number", 7), ("client_code", 10)):
-            if not re.match(rf"\d{{{n}}}\Z", str(me.get(k, ""))):
-                raise Bad(f"定義の bank.{k} は数字{n}桁です（総合振込のデータに要ります）")
-        kinds = {"普通": "1", "当座": "2"}
-        text = lambda v, n: zengin(v)[:n].ljust(n)  # noqa: E731
-        kana = lambda v, n: " " * n if not v or re.search(r"[^\u3000-\u30ffｦ-ﾟ\x20-\x7e]", v) else text(v, n)  # noqa: E731  (names in kanji are optional: blank)
-        on = day(b["on"])
-        records = ["1" + "21" + "0" + me["client_code"] + text(me["holder_kana"], 40) + f"{on:%m%d}" + me["bank_code"] + kana(me.get("bank_name"), 15)
-                   + me["branch_code"] + kana(me.get("branch_name"), 15) + kinds[me.get("type", "普通")] + me["number"] + " " * 17]
-        for r in b["bills"]:
-            a = r["account"]
-            records.append("2" + a["bank_code"] + kana(a["bank_name"], 15) + a["branch_code"] + kana(a["branch_name"], 15) + " " * 4 + kinds[a["type"]] + a["number"]
-                           + text(a["holder_kana"], 30) + f"{r['amount']:010d}" + " " + " " * 20 + "7" + " " + " " * 7)
-        records.append("8" + f"{len(b['bills']):06d}" + f"{b['total']:012d}" + " " * 101)
-        records.append("9" + " " * 119)
-        data = [r.encode("cp932") for r in records]
-        if any(len(r) != 120 for r in data):
-            raise Bad("振込データの1件が120バイトになりません")
-        return b"\r\n".join(data) + b"\r\n"
+    def settled(self, out):
+        """After bank rows were taken in: the runs they finish are settled in cpt-payment too."""
+        notes = self.payments.settle() if self.payments else []
+        if notes:
+            (out[0] if isinstance(out, tuple) else out)["payments"] = notes
+        return out
 
     def pay_cancel(self, ref):
         with locked(self.books):
             ledger = self.ledger()
             b = ledger.batches.get(ref)
-            if b is None or b["state"] not in ("asked", "written"):
+            if b is None or b["state"] not in LIVE:
                 raise Bad(f"支払い {ref} は取り消せません")
             # The file first: were it left, its bills could be paid by it and by a new run.
-            path = os.path.join(self.books, "payments", f"{ref}.txt")
+            path = transfer.path_of(self.books, ref)
             handed = os.path.exists(path)
             if handed:
                 os.remove(path)
             ledger.append([{"kind": "pay-state", "date": str(self.today), "data": {"batch": ref, "state": "cancelled"}}])
-        return {"schema": "cpt.office-pay/1", "batch": ref, "cancelled": True,
-                "warning": "振込データを銀行に渡していたら、銀行でも取り消してください" if handed else None}
+        warning = ["振込データを銀行に渡していたら、銀行でも取り消してください"] if handed else []
+        if b.get("payment") and self.payments:
+            try:
+                left = self.payments.free(b["payment"], ledger, b, f"{ref} を取り消した")
+            except CptError as e:
+                left = e.message
+            warning += [f"支払いの台帳にはまだ残っています（{left}）。次の pay file で、もう一度取り消します"] if left else []
+        return {"schema": "cpt.office-pay/1", "batch": ref, "cancelled": True, "warning": "。".join(warning) or None}
 
     # ---------------------------------------------------------------- by hand
 
@@ -807,6 +810,7 @@ class Office:
         first = [f"入金の遅れ: {name(i)} {i['id']} {yen(i['open'])}（期限 {i['due']}）→ `office draft {i['id']}` で確認のメール" for i in late]
         first += [f"銀行の行が何か分からない: {r['date']} {r['text']} {yen(r['in'] or r['out'])}{'（' + r['hint'] + '）' if r.get('hint') else ''} → `office match {r['row']} …`" for r in suspense]
         first += [f"支払い {b['id']} {yen(b['total'])} があなたの答えを待っています → `cpt queue`" for b in l.batches.values() if b["state"] == "asked"]
+        first += [f"支払い {b['id']} {yen(b['total'])} は承認済みで、振込データがまだです → `office pay file {b['id']}`" for b in l.batches.values() if b["state"] == "approved"]
         first += [f"支払い {b['id']} {yen(b['total'])} を {b['on']} に銀行で承認し、明細を入れる" for b in l.batches.values() if b["state"] == "written"]
         first += [f"伝票 {w['work']} があなたの確認を待っています → `cpt work review {w['work']}`" for w in mine if w["status"] == "delivered"]
         waiting = [w for w in mine if w["status"] == "accepted" and w["work"] not in l.works]
@@ -898,9 +902,9 @@ def main(argv):
         elif command == "take" and len(rest) == 1:
             out = office.take()
         elif command == "bank" and len(rest) == 2:
-            out = office.bank(rest[1])
+            out = office.settled(office.bank(rest[1]))
         elif command == "match" and len(rest) >= 3:
-            out = office.match(rest[1], rest[2:], "fee" in opts, "withheld" in opts, number("rate", None, 0, 100))
+            out = office.settled(office.match(rest[1], rest[2:], "fee" in opts, "withheld" in opts, number("rate", None, 0, 100)))
         elif command == "undo" and len(rest) == 2:
             out = office.undo(rest[1], line(need("reason"), "--reason", 300))
         elif command == "answered" and len(rest) == 2:

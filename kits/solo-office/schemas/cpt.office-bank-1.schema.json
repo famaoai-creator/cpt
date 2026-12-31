@@ -61,6 +61,13 @@
         "boolean",
         "null"
       ]
+    },
+    "payments": {
+      "type": "array",
+      "description": "Paid runs that could not be settled in cpt-payment yet; tried again the next time.",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "additionalProperties": true

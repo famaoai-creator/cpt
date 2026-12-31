@@ -1,6 +1,6 @@
 //! What is to be paid (`cpt.payment-request/1`), whoever reads the bill and however it is paid.
 use crate::{Fail, Result};
-use cpt_client::{days_of, is_sha256, name, sha256_hex};
+use cpt_client::{days_of, is_sha256, name};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -129,17 +129,11 @@ impl Request {
         (self.not_before..self.expires).contains(&now)
     }
 
-    /// The payment's id, from its bills alone: a lost answer to `plan` is found again.
-    pub fn id(&self) -> String {
-        let bills: BTreeSet<&str> = self.wire.items.iter().map(|i| i.bill.as_str()).collect();
-        format!("p-{}", &sha256_hex(bills.into_iter().collect::<Vec<_>>().join("\n"))[..32])
-    }
-
-    /// The occurrence that opens the review, and the definition that makes it. In UTC, so
+    /// The occurrence that opens the review of payment `id`, and the definition that makes it. In UTC, so
     /// that no country's time zone is written here.
-    pub fn schedule(&self) -> (String, String) {
+    pub fn schedule(&self, id: &str) -> (String, String) {
         let at = chrono::DateTime::<chrono::Utc>::from_timestamp(self.not_before, 0).expect("checked timestamp");
-        let name = format!("payment-{}", &self.id()[2..]);
+        let name = format!("payment-{}", id.trim_start_matches("p-"));
         let occurrence = format!("{name}-{}", at.format("%Y%m%dT%H%MZ"));
         let cron = at.format("%M %H %d %m *");
         let definition = format!(
@@ -224,16 +218,13 @@ pub mod tests {
         v["items"].as_array_mut().unwrap().push(second("b"));
         assert!(serde_json::from_value::<Request>(v.clone()).is_err(), "the same bill twice");
         v["items"][1] = second("c");
-        let two: Request = serde_json::from_value(v.clone()).unwrap();
-        v["items"].as_array_mut().unwrap().reverse();
-        assert_eq!(serde_json::from_value::<Request>(v).unwrap().id(), two.id(), "the order of the bills is not part of the id");
-        assert_ne!(two.id(), request().id());
+        assert!(serde_json::from_value::<Request>(v).is_ok());
     }
 
     #[test]
     fn the_review_is_scheduled_in_utc_at_the_start_of_the_window() {
-        let (occurrence, definition) = request().schedule();
-        assert!(occurrence.starts_with("payment-") && occurrence.ends_with("-20270103T2330Z"));
+        let (occurrence, definition) = request().schedule("p-1");
+        assert!(occurrence == "payment-1-20270103T2330Z");
         assert!(definition.contains("30 23 03 01 *") && definition.contains("\"UTC\""));
     }
 
