@@ -44,6 +44,120 @@
         }
       },
       "description": "best first, at most a fixed limit"
+    },
+    "graph": {
+      "type": "object",
+      "description": "Visible notes in owner/name order. Directed links use zero-based node indexes. Status describes the caller-supplied review policy only.",
+      "required": [
+        "nodes",
+        "links"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "required": [
+              "compartment",
+              "note",
+              "sha256",
+              "concepts",
+              "status",
+              "score",
+              "age_days"
+            ],
+            "properties": {
+              "compartment": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "concepts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "status": {
+                "enum": [
+                  "current",
+                  "stale",
+                  "future",
+                  "unreviewed",
+                  "changed"
+                ]
+              },
+              "score": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "age_days": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to"
+            ],
+            "properties": {
+              "from": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "to": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "selection": {
+      "type": "object",
+      "description": "Recommendation counts before the result limit, for notes sharing at least one task concept.",
+      "required": [
+        "concepts",
+        "relevant_by_status",
+        "eligible",
+        "truncated"
+      ],
+      "properties": {
+        "concepts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "relevant_by_status": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "eligible": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
     }
   },
   "additionalProperties": true

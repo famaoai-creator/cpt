@@ -65,3 +65,15 @@ cpt kit check kits/knowledge-factory
 cpt kit install kits/knowledge-factory
 cpt kit status knowledge-factory --compartment <compartment>
 ```
+
+## 外部資料から知識の候補を受け取る
+
+最新の curator スキルと上記の flags・curate 設定を使います。
+`cargo build --locked -p cpt -p cpt-knowledge --bins` の後、
+[段落の自動抽出と提案](../../projects/knowledge/README.md)の手順で同じ区画に投入します。
+次の取り込みで確認作業が開きます。作業の作成だけを試すには対象区画で
+`cpt intake poll --no-run` を使います。ほかの取り込み源も処理されます。
+
+キュレーターが照合できるよう、資料 ID に対応する原本や利用条件を同じ区画で参照可能にしておきます。
+確認できなければ採用を見送り、理由を報告します。採用したノートは書き込み後から検索対象になります。
+変更報告の受理は事後確認です。報告の差し戻しによる自動取り消しはありません。

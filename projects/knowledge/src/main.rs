@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod analysis;
+mod okf;
 mod process_cli;
+mod proposal;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -25,7 +28,9 @@ enum Row {
 }
 
 enum Request<'a> {
+    Analyze(&'a analysis::Analysis),
     Search(&'a str),
+    Select(&'a str, &'a str, &'a str, &'a okf::Source),
     Resolve { owner: &'a str, note: &'a str, hash: &'a str, reference: &'a str },
 }
 
@@ -102,12 +107,13 @@ const MAX_SNAPSHOT_LINE: usize = 16 * 1024 * 1024;
 
 fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::Error>>, request: Request<'_>) -> Result<Value> {
     const LIMIT: usize = 20;
+    let mut graph = analysis::Graph::default();
     let mut scope = None;
     let mut hits = Vec::new();
     let mut scanned = 0_u64;
     let search = match request {
-        Request::Search(query) => Some(SearchQuery::new(query)),
-        Request::Resolve { .. } => None,
+        Request::Search(query) | Request::Select(query, ..) => Some(SearchQuery::new(query)),
+        Request::Analyze(_) | Request::Resolve { .. } => None,
     };
 
     for line in snapshot {
@@ -125,8 +131,22 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
                 }
                 scanned += 1;
                 match request {
-                    Request::Search(_) => {
-                        let Some(rank) = search.as_ref().and_then(|query| query.rank(&note, &text)) else {
+                    Request::Analyze(a) => graph.add(a, compartment, note, sha256, &text, derived_from)?,
+
+                    Request::Search(_) | Request::Select(..) => {
+                        let searchable = if let Request::Select(_, kind, id, source) = request {
+                            if !note.ends_with(".md") {
+                                continue;
+                            }
+                            let Some(excerpt) = source.verified_excerpt(kind, id, &text) else { continue };
+                            if cpt_client::sha256_hex(text.as_bytes()) != sha256 {
+                                return Err("snapshot content hash mismatch".into());
+                            }
+                            ("", excerpt)
+                        } else {
+                            (note.as_str(), text.as_str())
+                        };
+                        let Some(rank) = search.as_ref().and_then(|query| query.rank(searchable.0, searchable.1)) else {
                             continue;
                         };
                         let (_, score) = rank;
@@ -162,7 +182,8 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
     }
     let scope = scope.ok_or("CPT returned no snapshot scope")?;
     match request {
-        Request::Search(_) => Ok(json!({
+        Request::Analyze(a) => graph.finish(a, scope),
+        Request::Search(_) | Request::Select(..) => Ok(json!({
             "schema": "cpt.knowledge-search/1", "compartment": scope,
             "scanned": scanned, "matches": hits.into_iter().map(|(_, item)| item).collect::<Vec<_>>()
         })),
@@ -235,19 +256,56 @@ const USAGE: &str = "Usage: cpt-knowledge <absolute-cpt> <compartment-folder> <c
 
 Commands:
   search <query>
+  graph <policy.json>
+  recommend <policy.json> <task>
+  semantic-propose <type> <source-id> <policy.json> <task>  (original text on stdin)
+  propose <type> <source-id> <topic>  (submit an excerpt from stdin to intake.flags)
+  select <type> <source-id> <query>  (original text on stdin)
   resolve <owner> <note> <sha256> <ref>
   provide <cpt.knowledge-find/1|cpt.knowledge-read/1>   (the request on stdin)
   used <work> <criterion> <owner> <note> <sha256>
   compare | compare-save <baseline@version> <candidate@version> <start-seq> <split-seq>
   comparison | adopt-saved <scope> <comparison-sha256>
   adopt <comparison.json>
-  measure <recipe@version>";
+  measure <recipe@version>
+
+Local previews (original text on stdin; no CPT configuration needed):
+  cpt-knowledge draft <type> <title> <source-id> <first> <last>
+  cpt-knowledge extract <type> <source-id> <topic>
+  cpt-knowledge semantic-extract <type> <source-id> <policy.json> <task>
+
+Use graph to inspect revisions. Only current reviewed notes qualify for recommend.
+See projects/knowledge/README.md for a policy example.";
+
+fn semantic(kind: &str, source: &str, policy: &str, task: &str) -> Result<String> {
+    let analysis = analysis::Analysis::load(policy, Some(task))?;
+    okf::Source::read(std::io::stdin())?.best(kind, source, |lines| analysis.paragraph_score(lines))
+}
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if matches!(args.as_slice(), [flag] if flag == "--help" || flag == "-h") {
         println!("{USAGE}");
         return Ok(());
+    }
+    if let [cmd, kind, source, topic] = args.as_slice() {
+        if cmd == "extract" {
+            print!("{}", okf::Source::read(std::io::stdin())?.extract(kind, source, topic)?);
+            return Ok(());
+        }
+    }
+    if let [cmd, kind, source, policy, task] = args.as_slice() {
+        if cmd == "semantic-extract" {
+            print!("{}", semantic(kind, source, policy, task)?);
+            return Ok(());
+        }
+    }
+    if let [cmd, kind, title, source, first, last] = args.as_slice() {
+        if cmd == "draft" {
+            let note = okf::Source::read(std::io::stdin())?.draft(kind, title, source, first.parse()?, last.parse()?)?;
+            print!("{note}");
+            return Ok(());
+        }
     }
     let args = match args.as_slice() {
         [flag, cpt, rest @ ..] if flag == "--settings" => {
@@ -278,11 +336,36 @@ fn main() -> Result<()> {
     if let ("provide", [contract]) = (action.as_str(), rest) {
         cpt_client::uses::end(answer(cpt, folder, contract, std::io::stdin()));
     }
+    if let ("semantic-propose", [kind, source, policy, task]) = (action.as_str(), rest) {
+        let draft = semantic(kind, source, policy, task)?;
+        println!("{}", proposal::submit(cpt, folder, &draft)?);
+        return Ok(());
+    }
+    if let ("propose", [kind, source, topic]) = (action.as_str(), rest) {
+        let draft = okf::Source::read(std::io::stdin())?.extract(kind, source, topic)?;
+        println!("{}", proposal::submit(cpt, folder, &draft)?);
+        return Ok(());
+    }
     let start = Instant::now();
     let mut output = match (action.as_str(), rest) {
+        ("graph", [policy]) => snapshot(cpt, folder, &[], Request::Analyze(&analysis::Analysis::load(policy, None)?))?,
+        ("recommend", [policy, task]) => snapshot(cpt, folder, &[], Request::Analyze(&analysis::Analysis::load(policy, Some(task))?))?,
+        ("select", [kind, id, query]) => {
+            if !cpt_client::name::id_ok(kind) {
+                return Err("expected a knowledge type ID".into());
+            }
+            if !cpt_client::name::id_ok(id) {
+                return Err("expected a source ID".into());
+            }
+            if query.len() > 256 || !cpt_client::name::line_ok(query, 256) {
+                return Err("expected a query of 1 to 256 bytes".into());
+            }
+            let source = okf::Source::read(std::io::stdin())?;
+            snapshot(cpt, folder, &[], Request::Select(query.trim(), kind, id, &source))?
+        }
         ("search", [query]) => find(cpt, folder, query)?,
         ("resolve", [owner, note, hash, reference]) => read(cpt, folder, owner, note, hash, reference)?,
-        _ => return Err("invalid knowledge command or arguments".into()),
+        _ => return Err("invalid knowledge command or arguments; run cpt-knowledge --help".into()),
     };
     output["elapsed_ms"] = json!(start.elapsed().as_millis());
     println!("{output}");
@@ -293,7 +376,7 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    fn note(compartment: &str, name: &str, text: &str) -> Value {
+    pub(super) fn note(compartment: &str, name: &str, text: &str) -> Value {
         json!({
             "schema": "cpt.knowledge-snapshot/1", "kind": "note",
             "compartment": compartment, "note": name, "text": text,
@@ -362,5 +445,40 @@ mod tests {
     #[test]
     fn search_rejects_snapshot_rows_outside_the_scope() {
         assert!(search("契約更新手続き", [note("other", "secret.md", "契約更新手続き")]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn selection_cannot_match_only_a_claim_in_the_title_or_file_name() {
+        let source = okf::Source::read("unrelated".as_bytes()).unwrap();
+        let draft = source.draft("fact", "market", "market", 1, 1).unwrap();
+        let scope = json!({"schema":"cpt.knowledge-snapshot/1","kind":"scope","compartment":"team"});
+        let rows = [scope, tests::note("team", "market.md", &draft)];
+        let result = query(rows.into_iter().map(Ok), Request::Select("market", "fact", "market", &source)).unwrap();
+        assert_eq!(result["matches"], json!([]));
+    }
+
+    #[test]
+    fn selection_filters_before_ranking_and_preserves_scope() {
+        let source = okf::Source::read("market data".as_bytes()).unwrap();
+        let draft = source.draft("metric", "title", "report", 1, 1).unwrap();
+        let select = |owner| {
+            let scope = json!({"schema":"cpt.knowledge-snapshot/1","kind":"scope","compartment":"team"});
+            let rows = std::iter::once(scope).chain((0..21).map(|i| tests::note("team", &format!("market-{i}.md"), "market"))).chain([tests::note(
+                owner,
+                "result.md",
+                &draft,
+            )]);
+            query(rows.map(Ok), Request::Select("market", "metric", "report", &source))
+        };
+        let result = select("common").unwrap();
+        assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["matches"][0]["sha256"], cpt_client::sha256_hex(&draft));
+        assert!(!result.to_string().contains("market data"));
+        assert!(select("another").is_err());
     }
 }
