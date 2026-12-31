@@ -99,4 +99,5 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 - [kit-sharing-concept.md](kit-sharing-concept.md)
 - [knowledge-factory-plan.md](knowledge-factory-plan.md)
 - [outer-loop-ops-improvement-plan.md](outer-loop-ops-improvement-plan.md)
+- [payment-concept.md](payment-concept.md) — 支払いの依頼・手段・金額つきの委任を分ける設計案
 - [voice-concept.md](voice-concept.md)
