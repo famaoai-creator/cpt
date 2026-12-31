@@ -217,7 +217,7 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt console grant --pid <pid> [--hours N] | revoke <grant> | list
                                            the person's console (cpt-console): at a terminal, the person lets
                                            the console that ran this act for them until it ends  [person]
-  cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--profile full|read|work|minimal] [--hours N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--inline-token] [--install-skill] [--force] [--dry-run|--propose --why <one line>]
+  cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--profile full|read|work|minimal] [--hours N|--minutes N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--token-file <path>] [--inline-token] [--install-skill] [--force] [--dry-run|--propose --why <one line>]
   cpt mcp clients [--installed] [--server-name <name>]
   cpt mcp install-skill <client|--all> [--force] [--dry-run]
   cpt mcp uninstall <client> [--server-name <name>] [--remove-skill] [--force]
@@ -1398,12 +1398,15 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "grant", compartment, rest @ ..] => {
-            let usage = "usage: cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--profile full|read|work|minimal] [--hours N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--inline-token] [--install-skill] [--force] [--dry-run|--propose --why <one line>]";
+            let usage = "usage: cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--profile full|read|work|minimal] [--hours N|--minutes N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--token-file <path>] [--inline-token] [--install-skill] [--force] [--dry-run|--propose --why <one line>]";
             let mut destination: Option<&str> = None;
             let mut role: Option<&str> = None;
             let mut mode = cpt::external::Mode::Both;
             let mut profile = cpt::external::Profile::Full;
             let mut hours = cpt::external::DEFAULT_HOURS;
+            let mut hours_set = false;
+            let mut minutes: Option<u64> = None;
+            let mut token_file: Option<std::path::PathBuf> = None;
             let mut client: Option<&str> = None;
             let mut server_name = "cpt";
             let mut server_name_set = false;
@@ -1427,7 +1430,14 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     "--role" => role = Some(it.next().ok_or_else(|| CptError::usage(usage))?),
                     "--mode" => mode = it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(CptError::usage)?,
                     "--profile" => profile = it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(CptError::usage)?,
-                    "--hours" => hours = it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(|_| CptError::usage("--hours takes a number"))?,
+                    "--hours" => {
+                        hours = it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(|_| CptError::usage("--hours takes a number"))?;
+                        hours_set = true;
+                    }
+                    "--minutes" => {
+                        minutes = Some(it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(|_| CptError::usage("--minutes takes a number"))?)
+                    }
+                    "--token-file" => token_file = Some(std::path::PathBuf::from(it.next().ok_or_else(|| CptError::usage(usage))?)),
                     "--client" => client = Some(it.next().ok_or_else(|| CptError::usage(usage))?),
                     "--token-storage" => {
                         explicit_storage = Some(it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(CptError::usage)?);
@@ -1465,8 +1475,19 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             if server_name_set && client.is_none() {
                 return Err(CptError::usage("--server-name requires --client <id>"));
             }
-            if (inline_token || explicit_storage.is_some()) && client.is_none() {
-                return Err(CptError::usage("--token-storage / --inline-token requires --client <id>"));
+            if hours_set && minutes.is_some() {
+                return Err(CptError::usage("--hours and --minutes are two ways to say the lifetime; pass one"));
+            }
+            if inline_token && client.is_none() {
+                return Err(CptError::usage(
+                    "--inline-token requires --client <id>; without a client the token is printed, or stored with --token-storage grant-file|keychain or --token-file <path>",
+                ));
+            }
+            if token_file.is_some() && client.is_some() {
+                return Err(CptError::usage("--token-file is for issuing without a client; with --client use --token-storage"));
+            }
+            if token_file.is_some() && (inline_token || explicit_storage.is_some()) {
+                return Err(CptError::usage("--token-file already says where the token goes; do not pass --token-storage / --inline-token too"));
             }
             if inline_token && explicit_storage.is_some_and(|s| s != cpt::external::TokenStorage::Inline) {
                 return Err(CptError::usage("--inline-token conflicts with --token-storage"));
@@ -1474,7 +1495,9 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             if force && !install_skill_flag {
                 return Err(CptError::usage("--force requires --install-skill"));
             }
-            let storage = if client.is_none() || inline_token {
+            let storage = if token_file.is_some() {
+                cpt::external::TokenStorage::GrantFile
+            } else if inline_token || (client.is_none() && explicit_storage.is_none()) {
                 cpt::external::TokenStorage::Inline
             } else {
                 explicit_storage.unwrap_or(cpt::external::TokenStorage::GrantFile)
@@ -1488,6 +1511,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 mode,
                 profile,
                 hours,
+                minutes,
+                token_file,
                 client: client.map(str::to_owned),
                 server_name: server_name.to_string(),
                 token_storage: storage,

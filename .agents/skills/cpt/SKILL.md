@@ -116,6 +116,12 @@ cpt mcp grant <compartment> --destination agy --mode both --hours 12 --client ag
 
 Manual setup remains a fallback when no supported `--client` exists or the person chooses it: omit `--client` to print the exact `mcp_config` block for the person to copy into the client's MCP configuration (or pass `--inline-token` with `--client` if a client cannot use `CPT_EXTERNAL_GRANT_FILE`).
 
+For a generic agent with no known client (a resident program of the person's own, say), the person issues without `--client` and without any client config being written: `--token-file <path>` writes the token to a private (`0600`) file they name (outside the managed tree, never replacing an existing file), or `--token-storage grant-file|keychain` stores it in the state grant file or the OS credential store; either way the printed result carries a placeholder, not the token, and `mcp_config.env` names the variable to set (`CPT_EXTERNAL_GRANT_FILE` or `CPT_EXTERNAL_GRANT_KEYRING`). Short lifetimes are `--minutes N` (for example `--minutes 15`) instead of `--hours N`. Give the human the exact command; issuing stays theirs:
+
+```sh
+cpt mcp grant <compartment> --destination <name> --mode tools --profile read --minutes 15 --token-file <path-outside-the-tree>
+```
+
 Even without a local skill file installed, `cpt mcp --external` serves this exact operating guide with its SHA-256 digest via MCP `resources/read` and `skills/get` at **`skill://cpt/SKILL.md`**, supporting both legacy `2025-06-18` and modern `2026-07-28` (`server/discover` with `_meta["io.modelcontextprotocol/protocolVersion"]`).
 
 To manage installed skills or uninstall:

@@ -30,6 +30,14 @@ pub struct GrantSetupRequest {
     pub mode: crate::external::Mode,
     pub profile: crate::external::Profile,
     pub hours: u64,
+    /// Lifetime in minutes when `--minutes` was given instead of `--hours`
+    /// (under an hour is allowed); `hours` then only carries the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u64>,
+    /// A file the person named for the token (`--token-file`, no client config is
+    /// written). Never part of a proposal: proposals require a client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
     pub server_name: String,
@@ -38,6 +46,16 @@ pub struct GrantSetupRequest {
     pub install_skill: bool,
     #[serde(default)]
     pub force: bool,
+}
+
+impl GrantSetupRequest {
+    /// The grant lifetime in seconds, from `--minutes` when given, else `--hours`.
+    pub fn lifetime_seconds(&self) -> u64 {
+        match self.minutes {
+            Some(m) => m.saturating_mul(60),
+            None => self.hours.saturating_mul(3600),
+        }
+    }
 }
 
 /// What applying a proposal must find exactly as it was when proposed.
@@ -140,7 +158,11 @@ impl Prepared {
         let mut env_preview = self.env.clone();
         match self.request.token_storage {
             crate::external::TokenStorage::GrantFile => {
-                env_preview.insert(crate::external::FILE_ENV.to_owned(), self.state_token_placeholder());
+                let shown = match &self.request.token_file {
+                    Some(p) => p.display().to_string(),
+                    None => self.state_token_placeholder(),
+                };
+                env_preview.insert(crate::external::FILE_ENV.to_owned(), shown);
             }
             crate::external::TokenStorage::Keychain => {
                 env_preview.insert(crate::external::KEYRING_ENV.to_owned(), "<grant>".to_owned());
@@ -154,7 +176,7 @@ impl Prepared {
             json!("dry-run"),
             json!("<redacted-dry-run>"),
             true,
-            self.request.hours * 3600 + now,
+            self.request.lifetime_seconds() + now,
             None,
             None,
             self.skill_preview.as_ref(),
@@ -210,7 +232,7 @@ impl Prepared {
 }
 
 /// Validate a setup exactly as execution does, without writing state or client files.
-pub fn prepare(request: GrantSetupRequest, root: &Path, state: &Path, config: Option<&Path>) -> Result<Prepared, String> {
+pub fn prepare(mut request: GrantSetupRequest, root: &Path, state: &Path, config: Option<&Path>) -> Result<Prepared, String> {
     let id = CompartmentId::new(&request.compartment)?;
     let client = match &request.client {
         Some(id) => Some(cpt_adapter::external_clients::find_client(id).ok_or_else(|| {
@@ -225,6 +247,12 @@ pub fn prepare(request: GrantSetupRequest, root: &Path, state: &Path, config: Op
     if request.force && !request.install_skill {
         return Err("--force requires --install-skill".to_owned());
     }
+    if request.token_file.is_some() && client.is_some() {
+        return Err("--token-file is for issuing without a client; with --client the token storage is chosen by --token-storage".to_owned());
+    }
+    if request.token_file.is_some() && request.token_storage != crate::external::TokenStorage::GrantFile {
+        return Err("--token-file stores the token in that file; do not combine it with another --token-storage".to_owned());
+    }
     let host = if client.is_some() { Some(crate::external_setup::host_paths()?) } else { None };
     let path_env = std::env::var_os("PATH");
     let place = match (client, host.as_ref()) {
@@ -236,7 +264,22 @@ pub fn prepare(request: GrantSetupRequest, root: &Path, state: &Path, config: Op
         Some(at) => Some(crate::external_setup::install_skill(at.spec, at.host, state, request.force, true)?),
         None => None,
     };
-    let (canon_root, label) = crate::external::validate_grant(root, &id, &request.destination, request.role.as_deref(), request.hours)?;
+    let (canon_root, label) = crate::external::validate_grant_lifetime(root, &id, &request.destination, request.role.as_deref(), request.lifetime_seconds())?;
+    if let Some(token_file) = &request.token_file {
+        // The token must not land inside the managed tree, where compartment files
+        // are read and shared, nor replace anything that is already there.
+        let parent = token_file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = parent.canonicalize().map_err(|e| format!("--token-file {}: {e}", token_file.display()))?;
+        if parent.starts_with(&canon_root) {
+            return Err("--token-file must be outside the managed tree: a token inside it could be read as compartment data".to_owned());
+        }
+        if token_file.symlink_metadata().is_ok() {
+            return Err(format!("--token-file {} already exists; it is never replaced", token_file.display()));
+        }
+        // The agent reads the file from a folder of its own, so name it absolutely.
+        let name = token_file.file_name().ok_or_else(|| format!("--token-file {}: no file name", token_file.display()))?;
+        request.token_file = Some(parent.join(name));
+    }
     let dir = crate::run::compartments(&canon_root)?
         .into_iter()
         .find(|(c, _)| c == &id)
@@ -314,13 +357,28 @@ pub fn execute(prepared: &Prepared, by: &str, proposal: Option<&str>) -> Result<
     let path_env = std::env::var_os("PATH");
     let place = prepared.place(state, path_env.as_deref());
     let req = &prepared.request;
-    let (g, token) = crate::external::grant(&prepared.root, state, &prepared.compartment, &req.destination, req.role.as_deref(), req.mode, req.hours, by)?;
+    let (g, token) = crate::external::grant_lifetime(
+        &prepared.root,
+        state,
+        &prepared.compartment,
+        &req.destination,
+        req.role.as_deref(),
+        req.mode,
+        req.lifetime_seconds(),
+        by,
+    )?;
     let mut env = prepared.env.clone();
     let mut installed: Option<Installed> = None;
     let set_up = (|| -> Result<(Option<PathBuf>, Option<SkillInstallResult>), String> {
         let grant_file = match req.token_storage {
             crate::external::TokenStorage::GrantFile => {
-                let p = crate::external::write_token_file(state, &g.id, &token)?;
+                let p = match &req.token_file {
+                    Some(named) => {
+                        crate::external::write_token_to(named, &token)?;
+                        named.clone()
+                    }
+                    None => crate::external::write_token_file(state, &g.id, &token)?,
+                };
                 env.insert(crate::external::FILE_ENV.to_owned(), p.display().to_string());
                 Some(p)
             }
@@ -385,8 +443,9 @@ pub fn execute(prepared: &Prepared, by: &str, proposal: Option<&str>) -> Result<
             return Err(if left.is_empty() { e } else { format!("{e}; {}", left.join("; ")) });
         }
     };
-    // A token that is already where the client reads it is not shown.
-    let shown_token = if place.is_some() {
+    // A token that is already where the client reads it is not shown; neither is
+    // one stored for a client-less agent (grant file, named file, or keychain).
+    let shown_token = if place.is_some() || req.token_storage != crate::external::TokenStorage::Inline {
         env.entry(crate::external::ENV.to_owned()).and_modify(|v| *v = STORED_TOKEN.to_owned());
         STORED_TOKEN
     } else {
@@ -445,7 +504,11 @@ pub fn summary_lines(text: &str) -> Result<Vec<String>, String> {
     let mut lines = vec![
         format!("MCP client setup for compartment '{}'", r.compartment),
         format!("client: {} (server entry '{}')", r.client.as_deref().unwrap_or("none"), r.server_name),
-        format!("destination: {}; mode: {}; profile: {}; hours: {}", r.destination, r.mode.as_str(), r.profile.as_str(), r.hours),
+        match r.minutes {
+            Some(m) => format!("lifetime: {m} minutes"),
+            None => format!("lifetime: {} hours", r.hours),
+        },
+        format!("destination: {}; mode: {}; profile: {}", r.destination, r.mode.as_str(), r.profile.as_str()),
         match r.token_storage {
             crate::external::TokenStorage::GrantFile => "token storage: grant_file (the token stays in a private grant file)".to_owned(),
             crate::external::TokenStorage::Keychain => "token storage: keychain (the token stays in the OS store)".to_owned(),

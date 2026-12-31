@@ -33,6 +33,9 @@ const KEYRING_FILE: &str = ".keyring.json";
 pub const MAX_HOURS: u64 = 168;
 /// Default lifetime when `--hours` is omitted.
 pub const DEFAULT_HOURS: u64 = 12;
+/// Longest an external client grant may last (minutes): the same bound as `MAX_HOURS`,
+/// for `--minutes`, which also allows lifetimes under an hour (5 or 15 minutes).
+pub const MAX_MINUTES: u64 = MAX_HOURS * 60;
 const MAX_GRANT_BYTES: u64 = 64 << 10;
 const MAX_TOKEN_FILE_BYTES: u64 = 4096;
 const MAX_KEYRING_FILE_BYTES: u64 = 1 << 20;
@@ -140,9 +143,12 @@ impl Grant {
             self.destination.clone(),
             "--mode".into(),
             self.mode.as_str().to_owned(),
-            "--hours".into(),
-            (lifetime / 3600).to_string(),
         ];
+        if lifetime.is_multiple_of(3600) {
+            args.extend(["--hours".into(), (lifetime / 3600).to_string()]);
+        } else {
+            args.extend(["--minutes".into(), (lifetime.div_ceil(60)).to_string()]);
+        }
         if let Some(role) = &self.role {
             args.extend(["--role".to_owned(), role.clone()]);
         }
@@ -492,8 +498,19 @@ pub fn valid_destination(s: &str) -> bool {
 /// Validate grant parameters without writing state or audit entries. Shared by `--dry-run`
 /// and live `grant()` so dry-run checks match execution identically.
 pub fn validate_grant(root: &Path, compartment: &CompartmentId, destination: &str, role: Option<&str>, hours: u64) -> Result<(PathBuf, Label), String> {
-    if !(1..=MAX_HOURS).contains(&hours) {
-        return Err(format!("a grant lasts 1 to {MAX_HOURS} hours"));
+    validate_grant_lifetime(root, compartment, destination, role, hours.saturating_mul(3600))
+}
+
+/// `validate_grant` with the lifetime in seconds, so `--minutes` can go under an hour.
+pub fn validate_grant_lifetime(
+    root: &Path,
+    compartment: &CompartmentId,
+    destination: &str,
+    role: Option<&str>,
+    lifetime_seconds: u64,
+) -> Result<(PathBuf, Label), String> {
+    if !(60..=MAX_MINUTES * 60).contains(&lifetime_seconds) {
+        return Err(format!("a grant lasts 1 minute to {MAX_HOURS} hours"));
     }
     if !valid_destination(destination) {
         return Err(format!("invalid destination {destination:?}: use 1..=128 ASCII letters, digits, -, _, ., or : (not starting/ending with :)"));
@@ -530,7 +547,22 @@ pub fn grant(
     hours: u64,
     by: &str,
 ) -> Result<(Grant, String), String> {
-    let (root, _label) = validate_grant(root, compartment, destination, role, hours)?;
+    grant_lifetime(root, state, compartment, destination, role, mode, hours.saturating_mul(3600), by)
+}
+
+/// `grant` with the lifetime in seconds, so `--minutes` can go under an hour.
+#[allow(clippy::too_many_arguments)]
+pub fn grant_lifetime(
+    root: &Path,
+    state: &Path,
+    compartment: &CompartmentId,
+    destination: &str,
+    role: Option<&str>,
+    mode: Mode,
+    lifetime_seconds: u64,
+    by: &str,
+) -> Result<(Grant, String), String> {
+    let (root, _label) = validate_grant_lifetime(root, compartment, destination, role, lifetime_seconds)?;
     let id = format!("e-{}", cpt_client::random_hex(6)?);
     let secret = cpt_client::random_hex(32)?;
     let t = now();
@@ -544,7 +576,7 @@ pub fn grant(
         mode,
         by: by.to_owned(),
         created: t,
-        expires: t + hours * 3600,
+        expires: t + lifetime_seconds,
     };
     let dir = state.join(DIR);
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -563,7 +595,8 @@ pub fn grant(
             "role": role,
             "mode": mode.as_str(),
             "by": by,
-            "hours": hours,
+            "hours": lifetime_seconds.is_multiple_of(3600).then_some(lifetime_seconds / 3600),
+            "lifetime_seconds": lifetime_seconds,
             "allowed": true,
         }),
     ) {
@@ -586,17 +619,45 @@ pub fn verify(state: &Path, token: &str) -> Result<Grant, String> {
     if g.id != id {
         return Err(BAD.into());
     }
+    // A refused attempt against a grant that still has a record is audited in that
+    // grant's tree (never with the secret). A revoked grant has no record and no tree
+    // to attribute the attempt to, so it stays unaudited; the error is the same either
+    // way, so callers cannot probe which case they hit.
+    let refused = |reason: &str| -> String {
+        if g.root.join(crate::ROOT_FILE).is_file() {
+            let _ = crate::audit::append(
+                &g.root,
+                &json!({
+                    "tool": "cpt mcp",
+                    "access": "external",
+                    "event": "external-grant-refused",
+                    "grant": g.id,
+                    "compartment": g.compartment,
+                    "destination": g.destination,
+                    "reason": reason,
+                    "allowed": false,
+                }),
+            );
+        }
+        BAD.into()
+    };
     let given = crate::audit::sha256_hex(secret.as_bytes());
     if !cpt_client::same_bytes(&given, &g.sha256) {
-        return Err(BAD.into());
+        return Err(refused("bad_secret"));
     }
     if g.expires <= now() {
-        return Err(BAD.into());
+        return Err(refused("expired"));
     }
     if !g.root.join(crate::ROOT_FILE).is_file() {
         return Err(BAD.into());
     }
     Ok(g)
+}
+
+/// Write a grant token to a file the person named (`--token-file`), private (`0600`)
+/// and only where no file is yet: an existing file or link is never replaced.
+pub fn write_token_to(path: &Path, token: &str) -> Result<(), String> {
+    cpt_client::files::create_new_private(path, format!("{token}\n").as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn audit_revoke(root: Option<&Path>, stored: Option<&Grant>, id: &str, by: &str) -> Result<(), String> {
@@ -641,6 +702,22 @@ pub fn revoke(root: Option<&Path>, state: &Path, id: &str, by: &str) -> Result<b
     if !p.is_file() {
         let _ = std::fs::remove_file(&tp);
         remove_token_keyring(state, id);
+        if let Some(r) = root.filter(|r| r.join(crate::ROOT_FILE).is_file()) {
+            crate::audit::append(
+                r,
+                &json!({
+                    "tool": "cpt mcp",
+                    "access": "person",
+                    "event": "external-revoke",
+                    "grant": id,
+                    "compartment": None::<String>,
+                    "destination": None::<String>,
+                    "by": by,
+                    "allowed": false,
+                    "reason": "no_such_grant",
+                }),
+            )?;
+        }
         return Ok(false);
     }
     let stored: Option<Grant> = cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).ok().and_then(|s| serde_json::from_str(&s).ok());
@@ -760,193 +837,4 @@ pub fn check_destination(root: &Path, label: &Label, role: Option<&str>, destina
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::origin::Source;
-
-    fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
-        let d = tempfile::tempdir().unwrap();
-        let base = d.path().canonicalize().unwrap();
-        let root = base.join("tree");
-        let state = base.join("state");
-        std::fs::create_dir_all(root.join("alpha")).unwrap();
-        std::fs::create_dir_all(root.join("beta")).unwrap();
-        std::fs::write(root.join(crate::ROOT_FILE), "").unwrap();
-        std::fs::write(
-            root.join("alpha/.label.toml"),
-            "compartment = \"alpha\"\nallow = [\"agy\", \"local-llm\"]\n\n[role.reader]\nllms = [\"agy\"]\nwrite = []\nshell = false\n\n[role.local]\nllms = [\"local-llm\"]\n",
-        )
-        .unwrap();
-        std::fs::write(root.join("beta/.label.toml"), "compartment = \"beta\"\nallow = [\"local-llm\"]\n").unwrap();
-        (d, root, state)
-    }
-
-    #[test]
-    fn grant_verify_list_and_revoke_round_trip() {
-        let (_d, root, state) = setup();
-        let alpha = CompartmentId::new("alpha").unwrap();
-        let (g, token) = grant(&root, &state, &alpha, "agy", Some("reader"), Mode::Both, 2, "person:test").unwrap();
-        assert!(g.id.starts_with("e-"));
-        assert_eq!(g.compartment, alpha);
-        assert_eq!(g.destination, "agy");
-        assert_eq!(g.role.as_deref(), Some("reader"));
-        assert_eq!(g.mode, Mode::Both);
-
-        // Plaintext secret is never written to disk.
-        let secret = token.split_once('.').unwrap().1;
-        let stored = std::fs::read_to_string(path(&state, &g.id)).unwrap();
-        assert!(!stored.contains(secret));
-
-        let verified = verify(&state, &token).unwrap();
-        assert_eq!(verified.id, g.id);
-        assert!(verify(&state, &format!("{}.deadbeef", g.id)).is_err());
-        assert!(verify(&state, "bad-token").is_err());
-        assert_eq!(list(&state).len(), 1);
-
-        assert!(revoke(Some(&root), &state, &g.id, "person:test").unwrap());
-        assert!(verify(&state, &token).is_err());
-        assert!(list(&state).is_empty());
-        assert!(!revoke(Some(&root), &state, &g.id, "person:test").unwrap());
-    }
-
-    #[test]
-    fn grant_validates_inputs_and_expiry() {
-        let (_d, root, state) = setup();
-        let alpha = CompartmentId::new("alpha").unwrap();
-        assert!(grant(&root, &state, &alpha, "agy", None, Mode::Both, 0, "person:t").is_err());
-        assert!(grant(&root, &state, &alpha, "agy", None, Mode::Both, MAX_HOURS + 1, "person:t").is_err());
-        assert!(grant(&root, &state, &alpha, "bad dest", None, Mode::Both, 1, "person:t").is_err());
-        assert!(grant(&root, &state, &alpha, ":agy", None, Mode::Both, 1, "person:t").is_err());
-        assert!(grant(&root, &state, &alpha, "agy", Some("read-only:alpha:reader"), Mode::Both, 1, "person:t").is_err());
-        assert!(grant(&root, &state, &alpha, "agy", Some("missing"), Mode::Both, 1, "person:t").is_err());
-
-        // Expired grant is rejected and cleaned up by list.
-        let (g, token) = grant(&root, &state, &alpha, "agy", None, Mode::Tools, 1, "person:t").unwrap();
-        let p = path(&state, &g.id);
-        let mut expired: Grant = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        expired.expires = now().saturating_sub(1);
-        std::fs::write(&p, serde_json::to_string(&expired).unwrap()).unwrap();
-        assert!(verify(&state, &token).is_err());
-        assert!(list(&state).is_empty());
-    }
-
-    #[test]
-    fn destination_role_and_origin_checks() {
-        let (_d, root, _state) = setup();
-        let alpha = crate::label::read(&root.join("alpha")).unwrap();
-        let beta = crate::label::read(&root.join("beta")).unwrap();
-        let empty = Origin::new();
-
-        assert!(check_destination(&root, &alpha, None, "agy", &empty).is_ok());
-        assert!(check_destination(&root, &alpha, Some("reader"), "agy", &empty).is_ok());
-        assert!(check_destination(&root, &alpha, Some("local"), "agy", &empty).is_err());
-        assert!(check_destination(&root, &beta, None, "agy", &empty).is_err());
-
-        let mut from_beta = Origin::new();
-        from_beta.insert(Source { owner: CompartmentId::new("beta").unwrap(), agreement: "nda".into() });
-        let err = check_destination(&root, &alpha, None, "agy", &from_beta).unwrap_err();
-        assert!(err.contains("beta"), "{err}");
-        assert!(check_destination(&root, &alpha, None, "local-llm", &from_beta).is_ok());
-    }
-
-    #[test]
-    fn revoke_matching_filters_by_compartment_and_all() {
-        let (_d, root, state) = setup();
-        let alpha = CompartmentId::new("alpha").unwrap();
-        let beta = CompartmentId::new("beta").unwrap();
-        let (ga1, _) = grant(&root, &state, &alpha, "agy", None, Mode::Both, 1, "person:t").unwrap();
-        let (ga2, _) = grant(&root, &state, &alpha, "local-llm", None, Mode::Tools, 1, "person:t").unwrap();
-        let (gb, _) = grant(&root, &state, &beta, "local-llm", None, Mode::Delegate, 1, "person:t").unwrap();
-
-        let mut removed_alpha = revoke_matching(Some(&root), &state, Some(&alpha), "person:t").unwrap();
-        removed_alpha.sort();
-        let mut expected_alpha = vec![ga1.id, ga2.id];
-        expected_alpha.sort();
-        assert_eq!(removed_alpha, expected_alpha);
-
-        let left = list(&state);
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].id, gb.id);
-
-        let removed_all = revoke_matching(Some(&root), &state, None, "person:t").unwrap();
-        assert_eq!(removed_all, vec![gb.id]);
-        assert!(list(&state).is_empty());
-    }
-
-    #[test]
-    fn valid_destination_accepts_names_and_rejects_bad_chars() {
-        assert!(valid_destination("agy"));
-        assert!(valid_destination("claude-ai:google-drive"));
-        assert!(valid_destination("llm_v2.example"));
-        assert!(!valid_destination(""));
-        assert!(!valid_destination(":agy"));
-        assert!(!valid_destination("agy:"));
-        assert!(!valid_destination("a b"));
-        assert!(!valid_destination("a/b"));
-        assert!(!valid_destination(&"a".repeat(129)));
-    }
-
-    #[test]
-    fn token_file_is_private_and_cleaned_on_revoke_and_expiry() {
-        let (_d, root, state) = setup();
-        let alpha = CompartmentId::new("alpha").unwrap();
-        let (g, token) = grant(&root, &state, &alpha, "agy", None, Mode::Both, 1, "person:t").unwrap();
-        let tp = write_token_file(&state, &g.id, &token).unwrap();
-        assert!(tp.is_file());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&tp).unwrap().permissions().mode() & 0o777, 0o600);
-        }
-        assert!(revoke(Some(&root), &state, &g.id, "person:t").unwrap());
-        assert!(!tp.exists());
-
-        // Expired grant cleanup also removes matching token file.
-        let (g2, token2) = grant(&root, &state, &alpha, "agy", None, Mode::Tools, 1, "person:t").unwrap();
-        let tp2 = write_token_file(&state, &g2.id, &token2).unwrap();
-        let p2 = path(&state, &g2.id);
-        let mut expired: Grant = serde_json::from_str(&std::fs::read_to_string(&p2).unwrap()).unwrap();
-        expired.expires = now().saturating_sub(1);
-        std::fs::write(&p2, serde_json::to_string(&expired).unwrap()).unwrap();
-        assert!(list(&state).is_empty());
-        assert!(!tp2.exists());
-    }
-
-    #[test]
-    fn validate_grant_checks_without_creating_state() {
-        let (_d, root, state) = setup();
-        let alpha = CompartmentId::new("alpha").unwrap();
-        let missing = CompartmentId::new("missing").unwrap();
-        assert!(validate_grant(&root, &alpha, "agy", Some("reader"), 2).is_ok());
-        assert!(validate_grant(&root, &missing, "agy", None, 2).is_err());
-        assert!(validate_grant(&root, &alpha, "agy", Some("nope"), 2).is_err());
-        assert!(validate_grant(&root, &alpha, "agy", None, 0).is_err());
-        assert!(list(&state).is_empty());
-    }
-
-    #[test]
-    fn keyring_file_backend_round_trips_and_cleans_on_revoke_and_expiry() {
-        let (_d, root, state) = setup();
-        let prev = std::env::var_os("CPT_SECRET_BACKEND");
-        std::env::set_var("CPT_SECRET_BACKEND", "file");
-        let alpha = CompartmentId::new("alpha").unwrap();
-        let (g, token) = grant(&root, &state, &alpha, "agy", None, Mode::Both, 1, "person:t").unwrap();
-        assert_eq!(write_token_keyring(&state, &g.id, &token).unwrap(), g.id);
-        assert_eq!(read_token_keyring(&state, &g.id).unwrap().as_deref(), Some(token.as_str()));
-        assert!(revoke(Some(&root), &state, &g.id, "person:t").unwrap());
-        assert!(read_token_keyring(&state, &g.id).unwrap().is_none());
-
-        let (g2, token2) = grant(&root, &state, &alpha, "agy", None, Mode::Tools, 1, "person:t").unwrap();
-        write_token_keyring(&state, &g2.id, &token2).unwrap();
-        let p2 = path(&state, &g2.id);
-        let mut expired: Grant = serde_json::from_str(&std::fs::read_to_string(&p2).unwrap()).unwrap();
-        expired.expires = now().saturating_sub(1);
-        std::fs::write(&p2, serde_json::to_string(&expired).unwrap()).unwrap();
-        assert!(list(&state).is_empty());
-        assert!(read_token_keyring(&state, &g2.id).unwrap().is_none());
-        match prev {
-            Some(v) => std::env::set_var("CPT_SECRET_BACKEND", v),
-            None => std::env::remove_var("CPT_SECRET_BACKEND"),
-        }
-    }
-}
+mod tests;
