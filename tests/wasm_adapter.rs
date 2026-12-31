@@ -172,6 +172,14 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
         ("run_command", json!({ "CommandLine": "ls" })),
         ("mcp_tool", json!({ "ServerName": "gmail" })),
         ("invoke_subagent", json!({})),
+        ("GetMcpTools", json!({ "server": "gmail" })),
+        ("ListMcpResources", json!({})),
+        ("FetchMcpResource", json!({ "server": "gmail", "uri": "x" })),
+        ("FetchMcpResource", json!({ "server": "cpt", "uri": "x", "downloadPath": "work/x" })),
+        ("Delete", json!({ "path": "/w/b/x" })),
+        ("Execute", json!({ "code": "1" })),
+        ("CreateGoal", json!({ "objective": "x" })),
+        ("Await", json!({})),
         ("nobody_knows", json!({})),
     ];
     let records = [
@@ -224,6 +232,11 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
         assert_eq!(read(w.render(None)), read(b.render(None)), "{name}");
         for i in 0..db.usage.len() {
             assert_eq!(w.usage(i, "x/s.jsonl", &records).unwrap(), b.usage(i, "x/s.jsonl", &records).unwrap(), "{name}: usage {i}");
+        }
+        // What a failure means, in the agent's own words.
+        for error in ["Not signed in. Run `grok login`.", "You hit your weekly limit.", "connection reset"] {
+            assert_eq!(w.explain_failure(error), b.explain_failure(error), "{name}: {error}");
+            assert_eq!(w.usage_limit(error), b.usage_limit(error), "{name}: {error}");
         }
         // Where it installs itself, and the connectors its sign-in reaches, step by step.
         assert_eq!(w.install_paths(), b.install_paths(), "{name}: install paths");

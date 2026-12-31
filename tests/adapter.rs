@@ -173,7 +173,8 @@ fn the_arguments_of_a_headless_run_are_the_adapters() {
     assert_eq!(args("claude").unwrap(), ["-p", "hello", "--permission-mode", "acceptEdits", "--output-format", "json"]);
     assert_eq!(args("x").unwrap(), ["exec", "--skip-git-repo-check", "hello"], "a connection runs its agent's");
     assert_eq!(args("devin").unwrap(), ["-p", "hello"]);
-    assert!(args("grok").is_none());
+    assert_eq!(args("grok").unwrap(), ["-p", "hello", "--output-format", "json"]);
+    assert!(args("cursor").is_none());
     assert!(adapter::of_llm(config.path(), "nobody").unwrap_err().contains("no LLM 'nobody'"));
 }
 
