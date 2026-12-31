@@ -670,7 +670,43 @@ fn promote_skill(
 /// Export current UTF-8 knowledge notes to an operator process in its selected compartment.
 /// Restrict enumeration to that compartment and common. Apply policy on the resolved file,
 /// including the common provenance rule, before opening it.
-pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut(Value) -> Result<(), String>) -> Result<(), String> {
+pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, emit: impl FnMut(Value) -> Result<(), String>) -> Result<(), String> {
+    scan_notes(cwd, selected, None, emit).map(|_| ())
+}
+
+/// A session may request one exact revision. Never put the text in the launch arguments,
+/// the receipt, or the audit log. The delivered bytes are the ones hashed by scan_notes.
+pub(crate) fn read_revision(cwd: &Path, who: &crate::hook::Who, owner: &str, note: &str, pin: &str) -> Result<String, String> {
+    let hash = cpt_client::sha256_pin(pin).ok_or("expected a SHA-256 revision")?;
+    let run = who.run.ok_or("knowledge_read needs an active run")?;
+    if !cpt_client::name::ok(owner) || note.len() > 1024 || !cpt_client::name::line_ok(note, 512) {
+        return Err("invalid owner or note".into());
+    }
+    let mut body = None;
+    let root = scan_notes(cwd, Some((owner, note)), Some((who, &hash)), |mut row| {
+        if row["kind"] == "note" && row["sha256"] == hash {
+            if let Value::String(text) = row["text"].take() {
+                body = Some(text);
+            }
+        }
+        Ok(())
+    })?;
+    let text = body.ok_or("requested knowledge revision is unavailable")?;
+
+    crate::audit::append(
+        &root,
+        &json!({"event":"knowledge-read","tool":"knowledge_read","access":"read","allowed":true,
+        "session":who.session,"run":run,"owner":owner,"note":note,"content_sha256":hash}),
+    )?;
+    Ok(text)
+}
+
+fn scan_notes(
+    cwd: &Path,
+    selected: Option<(&str, &str)>,
+    session: Option<(&crate::hook::Who, &str)>,
+    mut emit: impl FnMut(Value) -> Result<(), String>,
+) -> Result<std::path::PathBuf, String> {
     use crate::access::{decide, Access, Context};
     use crate::locate::{locate, Location};
 
@@ -680,6 +716,15 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
     };
     crate::expiry::allows_now(&root, &label, crate::expiry::Use::Any).map_err(|why| format!("knowledge snapshot requires an active compartment: {why}"))?;
     let viewer = label.compartment;
+    if let Some((who, _)) = session {
+        if who.session != Some(&viewer) || selected.is_none() {
+            return Err("knowledge session scope mismatch".into());
+        }
+        let launch = crate::life::launch(&root, who.run.ok_or("missing run")?)?.ok_or("unknown knowledge session")?;
+        if launch.ended || launch.stopped.is_some() || launch.start["scoped_read_only"] == true || launch.start["compartment"] != viewer.as_str() {
+            return Err("knowledge session is inactive or outside its scope".into());
+        }
+    }
     if let Some((owner, note)) = selected {
         if owner != viewer.as_str() && owner != "common" {
             return Err("the requested note is unavailable in this scope".into());
@@ -695,15 +740,16 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
     let index = crate::index::load(&root)?;
     let today = crate::clock::today(&root)?;
     let dirs = crate::run::compartments(&root)?;
-    crate::audit::append(
-        &root,
-        &json!({
-            "tool": "cpt knowledge snapshot", "access": "read", "event": "snapshot",
-            "compartment": viewer, "allowed": true
-        }),
-    )?;
-    emit(json!({ "schema": "cpt.knowledge-snapshot/1", "kind": "scope", "compartment": viewer }))?;
-
+    if session.is_none() {
+        crate::audit::append(
+            &root,
+            &json!({
+                "tool": "cpt knowledge snapshot", "access": "read", "event": "snapshot",
+                "compartment": viewer, "allowed": true
+            }),
+        )?;
+        emit(json!({ "schema": "cpt.knowledge-snapshot/1", "kind": "scope", "compartment": viewer }))?;
+    }
     for (owner, dir) in dirs.into_iter().filter(|(id, _)| *id == viewer || id.is_common()) {
         if selected.is_some_and(|(selected_owner, _)| selected_owner != owner.as_str()) {
             continue;
@@ -735,7 +781,11 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
             }
             let origin = crate::origin::of_path_in(&index, &target.path)?;
             let context = Context { agreements: &[], today: &today, origin: &origin, reader_open: true };
-            if !decide(Some(&viewer), Access::Read, &target, &context).allowed {
+            let decision = decide(Some(&viewer), Access::Read, &target, &context);
+            if !decision.allowed {
+                if let Some((who, _)) = session {
+                    crate::hook::record("knowledge_read", who, Access::Read, &target, &decision, cwd)?;
+                }
                 continue;
             }
             let file = crate::work::open_artifact(&target.path)?;
@@ -745,14 +795,21 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
                 Err(e) => return Err(e.to_string()),
             };
             let Ok(text) = String::from_utf8(bytes) else { continue };
+            let hash = crate::audit::sha256_hex(text.as_bytes());
+            if let Some((who, pin)) = session {
+                if pin != hash {
+                    continue;
+                }
+                crate::hook::record("knowledge_read", who, Access::Read, &target, &decision, cwd)?;
+            }
             emit(json!({
                 "schema": "cpt.knowledge-snapshot/1", "kind": "note",
-                "compartment": owner, "note": note, "sha256": crate::audit::sha256_hex(text.as_bytes()),
+                "compartment": owner, "note": note, "sha256": hash,
                 "derived_from": origin, "text": text
             }))?;
         }
     }
-    Ok(())
+    Ok(root)
 }
 
 /// Record the terminal operator's attestation that an accepted artifact used this exact note.
@@ -762,8 +819,12 @@ pub fn record_use(place: &crate::work::Place, work_id: &str, criterion: usize, o
     let _acceptance = work::lock_acceptance(place, work_id)?;
     let artifact = work::accepted_artifact(place, work_id, criterion)?;
     let mut source = None;
+    let mut citation = None;
     snapshot(&place.dir, Some((owner, note)), |row| {
         if row["kind"] == "note" && row["sha256"] == note_hash {
+            if let Some(text) = row["text"].as_str() {
+                citation = citation_evidence(&place.dir.join(crate::life::OUT).join(&artifact.path), &artifact.sha256, text, note_hash)?;
+            }
             source = Some(json!({
                 "compartment": row["compartment"], "note": row["note"], "sha256": row["sha256"],
                 "derived_from": row["derived_from"]
@@ -784,8 +845,37 @@ pub fn record_use(place: &crate::work::Place, work_id: &str, criterion: usize, o
     let mut receipt = receipt_core;
     receipt["id"] = json!(id);
     receipt["attested_by"] = json!(by);
+    if let Some(proof) = citation {
+        receipt["citation"] = proof;
+    }
     work::event(place, work_id, "knowledge-used", by, json!({ "receipt": receipt }))?;
     Ok(receipt)
+}
+
+/// Optional, reproducible evidence of a literal quotation. The attestation still
+/// covers meaning and relevance. Keep the quote itself out of the audit log.
+fn citation_evidence(path: &Path, artifact_hash: &str, note: &str, pin: &str) -> Result<Option<Value>, String> {
+    let file = crate::work::open_artifact(path)?;
+    let bytes = match cpt_client::files::read_at_most(file, 1024 * 1024) {
+        Ok(bytes) => bytes,
+        Err(e) if cpt_client::files::too_large(&e).is_some() => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if crate::audit::sha256_hex(&bytes) != artifact_hash {
+        return Err("accepted artifact changed during citation verification".into());
+    }
+    let Ok(report) = std::str::from_utf8(&bytes) else { return Ok(None) };
+    let marker = format!("[cpt-note:{pin}]");
+    let mut lines = report.lines().enumerate().peekable();
+    let mut quotes = std::collections::BTreeMap::new();
+    while let Some((i, line)) = lines.next() {
+        if let Some(quote) = line.strip_prefix("> ") {
+            if !quote.trim().is_empty() && lines.peek().is_some_and(|(_, next)| *next == marker) {
+                quotes.entry(quote).or_insert(i + 1);
+            }
+        }
+    }
+    Ok(note.lines().enumerate().find_map(|(i, line)| quotes.get(line).map(|n| json!({"kind":"exact-line","note_line":i+1,"artifact_line":n}))))
 }
 
 fn audit_hash(value: &Value) -> Result<String, String> {

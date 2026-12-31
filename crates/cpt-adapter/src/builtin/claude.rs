@@ -443,7 +443,7 @@ impl Adapter for Claude {
     /// sign-in: the turn ends at once with an empty answer.
     fn explain_failure(&self, error: &str) -> Option<String> {
         (error.contains("Not logged in") || error.contains("/login")).then(|| {
-            format!("{error} (this compartment's Claude Code has no sign-in yet: a person runs `cpt run` in the compartment's folder and signs in with /login)")
+            "Not logged in. Start `cpt run --llm claude` in this compartment and use /login. Use the connection name for a named connection.".to_owned()
         })
     }
 

@@ -95,6 +95,15 @@ agent = "codex"
 settings = { model_provider = "azure", model = "gpt-5" }
 ```
 
+認証に失敗した場合は対象の区画で `cpt run --print --llm codex` を実行し、`env` の `CODEX_HOME` を確認します。名前付き接続では接続名を指定します。次のパスをその区画の実際の値に置き換えてください。
+
+```sh
+CODEX_HOME='/path/to/compartment.codex' codex login status
+CODEX_HOME='/path/to/compartment.codex' codex login
+```
+
+他の区画から認証情報をコピーしないでください。Codex が再生成する `skills/.system` は起動前に同じ区画の `CODEX_HOME/.cpt-retained-*/.system` に退避します。退避先は起動時に表示されます。退避した内容を自動でスキルに戻すことはありません。`cpt run --print --llm codex` の `retained_skills` で退避先の数（`directories`）とファイルの論理サイズの合計（`bytes`）を確認できます。リンクをたどらず、深さ32・最大32768項目まで調べ、集計できない箇所があれば `incomplete` が真になります。合計32 MiB 以上または集計不完全の場合は起動時に警告します。保存容量は起動回数に応じて増えるため、不要な退避先は内容と由来を確認したうえで整理してください。リンクや他の未管理スキルがある場合は引き続き起動を止めます。
+
 Claude Code と同じ決まりを、Codex の言葉で渡します。どの起動形（画面、`exec`、`app-server`）でも同じ設定が効きます。
 
 | 部品 | Codex での形 |
@@ -197,6 +206,8 @@ cpt run --llm cursor -- -p "見積書を作って"   # 一回きり
 cpt run --llm agy                          # 初回だけ：このコンパートメント用の Antigravity にサインイン
 cpt run --llm agy -- -p "見積書を作って"     # 一回きり
 ```
+
+Google OAuth を選び、ブラウザで認証します。ブラウザにコードが表示された場合は、起動したままの Antigravity の認証コード入力欄にだけ貼り付けます。チャット、通常のシェル、コマンドの引数には入力しないでください。画面を閉じた場合や時間切れの場合は、最初からやり直して新しいコードを使います。
 
 ラベルの `allow` に `agy` を入れると使えます。コンパートメントごとに専用の `HOME` と `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` を渡すので、`~/.gemini` 以下（OAuth サインイン、設定、会話、MCP）は OS のキーチェーンを共有・変更せずにコンパートメントごとに分かれます。これまで macOS のキーチェーン経由でサインインしていたコンパートメントは、一度 `cpt run --llm agy` でサインインし直してください。
 
@@ -528,7 +539,7 @@ cpt ask --llm codex "…"                                                  # Cod
 `cpt ask` は `cpt run` と同じ設定でエージェントを起動し、1ターンずつ仕事を渡します（先に `cpt run` しておく必要はありません）。Claude Code とは stream-json、Codex とは app-server、Devin・Grok Build・Antigravity CLI・API（cpt のエージェント）とは ACP（Agent Client Protocol）でやり取りします。ACP では、cpt はファイルも端末も提供しません。エージェントは自分のツールを使い、そのツールにフックがかかります。出力は JSON で、各ターンの答えと、監査ログから作った事実（書いたファイルとその印、拒否されたアクセス、契約で読んだ他のコンパートメントのファイル）を含みます。
 
 - エージェントから来る承認の要求や問い合わせには、すべて「断る」と答えます。人に向けた問いに、cpt は答えません。
-- **失敗したターンは、エージェント自身の言葉で返します。** ターンの `error` には、エージェントが返した理由をそのまま入れ、何をすれば直るかは adapter が足します（`explain_failure`）。サインインしていないコンパートメントのフォルダで動かしたときも、空の答えのまま成功に見えることはありません（exit 1）。
+- **失敗したターンには原因と対処方法を返します。** 認証エラーを識別できた場合、Codex、Claude Code、Antigravity、Grok、Cursor は区画内のサインイン手順を返し、認証エラーの原文を表示しません。その他のエラーでは、ターンの `error` にエージェントが返した理由を入れ、必要に応じてアダプターが対処方法を補足します（`explain_failure`）。サインインしていないコンパートメントのフォルダで動かしたときも、空の答えのまま成功に見えることはありません（exit 1）。
 - **セッションの質問は、待っているあいだに答えます。** 方針に `answer` の live な規則があれば、`cpt ask` はセッションが動いているあいだ、そのコンパートメントの質問（`ask_person`）を数秒ごとに規則の鍵に答えさせます。セッションは `ask_answers` の `wait_seconds` で待ち、同じ起動のまま続けます（[問う](queue.md#ask)）。
 - 会話を再開すると、前の起動で読んだものの印も新しい起動に引き継がれます（フックの SessionStart が、起動と会話を結び付けて記録します）。
 - Codex の app-server は、`cpt ask` からしか起動できません。app-server はクライアントのためにファイルの読み書き、コマンドの実行、設定の書き換えを行い、cpt のフックもクライアントが信頼させない限り動かないからです。`cpt ask` はスレッドとターンだけを使い、cpt が書いたフックだけを信頼させ、信頼されたことを確かめてから始めます。

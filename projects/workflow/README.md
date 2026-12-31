@@ -45,7 +45,7 @@ cpt-workflow "$CPT" "$COMPARTMENT_DIR" plan w1 writer --knowledge team note.md "
 cpt-workflow "$CPT" "$COMPARTMENT_DIR" run w1 writer --knowledge team note.md "$SHA256"
 ```
 
-`--knowledge` を省略した場合は従来の実行です。指定する場合は検索結果の `compartment`、`note`、`sha256` をそのまま渡します。対応する実行環境は Unix の CPT 管理下で、Claude Code のサンドボックス付きシェルを利用できる役割です。担当セッションから `cpt-workflow` を実行できるようにします。承認付き起動では、設定したゲートでも担当セッションのシェル操作が許可されている必要があります。
+`--knowledge` を省略した場合は従来の実行です。指定する場合は検索結果の `compartment`、`note`、`sha256` をそのまま渡します。CPT のセッション MCP を利用できる役割を選びます。シェルが無効でも使えます。旧版 CPT では従来の Unix 上の Claude Code 管理シェルが必要です。
 
 ノートを読むプログラムは、提供する側（[projects/knowledge](../knowledge/README.md)「ほかのプログラムに提供する」）に任せられます。sha256 で固定したものだけが動きます。
 
@@ -71,7 +71,7 @@ knowledge_cli = "/opt/cpt-tools/bin/cpt-knowledge"
 
 この設定は位置引数による呼び出しと `--settings` の両方で有効です。フィールドを省略した場合は `cpt` の実体と同じディレクトリの `cpt-knowledge` を使います。設定済みの CLI を起動できない場合、知識を指定した実行はエラーになり、設定の修正箇所を表示します。
 
-Workflow は対象 Work と版を取得し、CPT の知識取得でノートのアクセスと現行版を確認します。確認に失敗した場合は起動を予約しません。担当タスクにはノートの参照と読み取りコマンドが入り、担当セッションは CPT のシェルを通してこのコマンドを実行します。コマンドは読み取ったバイト列を SHA-256 と照合し、一致した場合だけ本文を返します。CPT はシェルの前にコンパートメントと共通知識の由来をセッションに引き継ぎます。これはノート単位の利用証跡ではありません。受理された成果物で実際にノートを使ったことは、人が確認して `cpt-knowledge used` で記録します。Workflow の表と診断出力に本文は保存されません。
+Workflow は対象 Work と版を取得し、CPT の知識取得でノートのアクセスと現行版を確認します。確認に失敗した場合は起動を予約しません。担当タスクには参照と SHA-256 を渡します。セッションが `knowledge_read` を呼ぶと、CPT は現行版と照合して一致時に本文を返します。Workflow は `facts.knowledge_reads` の所有者、名前、ハッシュと、由来と書き込みの記録を検査します。読み取り記録が欠けると実行は失敗します。既に書かれたファイルは残ります。受理された成果物で実際にノートを使ったことは、人が確認して `cpt-knowledge used` で記録します。Workflow の表と診断出力に本文は保存されません。直接引用が適切な場合は、担当セッションに[引用の書式](../knowledge/README.md)も伝えます。
 
 ## Kyberion の既存 WorkItem の引き継ぎ
 
@@ -363,4 +363,4 @@ cpt-workflow "$CPT" "$COMPARTMENT_DIR" run w1 writer --auto-knowledge "$PWD/poli
 
 [知識のポリシー](../knowledge/README.md)の絶対パスを指定します。Work の目的を空白で整えて標準入力で cpt-knowledge に渡し、推薦の先頭1件を従来の --knowledge と同じ手順で版照合して、担当者のタスクに読み取り手順を追加します。plan と run は各回に選び直します。目的が512文字を超える場合、適格な候補がない場合、または読み取り条件を満たさない場合は起動しません。
 
-対象は cpt の隣または knowledge_cli に設定したプログラムを使う plan と run です。read-note 提供者を使う構成と、plan-project・run-approved は従来の固定版指定を使います。自動選定でも役割のシェル権限と由来の検査が必要です。
+対象は cpt の隣または knowledge_cli に設定したプログラムを使う plan と run です。read-note 提供者を使う構成と、plan-project・run-approved は従来の固定版指定を使います。自動選定にも同じ読み取りと由来の検査が適用されます。

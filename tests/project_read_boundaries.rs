@@ -101,6 +101,7 @@ fn knowledge_use_is_attested_against_the_exact_accepted_artifact_and_source() {
     work::deliver(&place, &id, "", "person:test").unwrap();
     let path = work::verdict(&place, &id, work::Verdict::Accept, "", "person:test").unwrap().remove(0);
     let receipt = usage().unwrap();
+    assert!(receipt.get("citation").is_none());
     assert_eq!(receipt["work"], id);
     assert_eq!(receipt["source"]["sha256"], hash);
     assert_eq!(receipt["artifact"]["sha256"], cpt::audit::sha256_hex(b"accepted report"));
@@ -112,6 +113,27 @@ fn knowledge_use_is_attested_against_the_exact_accepted_artifact_and_source() {
     assert!(usage().unwrap_err().contains("unavailable"));
     let log = cpt::audit::read(&place.root, None, None).unwrap();
     assert_eq!(log.iter().filter(|event| event["event"] == "knowledge-used").count(), 1);
+    let text = "heading\nRevenue rose 17%.\n";
+    fs::write(dir.join("knowledge/note.md"), text).unwrap();
+    let pin = cpt::audit::sha256_hex(text.as_bytes());
+    for (i, (line, marker, matches)) in
+        [("Revenue rose 17%.", pin.as_str(), true), ("Revenue rose 18%.", pin.as_str(), false), ("Revenue rose 17%.", hash.as_str(), false)]
+            .into_iter()
+            .enumerate()
+    {
+        let file = dir.join(format!("work/cite-{i}.md"));
+        fs::write(&file, format!("Report\n\n> {line}\n[cpt-note:{marker}]\n")).unwrap();
+        let w = work::open(&place, "Quote", vec![work::Criterion::Artifact(file)], "person:test").unwrap();
+        work::evidence(&place, &w, 0, "", "person:test").unwrap();
+        work::deliver(&place, &w, "", "person:test").unwrap();
+        work::verdict(&place, &w, work::Verdict::Accept, "", "person:test").unwrap();
+        let r = knowledge::record_use(&place, &w, 0, "a", "note.md", &pin, "person:test").unwrap();
+        assert_eq!(r.get("citation").is_some(), matches);
+        if matches {
+            assert_eq!(r["citation"], serde_json::json!({"kind":"exact-line","note_line":2,"artifact_line":3}));
+        }
+        assert!(!r.to_string().contains("Revenue"));
+    }
 }
 
 #[cfg(unix)]

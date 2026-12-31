@@ -1225,6 +1225,7 @@ impl Server {
         // missing argument, a tool that is not there); what the tools themselves answer is
         // an `error`.
         let answered: Result<String, String> = match name {
+            "knowledge_read" => crate::knowledge::read_revision(&self.cwd, &self.who(), s("owner")?, s("note")?, s("sha256")?),
             "read" | "listen" | "speak" | "generate" => {
                 let verb: Verb = if name == "generate" { s("kind")?.parse()? } else { name.parse()? };
                 if name == "generate" && !verb.generates() {

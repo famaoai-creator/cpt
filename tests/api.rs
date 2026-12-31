@@ -526,6 +526,9 @@ settings = {{ protocol = "anthropic", url = "http://127.0.0.1:{port}", key_comma
         }
     }
     fs::write(&label, safe).unwrap();
+    let (ok, plan, err) = t.cpt(&["run", "--role", role, "--print"]);
+    assert!(ok, "{err}");
+    assert_eq!(plan["session_knowledge_read"], false);
     assert!(!t.cpt(&["ask", "--role", "read-only:company-a:reader", "go"]).0);
     assert!(seen.lock().unwrap().is_empty());
     let (ok, v, err) = t.cpt(&["ask", "--role", role, "go"]);

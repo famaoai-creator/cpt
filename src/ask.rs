@@ -61,6 +61,9 @@ pub struct Facts {
     pub denied: Vec<Value>,
     /// Other compartments' files the launch read (under agreements).
     pub read_from_others: Vec<Value>,
+    /// Exact revisions served to this run. This does not attest use in an accepted artifact.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub knowledge_reads: Vec<Value>,
     /// Everything of other compartments the launch took in: its answers may carry it, as
     /// what it writes does. Whoever passes the answers on decides what to do with that.
     pub derived_from: crate::origin::Origin,
@@ -358,6 +361,8 @@ pub fn facts(root: &Path, run: &str) -> Result<Facts, String> {
         let owners: Vec<Value> = e["derived_from"].as_array().map(|a| a.iter().map(|s| s["owner"].clone()).collect()).unwrap_or_default();
         if e["allowed"] == false {
             f.denied.push(json!({ "tool": e["tool"], "path": e["path"], "connection": e["connection"], "reason": e["reason"] }));
+        } else if e["event"] == "knowledge-read" && e["tool"] == "knowledge_read" && e["allowed"] == true {
+            f.knowledge_reads.push(json!({"owner":e["owner"],"note":e["note"],"sha256":e["content_sha256"]}));
         } else if e["access"] == "write" {
             if let Some(files) = e["files"].as_array() {
                 for p in files {

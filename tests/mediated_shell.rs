@@ -414,3 +414,41 @@ fn a_shell_free_role_gets_search_without_a_shell_or_terminals() {
     assert!(!tools.iter().any(|n| n == "shell" || n.starts_with("terminal_")));
     assert!(call(&s, "shell", json!({"command":"echo hi"})).0);
 }
+
+#[test]
+fn knowledge_read_records_only_matching_scoped_revisions() {
+    let t = tree("codex");
+    let body = "source data 17%\n";
+    t.write("b/knowledge/n.md", body);
+    let s = server(&t);
+    assert!(list(&s).iter().any(|n| n == "knowledge_read"));
+    let pin = cpt::audit::sha256_hex(body.as_bytes());
+    let read = |owner: &str, note: &str| call(&s, "knowledge_read", json!({"owner":owner,"note":note,"sha256":pin}));
+    assert!(read("company-a", "n.md").0);
+    assert!(read("company-b", "../hello.txt").0);
+    assert_eq!(read("company-b", "n.md"), (false, body.into()));
+    t.write("b/knowledge/n.md", "changed");
+    let audit = || std::fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap();
+    let reads = audit().matches("knowledge_read").count();
+    assert!(read("company-b", "n.md").0);
+    assert_eq!(audit().matches("knowledge_read").count(), reads);
+    t.write("b/knowledge/n.md", body);
+    cpt::life::end(&t.root, "r1", "done").unwrap();
+    assert!(read("company-b", "n.md").0);
+    assert_eq!(cpt::ask::facts(&t.root, "r1").unwrap().knowledge_reads, vec![json!({"owner":"company-b","note":"n.md","sha256":pin})]);
+    assert!(!std::fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap().contains(body.trim()));
+}
+
+#[test]
+fn knowledge_read_rejects_scoped_read_only_runs_even_if_called_directly() {
+    let t = tree("agy");
+    t.write("b/knowledge/n.md", "private");
+    let mut s = server(&t);
+    let extra = json!({"scoped_read_only":true});
+    cpt::life::start_with(&t.root, s.session.as_ref().unwrap(), "r2", "agy", 99999991, extra.as_object().unwrap().clone()).unwrap();
+    s.run = Some("r2".into());
+    let pin = cpt::audit::sha256_hex(b"private");
+    let (err, text) = call(&s, "knowledge_read", json!({"owner":"company-b","note":"n.md","sha256":pin}));
+    assert!(err && !text.contains("private"));
+    assert!(cpt::ask::facts(&t.root, "r2").unwrap().knowledge_reads.is_empty());
+}

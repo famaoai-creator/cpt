@@ -199,8 +199,8 @@ fn groks_own_places_settings_and_keys_are_named() {
 #[test]
 fn a_failure_says_where_to_sign_in_and_a_used_up_plan_is_a_usage_limit() {
     for e in ["Not signed in. Run `grok login`.", "Authentication required", "use /login"] {
-        let why = Grok.explain_failure(e).unwrap();
-        assert!(why.starts_with(e) && why.contains("cpt run --llm grok"), "{why}");
+        let why = Grok.explain_failure(&format!("{e} private-detail")).unwrap();
+        assert!(!why.contains("private-detail") && why.contains("cpt run --llm grok"), "{why}");
     }
     assert_eq!(Grok.explain_failure("connection reset"), None);
     for e in ["You hit your free usage limit.", "You hit your weekly limit.", "You've hit the credit limit for your plan.", "You've hit your spending cap."] {
