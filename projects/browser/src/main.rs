@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cpt-browser --profile <dir> --out <dir> [--proxy <url>] [--browser <path>] [--headless]
-//! cpt-browser bridge --mailbox <dir> [--out <dir>]       the person's own browser (see bridge.rs, run.rs)
+//! cpt-browser bridge [--tax-payment] --mailbox <dir> [--out <dir>]       the person's own browser (see bridge.rs, run.rs)
 //! cpt-browser host --mailbox <dir> --inbox <dir>          its Native Messaging host (Chrome starts it)
 //! cpt-browser install-host --extension-id <id> --mailbox <dir> --inbox <dir> [--dir <dir>]
 //! ```
@@ -70,7 +70,7 @@ fn refused(url: &str, error: &str, door: bool) -> String {
 
 fn usage() -> String {
     "usage:\n  cpt-browser --profile <dir> --out <dir> [--proxy <url>] [--browser <path>] [--headless]\n  \
-     cpt-browser bridge --mailbox <dir> [--out <dir>]\n  \
+     cpt-browser bridge [--tax-payment] --mailbox <dir> [--out <dir>]\n  \
      cpt-browser host --mailbox <dir> --inbox <dir>\n  \
      cpt-browser install-host --extension-id <id> --mailbox <dir> --inbox <dir> [--dir <dir>]\n  \
      cpt-browser uninstall-host\n  cpt-browser setup | repair | status | doctor | uninstall"
@@ -429,7 +429,15 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("bridge") => {
             let mb = bridge::Mailbox::new(&need("--mailbox")?)?;
             let out = flag(args, "--out");
-            serve("cpt-browser-bridge", bridge::tools(), |name, a| bridge::call(&mb, out.as_deref(), name, a));
+            let tax_only = args.get(1).is_some_and(|arg| arg == "--tax-payment");
+            let mut tools = bridge::tools();
+            tools.retain(|tool| (tool["name"] == "bridge_tax_payment") == tax_only);
+            serve("cpt-browser-bridge", tools, |name, a| {
+                if (name == "bridge_tax_payment") != tax_only {
+                    return Err("tool not enabled for this connector".into());
+                }
+                bridge::call(&mb, out.as_deref(), name, a)
+            });
             Ok(())
         }
         // Chrome adds the extension's origin (and on Windows --parent-window=...): ignored.

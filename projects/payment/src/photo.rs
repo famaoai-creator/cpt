@@ -17,7 +17,7 @@ impl Scan {
             return Err("invalid_scan");
         }
         match request {
-            Request::Plan { quote, .. } | Request::Handoff { quote, .. } | Request::Reconcile { quote, .. }
+            Request::SubmitCard { quote, .. } | Request::Plan { quote, .. } | Request::Handoff { quote, .. } | Request::Reconcile { quote, .. }
                 if quote.document_sha256 != digest || quote.tax_yen != self.tax_yen =>
             {
                 return Err("photo_mismatch")

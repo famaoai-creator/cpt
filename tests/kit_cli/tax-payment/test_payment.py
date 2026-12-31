@@ -36,6 +36,10 @@ class Payment(unittest.TestCase):
             (config / "connections.toml").write_text(
                 '[browser-bridge]\nkind = "connector"\ncommand = ' + json.dumps(str(BROWSER)) + '\n'
                 'args = ["bridge", "--mailbox", ' + json.dumps(str(mailbox)) + ']\neffects = { "bridge_step" = "reversible" }\n')
+            with (config / "connections.toml").open("a") as f:
+                f.write('[tax-payment]\nkind = "connector"\ncommand = ' + json.dumps(str(BROWSER)) + '\n'
+                        'args = ["bridge", "--tax-payment", "--mailbox", ' + json.dumps(str(mailbox)) + ']\n'
+                        'effects = { "bridge_tax_payment" = "irreversible" }\n')
             env = {k: v for k, v in os.environ.items() if not k.startswith("CPT_")}
             env.update(CPT_CONFIG_DIR=str(config), CPT_STATE_DIR=str(base / "state"))
             bill = dict(agency="00000", number="00000000001", category="000")
@@ -127,12 +131,59 @@ class Payment(unittest.TestCase):
             self.assertEqual(reply["browser"]["status"], "check_tab", reply)
             self.assertIn("error", pay(**action))
             poll = json.dumps({"type": "poll_requests"}).encode()
-            host = subprocess.run([BROWSER, "host", "--mailbox", mailbox, "--inbox", base,
+            def poll_host():
+                host = subprocess.run([BROWSER, "host", "--mailbox", mailbox, "--inbox", base,
                                    "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"],
                                   input=len(poll).to_bytes(4, "little")+poll, cwd=scope, env=env,
                                   capture_output=True, timeout=10, check=True)
-            requests = json.loads(host.stdout[4:])["requests"]
+                return json.loads(host.stdout[4:])["requests"]
+            requests = poll_host()
             steps = [r["payload"]["step"] for r in requests if r["request_kind"] == "control_step"]
             self.assertEqual(len(steps), 1)
             self.assertRegex(steps[0].pop("step_id"), r"^s-[0-9a-f]+$")
             self.assertEqual(steps, [{"op": "open_tab", "url": "https://www.payment.eltax.lta.go.jp/"}])
+
+            # Direct checkout requires an independent irreversible decision. There is
+            # no real browser, card, tax slip, or network in this test.
+            msg["params"]["arguments"]["origin"] = "https://eltax.f-regi.com"
+            opened = call(BROWSER, "bridge", "--mailbox", mailbox, data=json.dumps(msg)+"\n")
+            direct = re.search(r"bcs-[a-f0-9-]{36}", opened["result"]["content"][0]["text"]).group()
+
+            def review(number):
+                bill["number"] = number
+                entry = pay(**plan)
+                opened = pay(**dict(claim, direct=True, version=entry["version"],
+                                    occurrence=entry["occurrence"], bridge_session=direct))
+                self.assertEqual(opened["browser"]["status"], "check_tab")
+                return dict(op="submit_card", quote=quote, version=opened["version"],
+                            bridge_session=direct, unpaid_confirmed=True)
+
+            submit = review("000000000014")
+            pending = pay(**submit)
+            self.assertEqual(pending["browser"]["status"], "pending", pending)
+            self.assertIsNone(pending["submitted"])
+            self.assertIn("error", pay(**submit))
+            self.assertFalse(any(r["payload"].get("step", {}).get("op") == "tax_payment" for r in poll_host()))
+
+            (config / "autonomy.toml").write_text(
+                'owner = "fixture"\n[[rule]]\ndecision = "act"\ncompartment = "demo"\nmode = "live"\nirreversible = true\n')
+            submit = review("000000000015")
+            for changed in [dict(bridge_session=sid), dict(unpaid_confirmed=False),
+                            dict(quote=dict(quote, fee_yen=124, total_yen=12124))]:
+                self.assertIn("error", pay(**dict(submit, **changed)))
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                replies = list(pool.map(lambda _: pay(**submit), range(2)))
+            self.assertEqual([r["browser"]["status"] for r in replies if "browser" in r],
+                             ["check_payment_history"], replies)
+            self.assertEqual(pay(op="status")["phase"], "submission_unknown")
+            self.assertIn("error", pay(**submit))
+            steps = [r["payload"]["step"] for r in poll_host() if r["request_kind"] == "control_step"]
+            self.assertCountEqual([s["op"] for s in steps], ["open_tab", "tax_payment"])
+            for step in steps:
+                if step["op"] == "open_tab":
+                    self.assertEqual(step["url"], "https://eltax.f-regi.com/fc/direct/")
+                else:
+                    self.assertEqual(step["payment"]["total_yen"], quote["total_yen"])
+                    self.assertNotIn(bill["number"], json.dumps(step))
+                    self.assertNotIn(quote["document_sha256"], json.dumps(step))
+            self.assertFalse(any(r["request_kind"] == "control_step" for r in poll_host()))

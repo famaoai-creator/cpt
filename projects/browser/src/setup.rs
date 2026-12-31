@@ -27,6 +27,7 @@ fn assets() -> Vec<(&'static str, Vec<u8>)> {
         "bridge-inbox.js",
         "built-in-ai.js",
         "content.js",
+        "tax-payment.js",
         "operation-policy.js",
         "pii-rules.generated.js",
         "sidepanel.css",

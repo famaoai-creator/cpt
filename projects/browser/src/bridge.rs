@@ -252,6 +252,8 @@ impl Mailbox {
                     "bridge_look"
                 } else if crate::run::STEP_OPS.contains(&op) {
                     "bridge_step"
+                } else if op == "tax_payment" {
+                    "bridge_tax_payment"
                 } else if crate::run::COMMIT_OPS.contains(&op) {
                     "bridge_commit"
                 } else {
@@ -758,6 +760,9 @@ pub fn tools() -> Vec<Value> {
         t("bridge_step", "In a control session: open_tab, navigate (url on the site), select_tab (tab_id), click_ref, click_if_present, fill_ref (value), select_ref (text), press_ref (key), wait_for_ref, extract_text_ref. Refs come from bridge_look snapshot.",
           json!({ "session": s("bcs-..."), "op": { "type": "string", "enum": crate::run::STEP_OPS }, "ref": s("Element ref"), "url": s("URL on the session's site"), "tab_id": { "type": "integer" },
                   "value": s("Text to type"), "key": s("Key"), "text": s("Option label"), "checked": { "type": "boolean" }, "wait_seconds": wait }), &["session", "op"]),
+        t("bridge_tax_payment", "Irreversible. Request one F-REGI confirmation click in the bound direct-payment tab. Never retry. Check payment history separately.",
+          json!({"session":s("bcs-..."),"bill_sha256":s("Payment ledger key"),"tax_yen":{"type":"integer"},"fee_yen":{"type":"integer"},"total_yen":{"type":"integer"},"expires":{"type":"integer"}}),
+          &["session","bill_sha256","tax_yen","fee_yen","total_yen","expires"]),
         t("bridge_commit", "In a control session, a step that is hard to take back: submit_form, delete, purchase, settings_change, download_file (on the element ref).",
           json!({ "session": s("bcs-..."), "op": { "type": "string", "enum": crate::run::COMMIT_OPS }, "ref": s("Element ref"), "wait_seconds": wait }), &["session", "op", "ref"]),
         t("bridge_close", "Close a control session.", json!({ "session": s("bcs-...") }), &["session"]),
@@ -888,6 +893,18 @@ pub fn call(mb: &Mailbox, out: Option<&Path>, name: &str, a: &Value) -> Result<S
                 now(),
             );
             Ok(format!("control session {} on {origin} (until {}). First give it a tab: bridge_step open_tab with a url on the site (or bridge_look list_tabs, then bridge_step select_tab); then bridge_look snapshot", s["session_id"].as_str().unwrap_or_default(), iso(s["expires_unix"].as_i64().unwrap_or(0))))
+        }
+        "bridge_tax_payment" => {
+            let session = mb.control(a["session"].as_str().unwrap_or_default(), now())?;
+            let at = now();
+            let origin = session["origin"].as_str().unwrap_or_default();
+            let expires = crate::run::validate_payment(origin, a, at)?;
+            let deadline = expires.min(session["expires_unix"].as_i64().ok_or("session expiry")?);
+            let payment = json!({"bill_sha256":a["bill_sha256"],"tax_yen":a["tax_yen"],"fee_yen":a["fee_yen"],"total_yen":a["total_yen"],"expires":deadline});
+            let step = json!({"op":"tax_payment","step_id":uuid("s-")?,"payment":payment});
+            let payload = json!({"session_id":session["session_id"],"lease_id":session["lease_id"],"origin":origin,"purpose":session["purpose"],"session_expires_unix":deadline,"step":step});
+            let r = mb.enqueue("control_step", payload, deadline - at, by, at)?;
+            wait_for(mb, out, r["request_id"].as_str().unwrap_or_default(), 0)
         }
         "bridge_look" | "bridge_step" | "bridge_commit" => {
             let s = mb.control(a["session"].as_str().unwrap_or_default(), now())?;

@@ -2,6 +2,7 @@
 // and the pure inbox/send helpers (globalThis.cptBridgeInbox).
 import './pii-rules.generated.js';
 import './bridge-inbox.js';
+import { submitTaxPayment } from './tax-payment.js';
 import { BROWSER_OPERATION_POLICY } from './operation-policy.js';
 
 const SAFE_OPERATIONS = new Set(BROWSER_OPERATION_POLICY.safe);
@@ -2725,6 +2726,18 @@ async function executeControlStep(item) {
     }
 
     switch (step.op) {
+      case 'tax_payment': {
+        if (origin !== 'https://eltax.f-regi.com') throw new Error('納付先が異なります');
+        const bound = await requireControlTab(sessionId, origin);
+        if (!bound.active) throw new Error('納付タブが選択されていません');
+        const [answer] = await chrome.scripting.executeScript({
+          target: { tabId: bound.id, frameIds: [0] },
+          world: 'ISOLATED', func: submitTaxPayment, args: [step.payment],
+        });
+        if (answer?.result !== true) throw new Error('納付内容を照合できません。再送せず履歴を確認してください');
+        result.outcome = { status: 'click_dispatched' };
+        break;
+      }
       case 'open_tab': {
         const tab = await chrome.tabs.create({ url: step.url || origin, active: true });
         await waitForTabComplete(tab.id);

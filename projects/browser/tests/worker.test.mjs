@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 const event = () => ({ addListener(fn) { this.receive = fn; } });
 
 test('worker confines tab operations and keeps control values out of the panel', async (t) => {
-  const origin = 'https://shop.example';
+  let origin = 'https://shop.example';
   const site = { id: 1, url: origin + '/cart?private=1#private', active: true, windowId: 1, status: 'complete' };
   const session = 'bcs-' + randomUUID();
   const state = { connected: { tabId: 7 } };
@@ -105,6 +105,18 @@ test('worker confines tab operations and keeps control values out of the panel',
   assert.ok(!replies.some((r) => r.type === 'store_artifact'));
   site.pendingUrl = 'https://other.example/';
   assert.equal((await run('snapshot')).status, 'failed');
+  assert.equal((await run('tax_payment')).status, 'failed');
+  origin = 'https://eltax.f-regi.com';
+  site.url = origin + '/fc/direct/fixture';
+  site.active = true;
+  delete site.pendingUrl;
+  assert.equal((await run('select_tab')).status, 'completed');
+  const scripts = [];
+  chrome.scripting.executeScript = async opts => { scripts.push(opts); return [{result:true}]; };
+  assert.equal((await run('tax_payment')).result.outcome.status, 'click_dispatched');
+  assert.equal(scripts[0].world, 'ISOLATED');
+  assert.deepEqual(scripts[0].target, {tabId:1, frameIds:[0]});
+  assert.equal(scripts[0].func.name,'submitTaxPayment');
   assert.ok(writes.length);
   assert.doesNotMatch(writes.join(''), /lease_id|control_step/);
 });

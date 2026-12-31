@@ -329,7 +329,7 @@
     click_ref: 'クリック', click_if_present: '対象があればクリック', fill_ref: '入力',
     select_ref: '項目の選択', press_ref: 'キー操作', wait_for_ref: '表示待ち',
     extract_text_ref: 'テキストの取得', submit_form: 'フォーム送信', delete: '削除',
-    purchase: '購入', settings_change: '設定変更', download_file: 'ダウンロード',
+    tax_payment: '納付手続き実行', purchase: '購入', settings_change: '設定変更', download_file: 'ダウンロード',
   }));
   const stepLabels = new Map([
     ['delivered', '結果待ち'], ['completed', '完了'], ['paused', '対応待ち'],
@@ -363,7 +363,9 @@
       } else if (['failed', 'expired', 'declined'].includes(status)) {
         hint = '再試行の前に、操作が反映されたか AI と確認してください。';
       }
-      const label = stepLabels.get(status);
+      const payment = last?.op === 'tax_payment';
+      if (payment) hint = '再送せず、本人認証の画面、納付完了メールまたは納付履歴を確認してください。';
+      const label = payment && status === 'completed' ? 'クリック済み・納付結果未確認' : stepLabels.get(status);
       const until = new Date(session.expires_at).toLocaleTimeString('ja-JP');
       cards.push({
         origin: clean(session.origin),
