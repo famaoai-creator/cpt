@@ -177,7 +177,7 @@ def check_projection_window(mcp):
                     for end in (199, 200, 201):
                         covered = calendar == "primary" and start >= 100 and end <= 200
                         try:
-                            mcp.raw_events(calendar, start, end, 10, whole=True)
+                            mcp.provider().events(calendar, start, end, 10, whole=True)
                         except ValueError:
                             assert not covered, (calendar, start, end)
                         else:
