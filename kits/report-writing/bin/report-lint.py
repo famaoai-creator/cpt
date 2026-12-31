@@ -46,8 +46,8 @@ import unicodedata
 
 # cpt's conventions (cpt_client.py) and what the kit's programs share (reportlib.py), next to this one.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cpt_client import fail, run, FOUND  # noqa: E402
-from reportlib import load_def, read_text, strings, table  # noqa: E402
+from cpt_client import fail, run, FOUND, load_def, read_text  # noqa: E402
+from reportlib import strings, table  # noqa: E402
 
 
 MAX_DOC = 4 * 1024 * 1024

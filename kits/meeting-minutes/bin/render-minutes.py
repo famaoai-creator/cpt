@@ -19,7 +19,6 @@ review round, when, and how many rounds the writer has answered. Text only.
 
 Prints cpt.minutes-render/1 JSON: the output path, its sha256, what was applied.
 Standard library only."""
-import base64
 import hashlib
 import html
 import json
@@ -30,11 +29,9 @@ import sys
 
 # cpt's conventions (cpt_client.py) and what the kit's programs share (kitlib.py), next to this one.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cpt_client import fail, run  # noqa: E402
-from kitlib import list_of, load_def, load_record, read_text  # noqa: E402
-
-
-from brand import load_brand  # noqa: E402
+from cpt_client import fail, load_def, load_record, read_text, run  # noqa: E402
+from kitlib import list_of  # noqa: E402
+from cpt_page import inline as page_inline, load_design, markdown, page, plain_title  # noqa: E402
 
 
 def redact(fragment, terms, mark):
@@ -80,13 +77,7 @@ def redact(fragment, terms, mark):
 
 
 def inline(text, terms=(), mark=""):
-    # Links and images become text: the page loads nothing and links nowhere.
-    text = re.sub(r"!\[([^\]]*)\]\(([^)]*)\)", lambda m: f"[image: {m.group(1)}]", text)
-    text = re.sub(r"\[([^\]]+)\]\(([^)]*)\)", lambda m: m.group(1), text)
-    out = html.escape(text, quote=False)
-    out = re.sub(r"`([^`]+)`", r"<code>\1</code>", out)
-    out = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", out)
-    out = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", out)
+    out = page_inline(text)
     # Time citations [12:34] or [00:12:34] stand out.
     out = re.sub(r"\[(\d{1,2}:\d{2}(?::\d{2})?)\]", r'<span class="t">[\1]</span>', out)
     return redact(out, terms, mark)
@@ -97,12 +88,15 @@ def apply_edition(lines, edition, path):
     redact_terms are redacted when the lines are made HTML)."""
     drop = set(str(s) for s in list_of(edition, "drop_sections", path))
     marked = [str(s) for s in list_of(edition, "drop_marked", path)]
-    out, skipping, skip_level, in_marked = [], False, 0, None
+    out, skipping, skip_level, in_marked, fenced = [], False, 0, None, False
     for line in lines:
+        if line.strip().startswith("```"):
+            fenced = not fenced
         m = re.match(r"^(#{1,6})\s+(.*)$", line)
         if m:
             level, title = len(m.group(1)), m.group(2).strip()
-            if skipping and level <= skip_level:
+            # A line of a code block that looks like a heading ends no section left out.
+            if skipping and level <= skip_level and not fenced:
                 skipping = False
             if not skipping and title in drop:
                 skipping, skip_level = True, level
@@ -115,66 +109,6 @@ def apply_edition(lines, edition, path):
             continue
         out.append(line)
     return out
-
-
-def markdown(lines, terms=(), mark=""):
-    body, para, lists, table = [], [], [], []
-
-    def inline_(text):
-        return inline(text, terms, mark)
-
-    def flush_para():
-        if para:
-            body.append("<p>" + " ".join(inline_(p) for p in para) + "</p>")
-            para.clear()
-
-    def flush_lists():
-        while lists:
-            body.append(f"</{lists.pop()}>")
-
-    def flush_table():
-        if not table:
-            return
-        rows = [r for r in table if not re.match(r"^\|?\s*:?-{2,}", r)]
-        cells = lambda r: [c.strip() for c in r.strip().strip("|").split("|")]
-        body.append("<table><thead><tr>" + "".join(f"<th>{inline_(c)}</th>" for c in cells(rows[0])) + "</tr></thead><tbody>")
-        for r in rows[1:]:
-            body.append("<tr>" + "".join(f"<td>{inline_(c)}</td>" for c in cells(r)) + "</tr>")
-        body.append("</tbody></table>")
-        table.clear()
-
-    for line in lines:
-        if line.strip().startswith("<!--"):
-            continue
-        if line.lstrip().startswith("|"):
-            flush_para(); flush_lists()
-            table.append(line)
-            continue
-        flush_table()
-        h = re.match(r"^(#{1,6})\s+(.*)$", line)
-        li = re.match(r"^\s*([-*]|\d+\.)\s+(.*)$", line)
-        if h:
-            flush_para(); flush_lists()
-            n = len(h.group(1))
-            body.append(f"<h{n}>{inline_(h.group(2))}</h{n}>")
-        elif li:
-            flush_para()
-            kind = "ol" if li.group(1)[0].isdigit() else "ul"
-            if not lists or lists[-1] != kind:
-                flush_lists()
-                body.append(f"<{kind}>")
-                lists.append(kind)
-            body.append(f"<li>{inline_(li.group(2))}</li>")
-        elif line.startswith(">"):
-            flush_para(); flush_lists()
-            body.append(f"<blockquote>{inline_(line.lstrip('> '))}</blockquote>")
-        elif not line.strip():
-            flush_para(); flush_lists()
-        else:
-            flush_lists()
-            para.append(line.strip())
-    flush_para(); flush_lists(); flush_table()
-    return "\n".join(body)
 
 
 def review_meta(path):
@@ -201,49 +135,31 @@ def main(argv):
         fail("usage: render-minutes.py <minutes.md> <out.html> [--design <def>] [--assets <dir>] [--edition <def>] [--history <history.json>]")
     source, target = args
     lines = read_text(source, 4 * 1024 * 1024, "the minutes").splitlines()
-    brand = load_brand(opts.get("design"), opts.get("assets"))
+    brand = load_design(opts.get("design"), opts.get("assets"))
     edition = load_def(opts["edition"], "cpt.edition/1") if "edition" in opts else None
     if edition:
         lines = apply_edition(lines, edition, opts["edition"])
     terms = [str(t) for t in list_of(edition, "redact_terms", opts["edition"]) if str(t)] if edition else []
     mark = str((edition or {}).get("redact_with", "■■■"))
-    title = next((re.sub(r"^#\s+", "", l) for l in lines if l.startswith("# ")), "Minutes")
-    title = html.unescape(re.sub(r"<[^>]*>", "", inline(title, terms, mark)))
+
+    def inline_(text):
+        return inline(text, terms, mark)
+
+    title = plain_title(lines, "Minutes", inline_)
     banner = (edition or {}).get("banner") or ""
     review_line = review_meta(opts["history"]) if "history" in opts else ""
-    footer = brand.footer
-    if brand.logo:
-        logo_data = base64.b64encode(brand.logo.data).decode("ascii")
-        logo = f'<img class="brand-logo" alt="{html.escape(brand.logo.alt)}" src="data:image/png;base64,{logo_data}">\n'
-    else:
-        logo = ""
-    style = (
-        ":root{" + brand.css() + "}"
-        "body{font-family:var(--font-body);font-size:var(--size);color:var(--text);background:var(--bg);max-width:52em;margin:2em auto;padding:0 1em;line-height:1.7}"
-        "h1,h2,h3,h4{font-family:var(--font-heading);color:var(--accent)}"
-        "h2{border-bottom:1px solid var(--rule);padding-bottom:.2em}"
-        "table{border-collapse:collapse;width:100%}th,td{border:1px solid var(--rule);padding:.3em .5em;text-align:left;vertical-align:top}"
-        "code{font-family:var(--font-mono)}.t{color:var(--muted);font-family:var(--font-mono)}"
-        "blockquote{color:var(--muted);border-left:3px solid var(--rule);margin-left:0;padding-left:1em}"
+    body = (
+        (f"<p class=\"banner\">{html.escape(str(banner))}</p>\n" if banner else "")
+        + (f"<p class=\"meta\">{html.escape(review_line)}</p>\n" if review_line else "")
+        # A fenced block's text is redacted as any other text is.
+        + markdown(lines, inline_, lambda text: redact(html.escape(text, quote=False), terms, mark))
+    )
+    css = (
+        ".t{color:var(--muted);font-family:var(--font-mono)}"
         ".banner{border:1px solid var(--accent);color:var(--accent);padding:.3em .6em;display:inline-block}"
         ".meta{color:var(--muted);font-size:.85em}"
-        "footer{color:var(--muted);border-top:1px solid var(--rule);margin-top:3em;font-size:.85em}"
-        + (".brand-logo{display:block;max-width:7em;max-height:4em;margin-bottom:1em;object-fit:contain}" if brand.logo else "")
-        + "@media print{body{margin:0;max-width:none}}"
     )
-    page = (
-        "<!DOCTYPE html>\n<html lang=\"ja\"><head><meta charset=\"utf-8\">"
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'"
-        + ("; img-src data:" if brand.logo else "") + "\">"
-        f"<title>{html.escape(title)}</title><style>{style}</style></head><body>\n"
-        + logo
-        + (f"<p class=\"banner\">{html.escape(str(banner))}</p>\n" if banner else "")
-        + (f"<p class=\"meta\">{html.escape(review_line)}</p>\n" if review_line else "")
-        + markdown(lines, terms, mark)
-        + (f"\n<footer>{html.escape(footer)}</footer>" if footer else "")
-        + "\n</body></html>\n"
-    )
-    data = page.encode("utf-8")
+    data = page(title, brand, body, css).encode("utf-8")
     with open(target, "wb") as f:
         f.write(data)
     print(json.dumps({

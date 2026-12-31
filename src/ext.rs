@@ -88,6 +88,9 @@ fn installed_from(config: &Path, conns: &crate::connect::Connections) -> Result<
     for (id, w) in crate::kit::index::workers(config)? {
         out.push(json!({ "kind": "kit-index", "id": id, "command": w.command, "sha256": w.sha256, "pinned": true }));
     }
+    if let Some((clients, _)) = crate::mcp_clients::read(config)? {
+        out.extend(clients.iter().map(|c| json!({ "kind": "mcp-client", "id": c.id, "file": crate::mcp_clients::FILE })));
+    }
     let devices = crate::seam::Config::load(Some(config))?;
     if let Some(audio) = devices.media {
         out.push(json!({ "kind": "driver", "id": "media", "file": audio.driver, "sha256": audio.sha256, "pinned": true }));
@@ -263,6 +266,7 @@ pub const GOVERNED: &[&str] = &[
     crate::doubtful::CONFIG_FILE,
     crate::backup::CONFIG_FILE,
     crate::kit::index::CONFIG_FILE,
+    crate::mcp_clients::FILE,
     crate::analyze::SOLVERS_FILE,
     "ext/",
     "generation-extensions/",
@@ -727,6 +731,7 @@ pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
         crate::analyze::SOLVERS_FILE => crate::analyze::check_solver_config(text),
         crate::backup::CONFIG_FILE => crate::backup::check_config(text),
         crate::kit::index::CONFIG_FILE => crate::kit::index::check_config(text),
+        crate::mcp_clients::FILE => crate::mcp_clients::parse(text).map(|_| ()),
         _ => match file.strip_prefix(&format!("{}/", crate::store::EXT_DIR)).and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) {
             Some(name) => crate::store::parse_registration(name, text.as_bytes(), file.into()).map(|_| ()),
             None if file.starts_with("controls/") && file.ends_with(".cedar") => crate::cedar::Forbids::parse(crate::cedar::Kind::Pack, text, file).map(|_| ()),

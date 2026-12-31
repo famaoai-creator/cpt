@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "compliance-evidence"
-version = 1
+version = 2
 description = "Scheduled compliance evidence packs: a scheduled or dropped evidence request opens one Work; evidence-collect reads cpt audit verify, autonomy digest, holds, queue state, intake state and cost through versioned JSON; the writer turns those facts and linked restore/backup rehearsals into a reviewable evidence pack; evidence-lint checks required sections, hashes and unresolved findings. It reports evidence and never changes controls or closes findings."
 skills = ["skills/evidence-writer", "skills/evidence-check"]
 programs = ["bin/cpt_client.py", "bin/evidence-collect.py", "bin/evidence-lint.py"]

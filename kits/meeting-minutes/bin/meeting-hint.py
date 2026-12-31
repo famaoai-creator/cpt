@@ -26,8 +26,8 @@ import sys
 
 # cpt's conventions (cpt_client.py) and what the kit's programs share (kitlib.py), next to this one.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cpt_client import fail, run  # noqa: E402
-from kitlib import list_of, load_def, load_record  # noqa: E402
+from cpt_client import fail, load_def, load_record, run  # noqa: E402
+from kitlib import list_of  # noqa: E402
 
 
 LIMIT = 1024

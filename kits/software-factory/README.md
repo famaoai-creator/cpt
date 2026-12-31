@@ -472,6 +472,16 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
 
+## Moving from version 13 of the kit
+
+Version 14 of the kit moves the MCP side of `bin/dev-mcp.py` to `bin/cpt_connector.py`, the file
+every Python connector shares. The processes are the same. An installed version 13 runs as it did
+until you move.
+
+1. Move the installed files aside and install (step 1 of "Moving from version 2 of the kit").
+   `dev-mcp.py` does not start without `cpt_connector.py` next to it: where you copy or pin the
+   program by hand, take both.
+
 ## Moving from version 12 of the kit
 
 Version 13 of the kit (version 12 of the process `develop`) has a matter about to be merged wait

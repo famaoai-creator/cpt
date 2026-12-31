@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "periodic-digest"
-version = 1
+version = 2
 description = "Periodic digest: an operator's timer runs digest-collect outside sessions, which gathers what arrived in the compartment's chosen intake sources since the last digest into one bundle and puts it in inbox/digests/; an ordinary recipe opens one digest Work, the writer drafts the digest (changes since last time, what needs action, reference) citing every line to an item of the bundle, the checker reviews it, and digest-lint checks sections and citations deterministically."
 # Go to common/knowledge/skills/<name>: every compartment's sessions get them.
 skills = ["skills/digest-writer", "skills/digest-check"]

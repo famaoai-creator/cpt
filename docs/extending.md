@@ -180,6 +180,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | `store` `surface` | carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他のコンパートメントの情報を運ばない |
 | `engine` `tool-runtime` `source` | compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
 | `proof-solver` | compute | Cedar の証明に使う SMT の判定を返す | 証明ソルバー | `proof-solvers.toml` の `[solvers.<name>]` | 標準入出力の対話式 SMT-LIB 2 | 運用者が設定を明示的に受け入れる。セッション外で実行し、判定はソルバーを信頼する |
+| `mcp-client` | translate | 外の AI ツールの設定の形に合わせて、cpt の MCP サーバーを登録する | 外部 MCP クライアント | `mcp-clients.toml` の `[client.<id>]` | 組み込みの一覧と同じ TOML | 受け入れたとおりの内容のときだけ使う。書く先はホーム・設定・アプリのフォルダの中だけ。動かすプログラムは書けない。grant は別に人か規則が出す |
 | `adapter` `driver` | translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI（adapter は 1、driver は 2） | sha256 必須、import なし。組み込みと突き合わせ |
 <!-- /points -->
 
@@ -209,7 +210,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 同じモジュールを別パスから使う場合も、一覧の検査では各パスのバイト列を照合します。同一検査中に限り、同じ SHA-256 と確認できたもののコンパイル結果を共有します。個別起動では指定パスを必ず検証し、異なる pin の接続と名前・接尾辞を照合します。
 
 - **固定の確認**　`cpt ext check` は不一致や読み込み失敗をエラーにし、任意の未設定（`not pinned`）と未対応（`unsupported`）を区別して知らせます。コマンドの固定は先頭のプログラムが対象です。スクリプトはシバンを付けて直接実行してください。受け入れ済みの拡張の許可がプログラムを名前だけで書いているときは、`warnings` に書き直す絶対パスを出します（終了コードは変えません）。
-- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は <!-- governed -->`connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml`、`kits-local/`、`loops.toml`、`kit-indexes.toml`、`proof-solvers.toml`、`generation-extensions/`、`updates.toml`<!-- /governed --> です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
+- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は <!-- governed -->`connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml`、`kits-local/`、`loops.toml`、`kit-indexes.toml`、`mcp-clients.toml`、`proof-solvers.toml`、`generation-extensions/`、`updates.toml`<!-- /governed --> です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。ワーカー、案件の源、cpt が自分で呼ぶコネクターは、どのコマンドから動かすときも確かめます。`cpt agreement dispose` だけは、ワーカーを動かさずに続けます。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。
@@ -284,7 +285,15 @@ cpt ext accept                    # 人が見て受け入れる
 | 運用者のプロセスか | `require_operator(what)`：`cpt caller`（`cpt.caller/1`）に、呼び出し元がエージェントのセッションの中かを尋ね、中なら `people_only` で断ります。セッションの変数があればその場で断り、変数を消してもエージェントが親のプロセスにいれば cpt が見つけます。判定できないとき（起動の記録が読めない、親のプロセスを全部読めない）はセッションとして断り、返す `unclear` に `launches`（管理ツリーや起動記録の確認不能）または `parents`（親の照会が未完了）が入ります。この場合も `session: true` で、`person: false`、`by: null` です。旧版の応答では `unclear` を省略できます。プログラムが自分で変数を見て決めることはしません（`tests/boundaries.rs` が確かめます）。cpt の場所を渡されないプログラムは `Cpt::installed()`（同じフォルダ、なければ `PATH` の cpt）を使います |
 | バイト列、人の端末 | `command`（`tokio` 機能では `async_command`）：クライアントと同じ環境とフォルダの `Command` を返します。失敗の標準エラーは `cpt_client::failure` で種類つきのエラーにします |
 
-Python のプログラム（キットの `bin/` など）には、同じ約束の標準ライブラリだけのクライアント `crates/cpt-client/python/cpt_client.py` があります。`Cpt(<cpt の絶対パス>).call(args, schema)`（入力を渡すときは `send(args, request, schema)`）は、決まった環境変数（`KEPT`）だけを渡して cpt を呼び、答えの大きさに上限を設け、答えの `schema` が頼んだものでなければ断ります。任意の `timeout=<秒>` を付けると、その時間までに終わらない cpt を止め、`CptError` の kind `timeout` で返ります（既定は時間制限なし）。cpt のエラーは、標準エラーの `cpt.error/1` の行から `kind` と文言をそのまま取り、`CptError` にします（人向けの行は使いません）。終了コード1で `cpt.error/1` が無く答えがあるときは、`held = False` の答えです。プログラムの約束（終了コード 0 済んだ・1 見つけた・2 エラー、エラーは `cpt.error/1` の1行）は `fail` と `run` です。キットはこのファイルの写しを `bin/cpt_client.py` に持ち、`programs` に挙げて一緒に入れます。写しが同じ内容であることは `tests/python_client.rs` が確かめます。
+Python のプログラム（キットの `bin/` など）には、同じ約束の標準ライブラリだけのクライアント `crates/cpt-client/python/cpt_client.py` があります。`Cpt(<cpt の絶対パス>).call(args, schema)`（入力を渡すときは `send(args, request, schema)`）は、決まった環境変数（`KEPT`）だけを渡して cpt を呼び、答えの大きさに上限を設け、答えの `schema` が頼んだものでなければ断ります。任意の `timeout=<秒>` を付けると、その時間までに終わらない cpt を止め、`CptError` の kind `timeout` で返ります（既定は時間制限なし）。cpt のエラーは、標準エラーの `cpt.error/1` の行から `kind` と文言をそのまま取り、`CptError` にします（人向けの行は使いません）。終了コード1で `cpt.error/1` が無く答えがあるときは、`held = False` の答えです。プログラムの約束（終了コード 0 済んだ・1 見つけた・2 エラー、エラーは `cpt.error/1` の1行）は `fail` と `run` です。渡されたファイルは `read_text`、JSON の記録は `load_record`、`cpt def show` の答えに入った定義は `load_def` で読みます（どれも大きさに上限があり、違うものはエラーにします）。
+
+同じフォルダに、もう3つの部品があります。
+
+- `cpt_connector.py`：コネクターの MCP の入出力です。`serve(name, version, tools, call)` に、道具の宣言と、道具を呼ぶ関数を渡します。関数は `text(…)` か、失敗なら `failure(…)` を返し、知らない道具は `unknown_tool()` を投げます。それ以外の例外には答えず、コネクターが終わります。cpt は結果を不明として残します。実行したかどうか分からない呼び出しを「失敗」と答えると、頼んだ側がもう一度行いかねないためです。
+- `cpt_https.py`：トークンを付けて、サービスに JSON を尋ねます。`ask(service, host, path, token, token_name, body)` は、名前を挙げたホストだけに送ります。転送には従わず、答えの大きさに上限があり、エラーにトークンも答えの中身も出しません。
+- `cpt_page.py`：Markdown を1つの HTML にします。`load_design`（`cpt.design/1` の色・書体・固定したロゴの照合）、`markdown`、`page` があります。何も読み込まないページを作ります。`cpt_client.py` が要ります。
+
+キットは使うファイルの写しを `bin/` に持ち、`programs` に挙げて一緒に入れます。写しが同じ内容であることは `tests/python_client.rs` が確かめます。
 
 **人が登録したプログラムだけが使えます。** 登録は運用者のファイル `<config>/ext/<名前>.toml` です。この登録は `cpt ext accept` の対象で、変わると人が受け入れるまで、ひとりでに動く呼び出しは止まります。コマンドの始めに確かめた後で変わった場合も、使うときに読んだ登録の sha256 を受け入れたものと比べるので、使いません。
 
@@ -296,6 +305,43 @@ retries = 2
 scopes = ["company-a", "operator"]   # 状態を置いてよい範囲：コンパートメント、operator、"*"（すべてのコンパートメント）
 surface = false                      # 人への問いを表示し、答えを運ぶ表示面か
 ```
+
+### 外部 MCP クライアントを足す（`mcp-clients.toml`）
+
+`cpt mcp grant --client`・`clients`・`install-skill`・`uninstall` が知っている AI ツールは、[組み込みの一覧](../crates/cpt-adapter/src/external_clients.toml)にあるものです。ほかのツールは、同じ形で `<config>/mcp-clients.toml` に書けば、cpt を作り直さずに使えます。
+
+```toml
+[client.newtool]
+name = "New Tool"
+bins = ["newtool"]                      # PATH で探す名前。markers・apps と合わせて、入っているかを見る
+markers = [{ home = ".newtool" }]
+skills = { home = ".newtool/skills" }   # skill を読むフォルダ（無ければ書かない）
+
+[client.newtool.mcp]
+file = { home = ".newtool/mcp.json", env = "NEWTOOL_HOME", under = "mcp.json" }
+format = "json"                         # json か toml
+key_path = ["mcpServers"]               # サーバーの一覧までのキー
+entry = { type = "stdio" }              # 項目の形。下の表
+```
+
+```sh
+cpt ext accept                          # 人が受け入れる
+cpt mcp clients                         # declared: true で並ぶ
+cpt mcp grant company-a --destination newtool --client newtool
+```
+
+- **場所**：`home`（ホーム）、`config`（`$XDG_CONFIG_HOME`、無ければ `~/.config`）、`app_data`（OS のアプリ用フォルダ）のどれか1つからの相対パスです。`env` の変数があれば、そのフォルダの中の `under` を使います。`..` や絶対パスは断ります。
+- **ほかの項目**：`aliases`（別名）、`apps`（macOS の `.app`）、`also_reads`（ほかに読む skill のフォルダ）、`mcp.alt_files`（あればそちらを使う設定ファイル）です。
+- **組み込みと同じ id で書くと、置き換えます。** 設定の場所が変わったツールに使えます。項目は引き継がないので、全部書きます。
+- **受け入れるまでは使いません。** ファイルがあって受け入れ前なら、組み込みのツールも含めてこれらのコマンドは止まります。grant を終わらせる `cpt mcp revoke` は使えます。
+- **動かすプログラムは書けません。** 登録は必ず cpt が設定ファイルに書きます。`owner_cli` は組み込みだけのものです。
+
+| `entry` の項目 | 値 | 書かなければ |
+|---|---|---|
+| `type` | 項目の `type` に書く文字列 | 書かない |
+| `command` | `string`（`command` と `args`）、`list`（`command` に全部） | `string` |
+| `env` | 変数を入れるキー。`env`、`environment` | `env` |
+| `set` | ほかに書く設定（真偽、文字列、文字列のリスト）。例 `{ disabled = false }` | 無し |
 
 ### ほかの拡張の機能を使う（`cpt ext resolve`、`cpt.ext-resolve/1`）
 
@@ -353,6 +399,18 @@ match cpt.uses("meeting", "transcribe", compartment).call("cpt.meeting-transcrib
     Called::Without(why) => …,                // 不調。why を結果に出す
 }
 ```
+
+Rust でないプログラムは `cpt ext call` を通します。同じ処理が cpt の中で動きます。Python では `Cpt.use` です。
+
+```python
+a = Cpt(exe, cwd=folder).use("knowledge-factory", "corrections", compartment, "cpt.work-corrections-read/1", {"after": 0}, within=600)
+if a.held:
+    ...            # a.value は相手の答え
+elif not a.value["quiet"]:
+    ...            # 不調。a.value["message"] を結果に出す
+```
+
+`cpt ext call <拡張> <用途> --compartment <c> --contract <約束> --within <秒> [--max-answer <バイト>]` は、要求の JSON を標準入力から読み（64 MiB まで）、`cpt.ext-call/1` を答えます。答えがあれば `answer` に入り、終了コードは 0 です。`optional` で使えないときは `state`・`message`・`quiet` を返して 1 です。`required` で使えないときと相手の失敗は `cpt.error/1` です。答えの上限は、指定しなければ 1 MiB です。セッションからは呼べません。
 
 提供するプログラムは `<command> <約束の名前>` で起動されます。要求の JSON を標準入力から読み、答えの JSON を1つ標準出力に書いて、0 で終わります。失敗は 0 以外で終わり、標準エラーの最後に `cpt.error/1` を書けば、その種類が使う側に届きます。
 

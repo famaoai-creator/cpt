@@ -2444,27 +2444,30 @@ fn dev_mcp(env: &[(&str, &std::path::Path)], lines: &[Value]) -> Vec<Value> {
 fn the_dev_connector_answers_an_error_when_a_tool_raises_and_goes_on() {
     let t = T::new();
     let call = |id: u32, name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
-    // Arguments no tool expects (a list): the tool raises. The next call is still answered.
+    // A folder that is no text: the tool raises. The next call is still answered.
     let out = dev_mcp(
         &[("DEV_MCP_ALLOWED_ROOT", t.base.as_path())],
         &[
-            call(1, "publish", json!(["ghp_not-a-real-token"])),
+            call(1, "publish", json!({ "dir": ["ghp_not-a-real-token"] })),
             call(2, "cargo_test", json!({ "dir": "/nowhere" })),
             json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
             // What raises outside a tool does not end it either: a name that is no text,
             // parameters that are no object.
             json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": ["publish"], "arguments": {} } }),
             json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": "publish" }),
+            // Arguments that are no object reach no tool.
+            call(7, "publish", json!(["ghp_not-a-real-token"])),
             json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list" }),
         ],
     );
-    assert_eq!(out.len(), 6, "{out:?}");
+    assert_eq!(out.len(), 7, "{out:?}");
+    assert_eq!(out[5]["error"]["code"], -32602, "{}", out[5]);
     assert_eq!((out[3]["error"]["message"].as_str(), out[4]["error"]["message"].as_str()), (Some("unknown tool"), Some("unknown tool")), "{out:?}");
-    assert!(out[5]["result"]["tools"].is_array(), "{}", out[5]);
+    assert!(out[6]["result"]["tools"].is_array(), "{}", out[6]);
     let first = &out[0]["result"];
     assert_eq!((first["isError"].as_bool(), first["structuredContent"]["status"].as_str()), (Some(true), Some("error")), "{first}");
     let said = first["structuredContent"]["summary"].as_str().unwrap();
-    assert!(said.contains("publish raised") && said.contains("AttributeError"), "{said}");
+    assert!(said.contains("publish raised") && said.contains("TypeError"), "{said}");
     assert!(!out[0].to_string().contains("ghp_not-a-real-token"), "the token is in no answer: {}", out[0]);
     assert!(out[1]["result"]["structuredContent"]["summary"].as_str().is_some_and(|s| s.contains("outside the allowed root")), "{}", out[1]);
     assert!(out[2]["result"]["tools"].is_array(), "{}", out[2]);

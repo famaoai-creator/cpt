@@ -44,12 +44,11 @@ import unicodedata
 
 # cpt's conventions and the way to call it (cpt_client.py, next to this one).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cpt_client import Cpt, CptError, fail, run, FOUND  # noqa: E402
+from cpt_client import Cpt, CptError, fail, load_def, load_record, run, FOUND  # noqa: E402
 
 POLICY = "cpt.action-policy/1"
 LEDGER = "cpt.action-ledger/1"
 SOURCE = "followups"
-MAX_DEF = 1024 * 1024
 MAX_MINUTES = 4 * 1024 * 1024
 MAX_LEDGER = 32 * 1024 * 1024
 MAX_FILES = 500
@@ -85,25 +84,9 @@ def decode(raw, path, what):
         fail(f"{path}: {what} is not UTF-8 ({e.reason} at byte {e.start})")
 
 
-def load_record(path, want, limit, hint=""):
-    text = decode(read_bytes(path, limit, f"a {want} record"), path, f"a {want} record")
-    try:
-        doc = json.loads(text)
-    except json.JSONDecodeError as e:
-        fail(f"{path}: not JSON ({e}); expected a {want} record{hint}")
-    if not isinstance(doc, dict) or doc.get("schema") != want:
-        fail(f"{path}: expected a {want} record{hint}")
-    return doc
-
-
 def load_policy(path):
     """The compartment's cpt.action-policy/1, from the file holding `cpt def show`'s answer."""
-    how = f" (cpt def show <c> {POLICY} <name> > file)"
-    shown = load_record(path, "cpt.def-show/1", MAX_DEF, how)
-    content = shown.get("content")
-    if not isinstance(content, dict) or content.get("schema") != POLICY:
-        fail(f"{path}: expected a {POLICY} definition{how}")
-    return Policy(content, path)
+    return Policy(load_def(path, POLICY), path)
 
 
 def strings(v, what, path, default):

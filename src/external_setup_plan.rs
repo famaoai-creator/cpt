@@ -89,7 +89,7 @@ struct SetupPayload {
 pub struct Prepared {
     pub request: GrantSetupRequest,
     compartment: CompartmentId,
-    client: Option<&'static cpt_adapter::external_clients::ExternalClientSpec>,
+    client: Option<cpt_adapter::external_clients::ExternalClientSpec>,
     host: Option<HostPaths>,
     planned: Option<Planned>,
     skill_preview: Option<SkillInstallResult>,
@@ -136,7 +136,7 @@ impl Prepared {
             config_sha256: self.planned.as_ref().and_then(|p| p.sha256.clone()),
             replaces: self.planned.as_ref().and_then(|p| p.replaces.clone()),
             skill: self.skill_preview.as_ref().map(|s| json!(s)),
-            spec_sha256: self.client.map(|spec| crate::audit::sha256_hex(format!("{spec:?}").as_bytes())),
+            spec_sha256: self.client.as_ref().map(|spec| crate::audit::sha256_hex(format!("{spec:?}").as_bytes())),
         }
     }
 
@@ -217,8 +217,8 @@ impl Prepared {
             "expires": expires,
             "direct_egress_allowed": self.direct_egress_allowed,
             "note": self.note,
-            "client": self.client.map(|c| c.id),
-            "server_name": self.client.map(|_| &self.request.server_name),
+            "client": self.client.as_ref().map(|c| &c.id),
+            "server_name": self.client.as_ref().map(|_| &self.request.server_name),
             "installed_config": installed.map(|d| &d.path).or_else(|| self.planned.as_ref().map(|p| &p.path).filter(|_| dry_run)),
             "replaced_grant": installed.and_then(|d| d.replaces.as_ref()).or_else(|| self.planned.as_ref().and_then(|p| p.replaces.as_ref()).filter(|_| dry_run)),
             "installed_skill": installed_skill,
@@ -234,12 +234,13 @@ impl Prepared {
 /// Validate a setup exactly as execution does, without writing state or client files.
 pub fn prepare(mut request: GrantSetupRequest, root: &Path, state: &Path, config: Option<&Path>) -> Result<Prepared, String> {
     let id = CompartmentId::new(&request.compartment)?;
-    let client = match &request.client {
-        Some(id) => Some(cpt_adapter::external_clients::find_client(id).ok_or_else(|| {
-            let ids: Vec<&str> = cpt_adapter::external_clients::clients().iter().map(|c| c.id).collect();
-            format!("unknown client {id:?}; expected one of: {}", ids.join(", "))
-        })?),
-        None => None,
+    // The operator's clients are read only for a setup that names a client.
+    let (client, host) = match &request.client {
+        Some(id) => {
+            let clients = crate::mcp_clients::load(config, state)?;
+            (Some(clients.find(id)?.clone()), Some(crate::external_setup::host_paths(&clients)?))
+        }
+        None => (None, None),
     };
     if request.install_skill && client.is_none() {
         return Err("--install-skill requires --client <id>".to_owned());
@@ -253,9 +254,8 @@ pub fn prepare(mut request: GrantSetupRequest, root: &Path, state: &Path, config
     if request.token_file.is_some() && request.token_storage != crate::external::TokenStorage::GrantFile {
         return Err("--token-file stores the token in that file; do not combine it with another --token-storage".to_owned());
     }
-    let host = if client.is_some() { Some(crate::external_setup::host_paths()?) } else { None };
     let path_env = std::env::var_os("PATH");
-    let place = match (client, host.as_ref()) {
+    let place = match (client.as_ref(), host.as_ref()) {
         (Some(spec), Some(host)) => Some(Place { spec, host, state, server_name: &request.server_name, path_env: path_env.as_deref() }),
         _ => None,
     };

@@ -6,7 +6,7 @@
 
 ## プログラムの約束
 
-`bin/` のプログラムは cpt と同じ約束で答えます。終了コードは 0 が済んだ、1 が見つけた（`minutes-lint` の指摘、`segment-monitor --strict` の警告）、2 がエラー（入力が読めない、UTF-8 でない、定義の形が違う、資料を取れなかった源がある）です。思わぬ失敗も 2 のエラーで、1（見つけた）にはなりません。エラーは標準エラーに `cpt.error/1` の1行で出し、標準出力には答えの JSON だけを出します。cpt の約束（終了コード、エラーの出し方、cpt の呼び方）は Python のクライアント `bin/cpt_client.py` に従います。これは `crates/cpt-client/python/cpt_client.py` の写しで（試験が同じ内容であることを確かめます）、cpt の答えの `schema` を確かめ、cpt のエラーを `cpt.error/1` の `kind` と文言のまま受け取ります。キットだけの共通部分（渡されたファイルと定義の読み方）は `bin/kitlib.py` にあります。どちらもキットと一緒に置かれます。
+`bin/` のプログラムは cpt と同じ約束で答えます。終了コードは 0 が済んだ、1 が見つけた（`minutes-lint` の指摘、`segment-monitor --strict` の警告）、2 がエラー（入力が読めない、UTF-8 でない、定義の形が違う、資料を取れなかった源がある）です。思わぬ失敗も 2 のエラーで、1（見つけた）にはなりません。エラーは標準エラーに `cpt.error/1` の1行で出し、標準出力には答えの JSON だけを出します。cpt の約束（終了コード、エラーの出し方、cpt の呼び方）は Python のクライアント `bin/cpt_client.py` に従います。これは `crates/cpt-client/python/cpt_client.py` の写しで（試験が同じ内容であることを確かめます）、cpt の答えの `schema` を確かめ、cpt のエラーを `cpt.error/1` の `kind` と文言のまま受け取ります。デザインと HTML のページは、同じく写しの `bin/cpt_page.py` が作ります。どれもキットと一緒に置かれます。
 
 定義は必ず cpt から渡します。プログラムの `--format`・`--glossary`・`--design`・`--edition` には、`cpt def show <c> <型> <名前>` の答え（`cpt.def-show/1` の JSON）を保存したファイルを渡します。定義の TOML ファイルをそのまま渡すと、エラーで断ります（cpt が確かめて見せた内容だけを使うため）。
 
@@ -260,8 +260,10 @@ cpt-workflow "$CPT" "$COMPARTMENT_DIR" review-check w1 minutes
 | `bin/materials-prep.py` | プログラム | 会議の資料を台帳（`cpt.source-ledger/1`）の方法だけで取り、`inbox/materials/` に記録と一緒に置く（`cpt act read`、確認は `cpt dialog`） |
 | `bin/meeting-hint.py` | プログラム | 用語集と資料の語から、Voice の `--prompt-file`（whisper のプロンプト）を作る |
 | `bin/minutes-relay.py` | プログラム | 最後まで文字起こしした会議を `meeting-tick` の結果から `inbox/transcripts/`・`inbox/materials/` へ一度だけ渡す（`cpt intake put`）。`health` で区間・空き容量・電池を見る（見るだけ） |
-| `bin/cpt_client.py` | ライブラリ | Python の `cpt_client`（`crates/cpt-client/python/cpt_client.py` の写し）：cpt の呼び方、終了コード、`cpt.error/1` |
-| `bin/kitlib.py` | ライブラリ | キットのプログラムの共通部分：渡されたファイル、記録、`cpt def show` の定義の読み方 |
+| `bin/cpt_client.py` | ライブラリ | Python の `cpt_client`（`crates/cpt-client/python/cpt_client.py` の写し）：cpt の呼び方、終了コード、`cpt.error/1`、渡されたファイルと `cpt def show` の定義の読み方 |
+| `bin/cpt_page.py` | ライブラリ | `cpt_page`（`crates/cpt-client/python/cpt_page.py` の写し）：デザイン、固定したロゴの照合、Markdown から HTML へ |
+| `bin/brand.py` | ライブラリ | デザインのうち、このキットだけが使う指針と作例 |
+| `bin/kitlib.py` | ライブラリ | 定義の中の一覧の読み方 |
 | `eval/` | 評価 | minutes-writer の評価の手順と架空の文字起こし、各プログラムの試験用の議事録（[eval/README.md](eval/README.md)） |
 | `types/*.md` | 文書 | 定義の型の中身（cpt は解釈しない） |
 | `examples/*` | 例 | 架空の `example-co` の定義と議事録の例 |

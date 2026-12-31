@@ -18,6 +18,8 @@ Outputs use `cpt.mail-message-list/1`, `cpt.mail-message/1` and `cpt.mail-draft/
 | `gmail` | Gmail API on `gmail.googleapis.com` only: message search/get and `users.me.drafts` create. |
 | `graph` | Microsoft Graph on `graph.microsoft.com` only: message search/get and draft message create. |
 
+To add a provider, write one class in `bin/cpt-mail-mcp.py` with `search`, `message` and `draft`, and name it in `PROVIDERS`. The checks of what a tool is given, the limits and the normalized answer are shared. It asks its service with `ask(host, path, body)` (`cpt_https.py`), which sends the token to that host only.
+
 Environment:
 
 ```text
@@ -30,6 +32,8 @@ MAIL_TOKEN=<bearer token>                   # gmail/graph, normally injected fro
 The connector does not implement OAuth renewal and does not execute token commands. HTTP redirects are refused and responses are capped at 2 MiB. Prefer API credentials whose write scope is draft creation only; do not provide a send-capable token unless the surrounding cpt effects and autonomy rules intentionally require it.
 
 ## cpt connection example
+
+The connector loads `cpt_connector.py` and `cpt_https.py` from its own folder. If you run a copy of `cpt-mail-mcp.py` elsewhere, copy all three files.
 
 ```toml
 [mail]

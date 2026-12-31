@@ -174,10 +174,20 @@ impl Uses<'_> {
     /// here) by `contract`, the one this program speaks. A provider that started and did not
     /// answer as it should is an error, and no other is tried: it has what it was given.
     pub fn call(&self, contract: &str, request: &Value, bounds: &Bounds) -> Result<Called, Error> {
+        self.run(contract, request, bounds, || self.resolve())
+    }
+
+    /// [`Uses::call`] with the `cpt.ext-resolve/1` just made (`held`: it is ready): for cpt
+    /// itself, which answers `cpt ext call` with what it resolved in the same process.
+    pub fn call_resolved(&self, (resolved, held): (&Value, bool), contract: &str, request: &Value, bounds: &Bounds) -> Result<Called, Error> {
+        self.run(contract, request, bounds, || self.read(held, resolved))
+    }
+
+    fn run(&self, contract: &str, request: &Value, bounds: &Bounds, resolve: impl FnOnce() -> Result<Resolved, Error>) -> Result<Called, Error> {
         let mut request = request.as_object().cloned().ok_or_else(|| err("usage", "a request to a provider is a JSON object"))?;
         request.insert("schema".into(), json!(contract));
         request.insert("compartment".into(), json!(self.compartment));
-        let provider = match self.resolve()? {
+        let provider = match resolve()? {
             Resolved::Ready(provider) => provider,
             Resolved::Not(why) => return Ok(Called::Without(why)),
         };

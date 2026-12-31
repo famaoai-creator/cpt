@@ -18,6 +18,7 @@
   - `tools.py`: 安全なツール定義・読み取り専用ホワイトリスト・TOML 検証・確認付き実行
   - `runner.py`: Ollama / `llama-server` 対応のローカル CLI ランナー（`--onboard`, `--save-trace`, `/status`, `/cwd`, `/dry-run`, `/help` 対応）
   - `mcp_server.py`: 定額 CLI エージェント向けの stdio MCP サーバー（5 ツール + `cpt-onboard` プロンプト公開）
+  - `cpt_connector.py`: MCP の入出力（`crates/cpt-client/python/cpt_connector.py` の写し）
   - `dataset.py`: SFT データ生成・検証ヘルパー
 - `skills/cpt-onboarding/SKILL.md`: Claude Code / Codex / Antigravity 向けオンボーディング Skill
 - `mcp/SETUP.md`: 定額 CLI エージェントへの MCP + Skill 登録ガイド

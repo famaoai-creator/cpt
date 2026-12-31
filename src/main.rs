@@ -196,6 +196,9 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt ext resolve <ext> <use> --compartment <c>
                                            the program another extension provides for [cpt.uses.<use>] of <ext>,
                                            or why there is none (exit 1)  [operator's programs, not a session]
+  cpt ext call <ext> <use> --compartment <c> --contract <contract> --within <seconds> [--max-answer <bytes>]
+                                           ask that program: the request (a JSON object) on standard input, its answer
+                                           in cpt.ext-call/1, or why there is none (exit 1)  [operator's programs]
   cpt ext generation list | check <manifest> | register <manifest> <sha256>
                                            register generation engine extensions
   cpt ext status | accept                  the operator's files (connections, channels, devices, gate,
@@ -1194,8 +1197,10 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 }
             }
             cpt::name::check("server name", server_name)?;
-            let host = cpt::external_setup::host_paths()?;
-            let mut clients = cpt::external_setup::inspect_clients(&host, &state_folder()?, std::env::var_os("PATH").as_deref(), server_name);
+            let state = state_folder()?;
+            let known = cpt::mcp_clients::load(config_dir().as_deref(), &state)?;
+            let host = cpt::external_setup::host_paths(&known)?;
+            let mut clients = cpt::external_setup::inspect_clients(&known, &host, &state, std::env::var_os("PATH").as_deref(), server_name);
             if installed_only {
                 clients.retain(|c| c.installed);
             }
@@ -1237,22 +1242,14 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 let op = if force { "replace-skill" } else { "install-skill" };
                 Some(external_by("cpt mcp install-skill", op, "*", &subject, None, env_session.as_deref(), root.as_deref())?.0)
             };
-            let host = cpt::external_setup::host_paths()?;
             let state = state_folder()?;
+            let clients = cpt::mcp_clients::load(config_dir().as_deref(), &state)?;
+            let host = cpt::external_setup::host_paths(&clients)?;
             let specs: Vec<_> = if all && target.is_none() {
-                let statuses = cpt::external_setup::inspect_clients(&host, &state, std::env::var_os("PATH").as_deref(), "cpt");
-                statuses
-                    .into_iter()
-                    .filter(|s| s.installed)
-                    .filter_map(|st| cpt_adapter::external_clients::find_client(st.id))
-                    .filter(|spec| spec.skills.is_some())
-                    .collect()
+                let statuses = cpt::external_setup::inspect_clients(&clients, &host, &state, std::env::var_os("PATH").as_deref(), "cpt");
+                statuses.into_iter().filter(|s| s.installed).filter_map(|st| clients.find(&st.id).ok()).filter(|spec| spec.skills.is_some()).collect()
             } else if let Some(id) = target.filter(|_| !all) {
-                let spec = cpt_adapter::external_clients::find_client(id).ok_or_else(|| {
-                    let ids: Vec<&str> = cpt_adapter::external_clients::clients().iter().map(|c| c.id).collect();
-                    CptError::usage(format!("unknown client {id:?}; expected one of: {}", ids.join(", ")))
-                })?;
-                vec![spec]
+                vec![clients.find(id).map_err(CptError::usage)?]
             } else {
                 return Err(CptError::usage("usage: cpt mcp install-skill <client|--all> [--force] [--dry-run]"));
             };
@@ -1296,12 +1293,10 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     other => return Err(CptError::usage(format!("unknown flag {other}"))),
                 }
             }
-            let spec = cpt_adapter::external_clients::find_client(client_id).ok_or_else(|| {
-                let ids: Vec<&str> = cpt_adapter::external_clients::clients().iter().map(|c| c.id).collect();
-                CptError::usage(format!("unknown client {client_id:?}; expected one of: {}", ids.join(", ")))
-            })?;
-            let host = cpt::external_setup::host_paths()?;
             let state = state_folder()?;
+            let clients = cpt::mcp_clients::load(config_dir().as_deref(), &state)?;
+            let host = cpt::external_setup::host_paths(&clients)?;
+            let spec = clients.find(client_id).map_err(CptError::usage)?;
             let root = find_root(&cwd);
             let path_env = std::env::var_os("PATH");
             let place = cpt::external_setup::Place { spec, host: &host, state: &state, server_name, path_env: path_env.as_deref() };
@@ -1360,7 +1355,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             }
             let mut removed_skill = None;
             if remove_skill_flag {
-                match cpt::external_setup::remove_skill(spec, &host, &state, path_env.as_deref(), force) {
+                match cpt::external_setup::remove_skill(&clients, spec, &host, &state, path_env.as_deref(), force) {
                     Ok(r) => removed_skill = Some(r),
                     Err(e) => problems.push(e),
                 }

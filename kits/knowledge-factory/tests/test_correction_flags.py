@@ -15,7 +15,7 @@ FLAGS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FLAGS)
 
 # A cpt that keeps its store and its inbox in state.json beside it, as much of cpt as the
-# program uses: caller, which, store kv.get / kv.cas, intake put (never replaces a file;
+# program uses: caller, which, settings, ext call, store kv.get / kv.cas, intake put (never replaces a file;
 # refuses when held or when told to fail).
 FAKE_CPT = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -34,6 +34,19 @@ if args == ["caller"]:
     done({"schema": "cpt.caller/1", "session": False})
 if args == ["which", "."]:
     done({"schema": "cpt.which/1", "compartment": os.path.basename(os.getcwd())})
+if args == ["settings", "knowledge-factory"]:
+    done({"schema": "cpt.settings/1", "ext": "knowledge-factory", "settings": {}, "uses": s.get("uses", [])})
+if args[:4] == ["ext", "call", "knowledge-factory", "corrections"]:
+    c, after = args[5], json.load(sys.stdin)["after"]
+    assert args[4] == "--compartment" and args[6:8] == ["--contract", "cpt.work-corrections-read/1"], args
+    v = {"schema": "cpt.ext-call/1", "ext": args[2], "use": args[3], "compartment": c, "state": s["state"]}
+    if s["state"] != "ready":
+        v.update(message="'corrections' is " + s["state"], quiet=s["state"] == "absent")
+        print(json.dumps(v))
+        sys.exit(1)
+    items = [x for x in json.load(open(os.path.join(here, "corrections.json"))).get(c, []) if x["audit_line"] > after]
+    v["answer"] = {"schema": args[7], "compartment": c, "after": after, "corrections": items, "truncated": False}
+    done(v)
 if args == ["store"]:
     r = json.load(sys.stdin)
     assert r["ext"] == "knowledge-factory" and r["key"] == "corrections.after_line", r
@@ -114,12 +127,12 @@ class CorrectionFlagsTest(unittest.TestCase):
     def corrections(self, by_compartment):
         (self.bin / "corrections.json").write_text(json.dumps(by_compartment))
 
-    def run_flags(self, folder):
+    def run_flags(self, folder, *more):
         """The program's exit code (2: the error run() writes), its answer, its error."""
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
-                code = FLAGS.main([str(self.bin / "cpt"), str(folder)])
+                code = FLAGS.main([str(self.bin / "cpt"), str(folder), *more])
         except FLAGS.CptError as e:
             return 2, None, e.message
         return code, json.loads(out.getvalue()), ""
@@ -156,6 +169,22 @@ class CorrectionFlagsTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("another compartment", err)
         self.assertEqual(self.state(), before)
+
+    def test_a_declared_use_is_asked_and_the_program_beside_cpt_never_stands_in(self):
+        coverage = self.bin / "cpt-work-coverage"
+        coverage.write_text("#!/bin/sh\necho 'the program beside cpt ran' >&2\nexit 3\n")
+        for state in ("absent", "changed"):
+            self.save_state({**self.state(), "uses": ["corrections"], "state": state})
+            code, _, err = self.run_flags(self.a)
+            self.assertEqual(code, 2)
+            self.assertIn(state, err)
+            self.assertEqual((self.state()["inbox"], self.state()["store"]), ({}, {"company-a": {}}), "no flag and no cursor")
+        self.save_state({**self.state(), "state": "ready"})
+        code, _, err = self.run_flags(self.a, "--coverage", str(coverage))
+        self.assertEqual(code, 2)
+        self.assertIn("leave --coverage out", err)
+        code, out, err = self.run_flags(self.a)
+        self.assertEqual((code, len(out["put"]), out["cursor"]), (0, 3, 15), err)
 
     def test_a_failed_put_keeps_the_cursor_before_it_and_a_put_already_there_counts_as_done(self):
         s = self.state()

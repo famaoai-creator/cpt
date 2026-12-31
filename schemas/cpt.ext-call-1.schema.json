@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ext-call/1",
+  "title": "cpt ext call result",
+  "description": "What the program that provides [cpt.uses.<use>] of <config>/ext/<ext>.toml in one compartment answered (exit 0), or why an optional use has none (exit 1): nothing was run then. A required use without a provider, and a provider that failed, are cpt.error/1.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "ext",
+    "use",
+    "compartment",
+    "state"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ext-call/1"
+    },
+    "ext": {
+      "type": "string",
+      "description": "the extension that asks"
+    },
+    "use": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "ready",
+        "not-declared",
+        "absent",
+        "not-accepted",
+        "out-of-scope",
+        "ambiguous",
+        "changed"
+      ],
+      "description": "as cpt ext resolve gives it"
+    },
+    "answer": {
+      "type": "object",
+      "description": "the provider's answer: its schema is the contract asked by, its compartment this one"
+    },
+    "message": {
+      "type": "string",
+      "description": "why there is no answer"
+    },
+    "quiet": {
+      "type": "boolean",
+      "description": "no answer: whether the provider is only not there (go on without a word); otherwise say the message"
+    }
+  },
+  "if": {
+    "properties": {
+      "state": {
+        "const": "ready"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "answer"
+    ]
+  },
+  "else": {
+    "required": [
+      "message",
+      "quiet"
+    ]
+  }
+}

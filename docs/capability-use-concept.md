@@ -223,15 +223,15 @@ match cpt.uses("meeting", "transcribe", compartment).call(CONTRACT, &request, &b
 
 ### キットが機能を要るとき
 
-キットのプログラムにも、キットの外のプログラムを呼ぶものがあります。例えば `knowledge-factory` の `correction-flags.py` は `cpt-work-coverage` （引数、無ければ `cpt` の隣）を、`meeting-minutes` の `minutes-relay.py` はマシンのアダプター（引数で渡したときだけ）を呼びます。今は、キットを入れた人が README を読むまで、何が要るか分かりません。
+キットのプログラムにも、キットの外のプログラムを呼ぶものがあります。例えば `knowledge-factory` の `correction-flags.py` は、下の約束（宣言が無ければ `cpt` の隣の `cpt-work-coverage`）を、`meeting-minutes` の `minutes-relay.py` はマシンのアダプター（引数で渡したときだけ）を呼びます。今は、キットを入れた人が README を読むまで、何が要るか分かりません。
 
 キットにも `[uses]` を書けます（`cpt.kit/3`。`cpt.kit/2` に足すだけ。**実装済み**）。
 
 ```toml
 # kit.toml
-[uses.coverage]
-contract = "cpt.work-corrections-read/1"   # 名前は例
-need = "required"
+[uses.corrections]
+contract = "cpt.work-corrections-read/1"
+need = "optional"
 why = "本人の訂正を旗にする（correction-flags）"
 ```
 
@@ -280,6 +280,7 @@ Playground の `[meeting_tick.transcribe]` の `command`・`provider` も同じ�
 | 4a. 一言の文字起こし（**実装済み**） | `cpt.voice-dictate/1`（Console・Companion の「押して話す」） | 段階3と同じ通し試験で、`ext/voice.toml` の1か所を直すと両方の相手が替わる |
 | 4b. 知識の参照（**実装済み**） | `cpt.knowledge-find/1`、`cpt.knowledge-read/1`（Voice の会議メモ、Workflow の `--knowledge`） | 同じ通し試験で、両方がノートを読める |
 | 4c. キットの `[uses]`（**実装済み**） | `cpt.kit/3`、`cpt kit status`・`adopt`、Console の手順 | 示された文面をそのまま書いて受け入れると `ready` になる |
+| 4d. Rust でないプログラム（**実装済み**） | `cpt ext call`、Python の `Cpt.use`、`knowledge-factory` の `[uses]` | キットが示した宣言を書いて受け入れると、固定した `cpt-work-coverage` が動く |
 | 4. 広げる（残り） | 提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
 
 段階1のモデル（[capability_use.py](formal/boundaries/capability_use.py)）で確かめたこと。最後の1つは呼び出しの性質なので、段階2の [capability_call.py](formal/projects/capability_call.py) で確かめました：

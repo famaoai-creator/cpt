@@ -477,7 +477,7 @@ fn old_installed_kit_keeps_its_source_and_still_refuses_a_collision() {
     fs::create_dir_all(&dir).unwrap();
     let old = fs::read_to_string(repo().join("kits/deliverable-factory/kit.toml"))
         .unwrap()
-        .replace("version = 2", "version = 1")
+        .replace("version = 3", "version = 1")
         .replace("deliverable-briefs", "briefs");
     fs::write(dir.join("kit.toml"), old).unwrap();
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();

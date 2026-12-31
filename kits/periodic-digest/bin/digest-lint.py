@@ -28,8 +28,8 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cpt_client import FOUND, fail, run  # noqa: E402
-from digestlib import load_plan, parse_bundle, read_text  # noqa: E402
+from cpt_client import FOUND, fail, run, read_text  # noqa: E402
+from digestlib import load_plan, parse_bundle  # noqa: E402
 
 SCHEMA = "cpt.digest-lint/1"
 MAX_DIGEST = 512 * 1024

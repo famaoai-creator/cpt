@@ -1,6 +1,6 @@
 """A program that calls another extension's (`cpt_client::uses`): who gets the request, and what runs.
 
-Code: crates/cpt-client/src/uses.rs `Uses::call`, `resolve`; crates/cpt-client/src/pinned.rs
+Code: crates/cpt-client/src/uses.rs `Uses::call`, `resolve` (`cpt ext call` runs the same); crates/cpt-client/src/pinned.rs
   `pinned_command`
 Property: S (stale) a call that starts after the person withdrew the provider, or accepted
   another, gives nothing to the one before; B (bytes) what gets a request is the program

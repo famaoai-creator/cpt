@@ -159,6 +159,12 @@ priority); this connector knows none of it. Without it, only the disk is watched
 portable disk_usage) and builds run as they are."""
 import datetime, fcntl, glob, hashlib, importlib.util, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time, urllib.parse
 
+# The MCP side (cpt_connector.py), next to this one. No bytecode is written beside it: an installed
+# kit's folder is the operator's, and a file added there is a change to accept.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from cpt_connector import serve, text, unknown_tool  # noqa: E402
+
 ALLOWED = os.environ.get("DEV_MCP_ALLOWED_ROOT", "")
 DEFAULT_DIR = os.environ.get("DEV_MCP_DEFAULT_DIR", "")
 NOTES = os.environ.get("DEV_MCP_NOTES", "")
@@ -180,16 +186,6 @@ def num(name, default):
         return default
 
 MATTER = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
-
-def send(msg):
-    sys.stdout.write(json.dumps(msg) + "\n")
-    sys.stdout.flush()
-
-def result(rid, res):
-    send({"jsonrpc": "2.0", "id": rid, "result": res})
-
-def error(rid, code, message):
-    send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
 
 # --- the project definition ------------------------------------------------------------
 
@@ -1243,7 +1239,6 @@ JOBS_SHOWN = 8       # the failed checks written in full; the others by name
 def gh_review():
     """The source gh-review's own functions: what counts as a failed check, or as asking for
     changes, is said once, there. It lies beside this program."""
-    sys.dont_write_bytecode = True  # nothing is written into the kit's folder
     spec = importlib.util.spec_from_file_location("gh_review", os.path.join(KIT, "bin", "gh-review.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -2097,80 +2092,37 @@ def raised(name, e):
     text = " ".join(f"{type(e).__name__}: {e}".split())
     return clipped(f"{name} raised {without_token(text)}", 500)
 
-def call(rid, params):
+def call(name, arguments):
     """Answer one tools/call. Whatever goes wrong, it is answered, and by what is known:
     before the tool ran, an error (nothing was done); a tool that raised, an error that says
     so; an answer that cannot be written, the tool's own status with the reason."""
-    name = params.get("name")
     tool = {"test": run_tests, FORMER_TEST: former_test, "checks": checks, "project": about, "remove": remove, "rename": rename,
             "publish": publish, "workspace": workspace,
             "release": release, "tidy": tidy, "review_notes": review_notes, "ci_notes": ci_notes,
             "rerun_failed": rerun_failed, "merge_notes": merge_notes, "merge": merge, "base_checks": base_checks, "watch_base": watch_base,
-            "rerun_not_run": rerun_not_run}.get(name) if isinstance(name, str) else None
+            "rerun_not_run": rerun_not_run}.get(name)
     if tool is None:
-        error(rid, -32602, "unknown tool")
-        return
+        raise unknown_tool()
     try:
-        values, failed = tool(params.get("arguments") or {})
+        values, failed = tool(arguments)
         if not isinstance(values, dict):
             raise TypeError("the tool answered no values")
     except Exception as e:  # a tool that raises answers an error; the connector goes on
         values, failed = {"status": "error", "summary": raised(name, e)}, True
     is_error = bool(failed) and values.get("status") == "error"
     try:
-        text = values.get("output_tail") or values.get("summary", "")
-        answer = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {
-            "content": [{"type": "text", "text": text if isinstance(text, str) else str(text)}],
-            "structuredContent": {k: v for k, v in values.items() if k != "output_tail"},
-            "isError": is_error}})
+        said = values.get("output_tail") or values.get("summary", "")
+        answer = text(said if isinstance(said, str) else str(said), {k: v for k, v in values.items() if k != "output_tail"}, is_error)
+        json.dumps(answer)
+        return answer
     except Exception as e:
         # The tool is over: what it did stands, so its status is said, not an error made of
         # an answer that cannot be written.
         why = raised(f"the answer of {name}", e)
-        answer = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {
-            "content": [{"type": "text", "text": why}],
-            "structuredContent": {"status": str(values.get("status", "")), "summary": why},
-            "isError": is_error}})
-    sys.stdout.write(answer + "\n")
-    sys.stdout.flush()
-
-def handle(msg):
-    method = msg.get("method", "")
-    rid = msg.get("id")
-    if method == "initialize":
-        result(rid, {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
-                     "serverInfo": {"name": "dev", "version": "1"}})
-    elif method == "tools/list":
-        result(rid, {"tools": TOOLS})
-    elif method == "tools/call":
-        call(rid, msg.get("params") if isinstance(msg.get("params"), dict) else {})
-    elif rid is not None:
-        error(rid, -32601, "method not found")
+        return text(why, {"status": str(values.get("status", "")), "summary": why}, is_error)
 
 def main():
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if not isinstance(msg, dict):
-            continue
-        try:
-            handle(msg)
-        except BrokenPipeError:
-            return  # nobody reads the answers any more
-        except Exception as e:
-            # Nothing of the connector's own handling ends it: the message is answered with
-            # an error where it can be, and the next one is read. (`call` lets nothing out
-            # once a tool has run, so this never says of a write made that it failed.)
-            try:
-                if msg.get("id") is not None:
-                    error(msg.get("id"), -32603, raised("the connector", e))
-            except Exception:
-                pass
+    serve("dev", "1", TOOLS, call)
 
 if __name__ == "__main__":
     main()

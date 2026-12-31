@@ -1,11 +1,11 @@
 schema = "cpt.kit/2"
 name = "solo-office"
-version = 1
+version = 2
 description = "The back office of a business of one (Japan): anything dropped in inbox/office (a request for a quote, an order, a delivery, a bill, a receipt) opens one Work; the clerk writes only slips (cpt.office-slip/1), and office.py, outside sessions, books the accepted ones: quotes and invoices with their numbers and tax, payables, an append-only ledger, bank rows matched to invoices, one question for each payment run and its transfer file, deadlines, a daily brief; books.py closes the year and estimates its taxes. No AI computes a total, moves money or files a return."
 skills = ["skills/office-clerk", "skills/office-check"]
 # Placed under <config>/kits/solo-office/. office.py and books.py run outside sessions, as the
 # person or a scheduler. bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py.
-programs = ["bin/cpt_client.py", "bin/officelib.py", "bin/transfer.py", "bin/payments.py", "bin/view.py", "bin/office.py", "bin/books.py"]
+programs = ["bin/cpt_client.py", "bin/cpt_connector.py", "bin/officelib.py", "bin/transfer.py", "bin/payments.py", "bin/view.py", "bin/office.py", "bin/books.py"]
 
 [requires]
 "cpt.solo-profile/1" = { need = "required", why = "who the business is, its terms, price list, bank account, tax methods and private share of costs" }

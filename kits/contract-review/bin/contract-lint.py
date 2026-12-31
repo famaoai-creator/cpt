@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-from cpt_client import run
+from cpt_client import load_def, read_text, run
 
 SCHEMA = "cpt.contract-lint/1"
 MAX_BYTES = 384 * 1024
@@ -14,36 +14,10 @@ CLAUSE_REF = re.compile(r"(clause|条項|section)\s*[0-9ivxIVX]+", re.IGNORECASE
 SEVERITY = re.compile(r"severity\s*[:：]\s*(critical|high|medium|low|info|重大|高|中|低)", re.IGNORECASE)
 
 
-MAX_DEF = 1024 * 1024
-
-
-def read_capped(path, limit, what):
-    with open(path, "rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"{what} exceeds {limit // 1024} KiB")
-    return data
-
-
-def load_definition(path, want):
-    """The content of one definition as `cpt def show` prints it (cpt.def-show/1)."""
-    raw = read_capped(path, MAX_DEF, "definition answer")
-    try:
-        shown = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        raise ValueError("definition file is not cpt def show's JSON answer") from None
-    if not isinstance(shown, dict) or shown.get("schema") != "cpt.def-show/1":
-        raise ValueError("definition file is not cpt def show's JSON answer")
-    data = shown.get("content")
-    if not isinstance(data, dict) or data.get("schema") != want:
-        raise ValueError(f"definition content is not cpt.contract-playbook/1")
-    return data
-
-
 def load_policy(path):
     if path is None:
         return {"review_sections": ["Clause map", "Issues", "Questions", "Redline guidance", "Human judgment"], "required_clauses": [], "prohibited_clauses": []}
-    data = load_definition(path, "cpt.contract-playbook/1")
+    data = load_def(path, "cpt.contract-playbook/1")
     for key in ("review_sections", "required_clauses", "prohibited_clauses"):
         if not isinstance(data.get(key), list) or any(not isinstance(x, str) or not x for x in data[key]):
             raise ValueError(f"playbook {key} must be a list of strings")
@@ -54,8 +28,7 @@ def lint(artifact, policy_path=None):
     path = Path(artifact)
     if path.is_symlink() or not path.is_file():
         raise ValueError("artifact is not a plain file")
-    data = read_capped(path, MAX_BYTES, "artifact")
-    text = data.decode("utf-8")
+    text = read_text(path, MAX_BYTES, "artifact")
     policy = load_policy(policy_path)
     lines = text.splitlines()
     headings = [(i, m.group(1).strip()) for i, line in enumerate(lines, 1) if (m := HEADING.match(line))]

@@ -517,6 +517,26 @@ fn the_segment_monitor_times_a_segment_by_its_own_rate_and_takes_one_without_a_s
     assert_eq!((v["items"].as_array().unwrap().len(), &v["items"][0]["slot"]), (1, &json!(1000)), "{v}");
 }
 
+/// Minutes may quote a command or a file: it is a code block, and the edition's rules hold in it.
+#[test]
+fn a_code_block_is_kept_as_written_and_leaks_nothing_an_edition_leaves_out() {
+    let t = T::new();
+    let (doc, out) = (t.base.join("code.md"), t.base.join("code.html"));
+    let text = "# 会議\n\n## 決定事項\n\n```\n# *not* a heading プロジェクト青葉\n- <b>\n```\n\n## 未決事項\n\n```\n# a comment\n```\n\n秘密の論点\n\n## 参考\n\nおわり\n";
+    fs::write(&doc, text).unwrap();
+    let render = |more: &[&str]| {
+        let args: Vec<&str> = [doc.to_str().unwrap(), out.to_str().unwrap()].iter().chain(more).copied().collect();
+        let (ok, _, all) = program("render-minutes.py", &args, None);
+        assert!(ok, "{all}");
+        fs::read_to_string(&out).unwrap()
+    };
+    let html = render(&[]);
+    assert!(html.contains("<pre><code># *not* a heading プロジェクト青葉\n- &lt;b&gt;</code></pre>") && html.contains("秘密の論点"), "{html}");
+    let html = render(&["--edition", &example("edition-official.toml")]);
+    assert!(html.contains("# *not* a heading （非公開）") && html.contains("おわり"), "{html}");
+    assert!(!html.contains("青葉") && !html.contains("a comment") && !html.contains("秘密の論点"), "a line of the block ended the section left out: {html}");
+}
+
 #[test]
 fn the_official_edition_redacts_a_term_split_by_emphasis_or_code() {
     let t = T::new();

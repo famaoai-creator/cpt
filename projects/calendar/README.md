@@ -21,6 +21,8 @@ Every response is JSON-RPC content plus `structuredContent`. Errors are MCP tool
 | `google` | Google Calendar API v3 `events.list` / `events.get` on `www.googleapis.com` only. |
 | `microsoft` | Microsoft Graph `calendarView` / event read on `graph.microsoft.com` only. |
 
+To add a provider, write one class in `bin/cpt-calendar-mcp.py` with `events`, `event`, `made` and `insert`, and name it in `PROVIDERS`. Its events use the fields of the fixture format below. The checks of what a tool is given, the free times, the refusal of a taken time and the normalized answer are shared. It asks its service with `ask(host, path, body)` (`cpt_https.py`), which sends the token to that host only.
+
 Environment:
 
 ```text
@@ -54,6 +56,8 @@ Either a bare array or an object with `events`. Events may already use the norma
 Google-shaped `start.dateTime` / `end.dateTime`, Microsoft-shaped `start.dateTime`, and all-day `date` values are normalized. An EventKit exporter can write this same JSON file and then be used through the fixture transport without giving the connector direct calendar access.
 
 ## cpt connection example
+
+The connector loads `cpt_connector.py` and `cpt_https.py` from its own folder. If you run a copy of `cpt-calendar-mcp.py` elsewhere, copy all three files.
 
 ```toml
 [calendar]

@@ -17,7 +17,7 @@
 
 ## 人の訂正を旗にする（`correction-flags.py`）
 
-`cpt-work-coverage --corrections`（projects/workflow）が返す本人の訂正を、1件ずつ旗 `corr-<work>-<監査ログの行>.md` にします。
+`cpt-work-coverage`（projects/workflow）が返す本人の訂正を、1件ずつ旗 `corr-<work>-<監査ログの行>.md` にします。
 
 - 旗は置き場所を指すだけです（`source: correction`、Work、種類、監査ログの行、コンソールのレビュー回のファイル名）。人のメモ・引用・直した行は写しません。キュレーターが `work_show` と `inbox/reviews/` を自分で読むので、読んだものの由来の印は cpt が付け、キュレーターが書く知識にも引き継がれます。
 - 対象は本人（`person:`）の判定だけです。規則（`policy:`）の判定、cpt 自身の確認、確認役の助言は手順の改善の材料なので、desk の `[improve]` に任せます。メモもレビュー回も無い訂正（案件の打ち切りなど）は旗にしません。
@@ -38,7 +38,19 @@ cpt ext accept                                   # 人が受け入れる
 python3 <config>/kits/knowledge-factory/bin/correction-flags.py /absolute/bin/cpt /absolute/tree/company-a
 ```
 
-`cpt-work-coverage` は `cpt` と同じフォルダーにあるものを使います。別の場所なら `--coverage /absolute/path/cpt-work-coverage` を渡します。運用者の cron / launchd / systemd timer で、セッションの外から流します。出力は [cpt.correction-flags/1](schemas/cpt.correction-flags-1.schema.json) で、終了コードは 0=完了、2=エラー（置けた旗の分だけカーソルが進みます）です。
+訂正をどのプログラムに尋ねるかは、2通りです。
+
+- **約束で頼む（お勧め）**：`ext/knowledge-factory.toml` に次を足し、[提供する側](../../projects/workflow/README.md#ほかのプログラムに提供するprovide)も登録して `cpt ext accept` します。足す文面は `cpt kit status knowledge-factory --compartment <c>` も出します。動くのは人が sha256 で固定したプログラムだけで、使えないときは理由を言って止まります（隣のプログラムには替えません）。`--coverage` とは一緒に使えません。
+
+  ```toml
+  [cpt.uses.corrections]
+  contract = "cpt.work-corrections-read/1"
+  need = "optional"
+  ```
+
+- **宣言しない**：これまでどおり、`cpt` と同じフォルダーの `cpt-work-coverage` を使います。別の場所なら `--coverage /absolute/path/cpt-work-coverage` を渡します。
+
+運用者の cron / launchd / systemd timer で、セッションの外から流します。出力は [cpt.correction-flags/1](schemas/cpt.correction-flags-1.schema.json) で、終了コードは 0=完了、2=エラー（置けた旗の分だけカーソルが進みます）です。
 
 ## 定義の直し
 

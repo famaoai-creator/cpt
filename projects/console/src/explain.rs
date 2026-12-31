@@ -27,6 +27,7 @@ pub fn title(file: &str, ja: bool) -> String {
         "devices.toml" => s.t("マイクやカメラなどの機器", "Devices"),
         "budgets.toml" => s.t("使ってよい量", "Budgets"),
         "loops.toml" => s.t("くり返し動く処理", "What runs again and again"),
+        "mcp-clients.toml" => s.t("cpt につなぐ外の AI ツール", "AI tools connected to cpt"),
         "models.toml" => s.t("AI のモデル", "AI models"),
         "sources.toml" => s.t("取り込み元", "Sources"),
         "ext/console.toml" => s.t("この画面の拡張", "This console's extensions"),

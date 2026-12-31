@@ -21,17 +21,21 @@ import os
 import re
 import sys
 import tempfile
-import urllib.error
 import urllib.parse
-import urllib.request
 try:
     from zoneinfo import ZoneInfo
 except ImportError:  # Python before 3.9 is not supported by the connector's environments.
     ZoneInfo = None
 
+# The MCP side (cpt_connector.py) and the asking of a service (cpt_https.py), next to this
+# one. No bytecode is written beside them.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cpt_https  # noqa: E402
+from cpt_connector import failure, serve, text, unknown_tool  # noqa: E402
+
 MAX_BODY = 1024 * 1024
 MAX_EVENTS = 100
-MAX_MESSAGE = 1024 * 1024
 SCHEMA = "cpt.calendar-events/1"
 TRANSPORT = os.environ.get("CALENDAR_TRANSPORT", "fixture")
 FIXTURE = os.environ.get("CALENDAR_FIXTURE", "")
@@ -41,28 +45,6 @@ MODE = os.environ.get("CALENDAR_MODE", "")
 MAX_AGE_SECONDS = os.environ.get("CALENDAR_MAX_AGE_SECONDS", "")
 # Where online meetings are joined. A link found in an event's words counts only on these.
 MEETING_LINK = re.compile(r"https://(?:meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|(?:[a-z0-9-]+\.)?zoom\.us|[a-z0-9-]+\.webex\.com)/[^\s<>\"'\\]{1,900}")
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-OPENER = urllib.request.build_opener(NoRedirect)
-
-class Refused(ValueError):
-    """The calendar service answered with an error status."""
-    def __init__(self, code):
-        super().__init__(f"calendar service answered HTTP {code}")
-        self.code = code
-
-def send(msg):
-    sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
-
-def result(rid, value):
-    send({"jsonrpc": "2.0", "id": rid, "result": value})
-
-def error(rid, code, message):
-    send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
 
 def clean_text(value, field, limit=1000, required=False):
     if value is None:
@@ -213,32 +195,8 @@ def join_link(raw):
             return found.group(0)
     return None
 
-def bounded_read(stream):
-    data = stream.read(MAX_BODY + 1)
-    if len(data) > MAX_BODY:
-        raise ValueError("calendar response exceeded 1 MiB")
-    return data
-
-def http_json(url, body=None):
-    if not TOKEN:
-        raise ValueError("CALENDAR_TOKEN is not configured")
-    if not TOKEN.isascii() or any(ord(c) < 33 or ord(c) == 127 for c in TOKEN):
-        raise ValueError("CALENDAR_TOKEN contains invalid characters")
-    headers = {"Accept": "application/json", "Authorization": "Bearer " + TOKEN}
-    data = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(url, data=data, headers=headers)
-    try:
-        with OPENER.open(request, timeout=15) as response:
-            if response.status not in (200, 201):
-                raise ValueError(f"calendar service answered HTTP {response.status}")
-            return json.loads(bounded_read(response).decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise Refused(exc.code) from None
-    except urllib.error.URLError as exc:
-        raise ValueError("calendar service could not be reached") from exc
+def ask(host, path, body=None):
+    return cpt_https.ask("calendar", host, path, TOKEN, "CALENDAR_TOKEN", body, limit=MAX_BODY, timeout=15)
 
 def rfc3339(seconds):
     return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -250,27 +208,6 @@ def page_of(data, key, more, whole):
     if whole and data.get(more):
         raise ValueError(f"the window holds more than {MAX_EVENTS} events: ask about fewer days")
     return data.get(key, [])
-
-def google_events(calendar_id, time_min, time_max, limit, whole=False):
-    quoted = urllib.parse.quote(calendar_id, safe="")
-    query = urllib.parse.urlencode({
-        "singleEvents": "true", "orderBy": "startTime", "timeMin": rfc3339(time_min),
-        "timeMax": rfc3339(time_max), "maxResults": str(limit),
-    })
-    data = http_json(f"https://www.googleapis.com/calendar/v3/calendars/{quoted}/events?{query}")
-    return page_of(data, "items", "nextPageToken", whole)
-
-def microsoft_events(calendar_id, time_min, time_max, limit, whole=False):
-    if calendar_id in ("", "primary"):
-        base = "https://graph.microsoft.com/v1.0/me/calendarView"
-    else:
-        base = "https://graph.microsoft.com/v1.0/me/calendars/" + urllib.parse.quote(calendar_id, safe="") + "/calendarView"
-    query = urllib.parse.urlencode({
-        "startDateTime": rfc3339(time_min), "endDateTime": rfc3339(time_max),
-        "$top": str(limit), "$orderby": "start/dateTime",
-    })
-    data = http_json(base + "?" + query)
-    return page_of(data, "value", "@odata.nextLink", whole)
 
 def validate_mode(raw=None):
     mode = MODE if raw is None else raw
@@ -295,7 +232,7 @@ def fixture_events(window=None):
         raise ValueError("CALENDAR_FIXTURE must not be a link")
     max_age = parse_max_age(MAX_AGE_SECONDS)
     with open(FIXTURE, "rb") as stream:
-        data = bounded_read(stream)
+        data = cpt_https.bounded_read(stream, MAX_BODY, "CALENDAR_FIXTURE")
     value = json.loads(data.decode("utf-8"))
     if window is not None and isinstance(value, dict) and value.get("provider") == "agenda-freebusy":
         # The absence of a busy block only means free inside this projection.
@@ -323,14 +260,106 @@ def fixture_events(window=None):
         return value
     raise ValueError("the fixture is a JSON object with an events array")
 
-def raw_events(calendar_id, time_min, time_max, limit, whole=False):
-    if TRANSPORT == "fixture":
+# ---- the providers. All that differs between them is here: to add one, write a class with
+# these four methods and name it in PROVIDERS. What a tool was given is checked before, and
+# every event they answer goes through normalize_event after: an event has the fields that
+# reads (README.md, "Fixture format"), which a new provider's class writes itself.
+#
+#   events(calendar_id, time_min, time_max, limit, whole)  the events of the window; with
+#       `whole`, all of them or an error, since what is not told would look like a free time
+#   event(calendar_id, event_id)                           the events of that id
+#   made(calendar_id, key, start, end)                     the event insert made for `key`, or None
+#   insert(calendar_id, key, title, start, end, zone, online, words)
+#       makes one event that made(…, key, …) finds again, with no guest
+
+class Fixture:
+    """A local JSON file (CALENDAR_FIXTURE)."""
+
+    def events(self, calendar_id, time_min, time_max, limit, whole=False):
         return fixture_events((calendar_id, time_min, time_max) if whole else None)
-    if TRANSPORT == "google":
-        return google_events(calendar_id, time_min, time_max, limit, whole)
-    if TRANSPORT == "microsoft":
-        return microsoft_events(calendar_id, time_min, time_max, limit, whole)
-    raise ValueError("CALENDAR_TRANSPORT must be fixture, google or microsoft")
+
+    def event(self, calendar_id, event_id):
+        return [e for e in fixture_events() if isinstance(e, dict) and e.get("id") == event_id]
+
+    def made(self, calendar_id, key, start, end):
+        return next(iter(self.event(calendar_id, key)), None)
+
+    def insert(self, calendar_id, key, title, start, end, zone, online, words):
+        event = {"id": key, "calendar_id": calendar_id, "title": title, "start_unix": start, "end_unix": end, "confirmed": True}
+        if online:
+            event["join_url"] = f"https://meet.google.com/{key[:10]}"
+        write_fixture(fixture_events() + [event])
+        return event
+
+class Google:
+    """Google Calendar API v3."""
+
+    def ask(self, calendar_id, rest="", body=None):
+        return ask("www.googleapis.com", "/calendar/v3/calendars/" + urllib.parse.quote(calendar_id, safe="") + "/events" + rest, body)
+
+    def events(self, calendar_id, time_min, time_max, limit, whole=False):
+        query = urllib.parse.urlencode({
+            "singleEvents": "true", "orderBy": "startTime", "timeMin": rfc3339(time_min),
+            "timeMax": rfc3339(time_max), "maxResults": str(limit),
+        })
+        return page_of(self.ask(calendar_id, "?" + query), "items", "nextPageToken", whole)
+
+    def event(self, calendar_id, event_id):
+        return [self.ask(calendar_id, "/" + urllib.parse.quote(event_id, safe=""))]
+
+    def made(self, calendar_id, key, start, end):
+        try:
+            found = self.event(calendar_id, key)[0]
+        except cpt_https.Refused as exc:
+            if exc.code == 404:
+                return None
+            raise
+        if found.get("status") == "cancelled":
+            raise ValueError("this event was made before and then deleted: change its title to make it again")
+        return found
+
+    def insert(self, calendar_id, key, title, start, end, zone, online, words):
+        body = {"id": key, "summary": title, "description": words, "start": {"dateTime": rfc3339(start), "timeZone": zone.key}, "end": {"dateTime": rfc3339(end), "timeZone": zone.key}}
+        if online:
+            body["conferenceData"] = {"createRequest": {"requestId": key, "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
+        return self.ask(calendar_id, "?conferenceDataVersion=1&sendUpdates=none", body)
+
+class Microsoft:
+    """Microsoft Graph v1.0, of the token's own user."""
+
+    def ask(self, calendar_id, rest, body=None):
+        base = "/v1.0/me/" if calendar_id == "primary" else "/v1.0/me/calendars/" + urllib.parse.quote(calendar_id, safe="") + "/"
+        return ask("graph.microsoft.com", base + rest, body)
+
+    def events(self, calendar_id, time_min, time_max, limit, whole=False):
+        query = urllib.parse.urlencode({
+            "startDateTime": rfc3339(time_min), "endDateTime": rfc3339(time_max),
+            "$top": str(limit), "$orderby": "start/dateTime",
+        })
+        return page_of(self.ask(calendar_id, "calendarView?" + query), "value", "@odata.nextLink", whole)
+
+    def event(self, calendar_id, event_id):
+        return [self.ask(calendar_id, "events/" + urllib.parse.quote(event_id, safe=""))]
+
+    def made(self, calendar_id, key, start, end):
+        return next((e for e in self.events(calendar_id, start, end, MAX_EVENTS, True) if isinstance(e, dict) and e.get("transactionId") == key), None)
+
+    def insert(self, calendar_id, key, title, start, end, zone, online, words):
+        body = {"subject": title, "body": {"contentType": "text", "content": words}, "transactionId": key,
+                "start": {"dateTime": rfc3339(start)[:-1], "timeZone": "UTC"}, "end": {"dateTime": rfc3339(end)[:-1], "timeZone": "UTC"}}
+        if online:
+            body["isOnlineMeeting"] = True
+        return self.ask(calendar_id, "events", body)
+
+# By the name CALENDAR_TRANSPORT gives.
+PROVIDERS = {"fixture": Fixture(), "google": Google(), "microsoft": Microsoft()}
+
+def provider():
+    if TRANSPORT not in PROVIDERS:
+        raise ValueError("CALENDAR_TRANSPORT must be one of: " + ", ".join(PROVIDERS))
+    return PROVIDERS[TRANSPORT]
+
+# ---- the tools
 
 def list_events(args):
     if not isinstance(args, dict):
@@ -344,7 +373,7 @@ def list_events(args):
     if time_max <= time_min:
         raise ValueError("time_max must be after time_min")
     calendar_id = clean_text(args.get("calendar_id", "primary"), "calendar_id", 300, True)
-    raw = raw_events(calendar_id, time_min, time_max, limit)
+    raw = provider().events(calendar_id, time_min, time_max, limit)
     events = []
     for item in raw:
         event = normalize_event(item, calendar_id)
@@ -365,22 +394,8 @@ def get_event(args):
         raise ValueError("arguments must be an object")
     event_id = clean_text(args.get("event_id"), "event_id", 300, True)
     calendar_id = clean_text(args.get("calendar_id", "primary"), "calendar_id", 300, True)
-    if TRANSPORT == "fixture":
-        matches = [normalize_event(item, calendar_id) for item in fixture_events() if isinstance(item, dict) and item.get("id") == event_id]
-        matches = [event for event in matches if event["calendar_id"] == calendar_id]
-    elif TRANSPORT == "google":
-        url = "https://www.googleapis.com/calendar/v3/calendars/{}/events/{}".format(
-            urllib.parse.quote(calendar_id, safe=""), urllib.parse.quote(event_id, safe=""))
-        matches = [normalize_event(http_json(url), calendar_id)]
-    elif TRANSPORT == "microsoft":
-        if calendar_id in ("", "primary"):
-            url = "https://graph.microsoft.com/v1.0/me/events/" + urllib.parse.quote(event_id, safe="")
-        else:
-            url = "https://graph.microsoft.com/v1.0/me/calendars/{}/events/{}".format(
-                urllib.parse.quote(calendar_id, safe=""), urllib.parse.quote(event_id, safe=""))
-        matches = [normalize_event(http_json(url), calendar_id)]
-    else:
-        raise ValueError("CALENDAR_TRANSPORT must be fixture, google or microsoft")
+    matches = [normalize_event(item, calendar_id) for item in provider().event(calendar_id, event_id)]
+    matches = [event for event in matches if event["calendar_id"] == calendar_id]
     if not matches:
         raise ValueError("event not found")
     return {"schema": SCHEMA, "provider": TRANSPORT, "generated_at_unix": int(dt.datetime.now(dt.timezone.utc).timestamp()), "events": matches[:1]}
@@ -404,7 +419,7 @@ def is_free(raw):
 
 def busy_times(calendar_id, time_min, time_max, zone):
     """What is taken in the window, merged. An all-day event takes the days of `zone`."""
-    raw = raw_events(calendar_id, time_min, time_max, MAX_EVENTS, True)
+    raw = provider().events(calendar_id, time_min, time_max, MAX_EVENTS, True)
     spans = []
     for item in raw:
         event = normalize_event(item, calendar_id)
@@ -494,53 +509,12 @@ def create_event(args):
     words = clean_text(args.get("description", " ") or " ", "description", 1000).strip()
     # The id is made of the request, so a retry after a lost answer finds the event it made.
     key = hashlib.sha256(json.dumps([calendar_id, title, start, end, online, words], ensure_ascii=False).encode()).hexdigest()[:40]
-    made = existing(calendar_id, key, start, end)
+    made = provider().made(calendar_id, key, start, end)
     if made is None:
         if any(s < end and e > start for s, e in busy_times(calendar_id, start, end, zone)):
             raise ValueError("that time is taken in this calendar: nothing was made")
-        made = insert(calendar_id, key, title, start, end, zone, online, words)
+        made = provider().insert(calendar_id, key, title, start, end, zone, online, words)
     return {"schema": SCHEMA, "provider": TRANSPORT, "generated_at_unix": int(dt.datetime.now(dt.timezone.utc).timestamp()), "events": [normalize_event(made, calendar_id)]}
-
-def calendar_url(calendar_id):
-    quoted = urllib.parse.quote(calendar_id, safe="")
-    if TRANSPORT == "google":
-        return f"https://www.googleapis.com/calendar/v3/calendars/{quoted}/events"
-    return "https://graph.microsoft.com/v1.0/me/" + ("events" if calendar_id == "primary" else f"calendars/{quoted}/events")
-
-def existing(calendar_id, key, start, end):
-    if TRANSPORT == "fixture":
-        return next((e for e in fixture_events() if isinstance(e, dict) and e.get("id") == key), None)
-    if TRANSPORT == "google":
-        try:
-            found = http_json(calendar_url(calendar_id) + "/" + key)
-        except Refused as exc:
-            if exc.code == 404:
-                return None
-            raise
-        if found.get("status") == "cancelled":
-            raise ValueError("this event was made before and then deleted: change its title to make it again")
-        return found
-    if TRANSPORT == "microsoft":
-        return next((e for e in microsoft_events(calendar_id, start, end, MAX_EVENTS, True) if isinstance(e, dict) and e.get("transactionId") == key), None)
-    raise ValueError("CALENDAR_TRANSPORT must be fixture, google or microsoft")
-
-def insert(calendar_id, key, title, start, end, zone, online, words):
-    if TRANSPORT == "fixture":
-        event = {"id": key, "calendar_id": calendar_id, "title": title, "start_unix": start, "end_unix": end, "confirmed": True}
-        if online:
-            event["join_url"] = f"https://meet.google.com/{key[:10]}"
-        write_fixture(fixture_events() + [event])
-        return event
-    if TRANSPORT == "google":
-        body = {"id": key, "summary": title, "description": words, "start": {"dateTime": rfc3339(start), "timeZone": zone.key}, "end": {"dateTime": rfc3339(end), "timeZone": zone.key}}
-        if online:
-            body["conferenceData"] = {"createRequest": {"requestId": key, "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
-        return http_json(calendar_url(calendar_id) + "?conferenceDataVersion=1&sendUpdates=none", body)
-    body = {"subject": title, "body": {"contentType": "text", "content": words}, "transactionId": key,
-            "start": {"dateTime": rfc3339(start)[:-1], "timeZone": "UTC"}, "end": {"dateTime": rfc3339(end)[:-1], "timeZone": "UTC"}}
-    if online:
-        body["isOnlineMeeting"] = True
-    return http_json(calendar_url(calendar_id), body)
 
 def write_fixture(events):
     fd, temp = tempfile.mkstemp(prefix=".calendar-", dir=os.path.dirname(os.path.abspath(FIXTURE)))
@@ -599,67 +573,20 @@ def advertised_tools():
 
 TOOLS = advertised_tools()
 
-def call(rid, params):
-    name = params.get("name") if isinstance(params, dict) else None
+def call(name, arguments):
     enabled = {tool["name"] for tool in advertised_tools()}
-    tool = TOOL_HANDLERS.get(name) if isinstance(name, str) and name in enabled else None
+    tool = TOOL_HANDLERS.get(name) if name in enabled else None
     if tool is None:
-        error(rid, -32602, "unknown tool")
-        return
+        raise unknown_tool()
     try:
-        value = tool(params.get("arguments") or {})
-        text = f"{len(value['slots'])} free time(s)" if "slots" in value else f"{len(value['events'])} event(s)"
-        result(rid, {"content": [{"type": "text", "text": text}], "structuredContent": value, "isError": False})
+        value = tool(arguments)
+        said = f"{len(value['slots'])} free time(s)" if "slots" in value else f"{len(value['events'])} event(s)"
+        return text(said, value)
     except Exception as exc:
-        message = " ".join(str(exc).split())[:500]
-        result(rid, {"content": [{"type": "text", "text": message}], "structuredContent": {"status": "error", "error": message}, "isError": True})
-
-def handle(msg):
-    rid = msg.get("id")
-    if rid is None:
-        return
-    method = msg.get("method")
-    if method == "initialize":
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        version = params.get("protocolVersion") if isinstance(params.get("protocolVersion"), str) and len(params.get("protocolVersion")) < 100 else "2024-11-05"
-        result(rid, {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "cpt-calendar", "version": "1"}})
-    elif method == "ping":
-        result(rid, {})
-    elif method == "tools/list":
-        result(rid, {"tools": advertised_tools()})
-    elif method == "tools/call":
-        call(rid, msg.get("params") if isinstance(msg.get("params"), dict) else {})
-    elif rid is not None:
-        error(rid, -32601, "method not found")
-
-def messages():
-    """Bounded newline JSON messages; an overlong line is skipped, not held in memory."""
-    while True:
-        line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
-        if not line:
-            return
-        if len(line) > MAX_MESSAGE:
-            while line and not line.endswith(b"\n"):
-                line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
-                if len(line) > MAX_MESSAGE:
-                    continue
-            continue
-        try:
-            yield json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            continue
-
+        return failure(exc)
 
 def main():
-    for msg in messages():
-        if isinstance(msg, dict):
-            try:
-                handle(msg)
-            except BrokenPipeError:
-                return
-            except Exception as exc:
-                if msg.get("id") is not None:
-                    error(msg.get("id"), -32603, " ".join(str(exc).split())[:500])
+    serve("cpt-calendar", "1", TOOLS, call)
 
 if __name__ == "__main__":
     main()

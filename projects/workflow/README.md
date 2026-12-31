@@ -300,6 +300,21 @@ cpt-work-coverage --corrections company-a --after 812  # 監査ログの 812 行
 
 知識の工場のキット（`kits/knowledge-factory`）の `correction-flags.py` が、この一覧をキュレーターへの旗にします。
 
+#### ほかのプログラムに提供する（`provide`）
+
+旗を作るプログラムは、`cpt-work-coverage` の場所を知らずに、約束 `cpt.work-corrections-read/1` で頼めます（[ほかの拡張の機能を使う](../../docs/extending.md)）。例えば `ext/work-coverage.toml` に書き、`cpt ext accept` で受け入れます。
+
+```toml
+[cpt]
+scopes = ["company-a"]
+
+[cpt.provides."cpt.work-corrections-read/1"]
+command = ["/opt/cpt/cpt-work-coverage", "provide", "/opt/cpt/cpt"]
+sha256 = "…"                               # shasum -a 256 /opt/cpt/cpt-work-coverage
+```
+
+要求は `after`（監査ログの行）だけです。答えは [cpt.work-corrections-read/1](schemas/cpt.work-corrections-read-1.schema.json) で、中身は `--corrections` と同じです。
+
 ## 区画とキットの構成を診断する
 
 管理ツリーの中で、運用者がテンプレートを渡します。顧客ごとに情報の所有者、許可する接続先、保持期限が同じなら、複数の仕事を同じ区画に置けます。これらが異なる経理や経営は別の区画にし、必要な引き渡しだけを記述します。[顧客のみ](examples/client.json) と [顧客・経理・経営](examples/client-office.json) の例をコピーし、区画名・キット名・契約 ID を自分の環境に合わせてください。

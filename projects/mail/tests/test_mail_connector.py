@@ -23,7 +23,7 @@ class MailConnectorTest(unittest.TestCase):
     def test_invalid_bearer_is_rejected_without_echoing_it(self):
         self.mod.TOKEN = "private-value\n"
         with self.assertRaises(ValueError) as error:
-            self.mod.http_json("https://example.invalid/")
+            self.mod.ask("example.invalid", "/")
         self.assertNotIn("private-value", str(error.exception))
         self.assertIn("TOKEN", str(error.exception))
 
@@ -122,6 +122,41 @@ class MailConnectorTest(unittest.TestCase):
                 self.mod.create_draft({"to": "a@example.com", "subject": "s", "text": "t", "thread_id": "th"})
         finally:
             self.mod.TRANSPORT = old
+
+    def test_a_provider_is_one_class_in_the_table(self):
+        drafts = []
+
+        class Other:
+            def search(self, query, limit):
+                return [{"id": "1", "subject": query, "from": "a@example.com", "body": "x"}]
+
+            def message(self, message_id):
+                return {"id": message_id, "subject": "bad\nsubject"} if message_id == "bad" else None
+
+            def draft(self, to, subject, text, thread_id):
+                drafts.append((to, subject, text, thread_id))
+                return "d1"
+        self.mod.PROVIDERS["other"], self.mod.TRANSPORT = Other(), "other"
+        found = self.mod.search_messages({"query": "q"})
+        self.assertEqual((found["provider"], found["messages"][0]["subject"], found["messages"][0]["to"]), ("other", "q", []))
+        with self.assertRaisesRegex(ValueError, "not found"):
+            self.mod.get_message({"message_id": "2"})
+        with self.assertRaisesRegex(ValueError, "control characters"):
+            self.mod.get_message({"message_id": "bad"})
+        with self.assertRaisesRegex(ValueError, "plain mail address"):
+            self.mod.create_draft({"to": "a@example.com, b@example.com", "subject": "s", "text": "t"})
+        self.assertEqual(self.mod.create_draft({"to": "a@example.com", "subject": "s", "text": "t"})["draft_id"], "d1")
+        self.assertEqual(drafts, [(["a@example.com"], "s", "t", None)])
+        self.mod.TRANSPORT = "nobody"
+        with self.assertRaisesRegex(ValueError, "fixture, gmail, graph, other"):
+            self.mod.search_messages({})
+
+    def test_gmail_and_graph_are_asked_for_a_draft_only(self):
+        for transport, host, path in (("gmail", "gmail.googleapis.com", "/gmail/v1/users/me/drafts"), ("graph", "graph.microsoft.com", "/v1.0/me/messages")):
+            asked = []
+            self.mod.TRANSPORT, self.mod.ask = transport, lambda *a: asked.append(a) or {"id": "d"}
+            self.assertEqual(self.mod.create_draft({"to": "a@example.com", "subject": "s", "text": "t"})["draft_id"], "d")
+            self.assertEqual([a[:2] for a in asked], [(host, path)])
 
     def test_mcp_stdio_echoes_protocol_and_calls_fixture(self):
         tmp = tempfile.TemporaryDirectory()

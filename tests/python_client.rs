@@ -244,31 +244,221 @@ fn a_program_s_error_is_one_cpt_error_line_with_a_kind_the_schema_knows() {
     assert_eq!(code, Some(1), "{all}");
 }
 
+/// The files a kit carries copies of, by module name.
+fn shared() -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(canonical().parent().unwrap()).unwrap().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".py").map(str::to_owned)).collect();
+    names.sort();
+    names
+}
+
 #[test]
-fn every_kit_s_copy_of_the_python_client_is_the_canonical_file_and_installed_with_it() {
-    let want = fs::read(canonical()).unwrap();
+fn every_kit_carries_and_installs_the_shared_files_its_programs_import() {
+    let shared = shared();
+    assert_eq!(shared, ["cpt_client", "cpt_connector", "cpt_https", "cpt_page"]);
     let kits = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits");
     let mut copies = 0;
-    for kit in fs::read_dir(&kits).unwrap().flatten().map(|e| e.path()) {
+    for kit in fs::read_dir(&kits).unwrap().flatten().map(|e| e.path()).filter(|k| k.join("bin").is_dir()) {
         let bin = kit.join("bin");
-        let copy = bin.join("cpt_client.py");
-        let uses =
-            fs::read_dir(&bin).into_iter().flatten().flatten().any(|e| {
-                e.path().extension().is_some_and(|x| x == "py") && fs::read_to_string(e.path()).unwrap_or_default().contains("from cpt_client import")
-            });
-        if !copy.exists() {
-            assert!(!uses, "{}: its programs import cpt_client, so it carries bin/cpt_client.py", kit.display());
-            continue;
-        }
-        copies += 1;
-        assert!(fs::read(&copy).unwrap() == want, "{} differs from {}: copy the canonical file over it", copy.display(), canonical().display());
         let manifest: toml::Table = toml::from_str(&fs::read_to_string(kit.join("kit.toml")).unwrap()).unwrap();
-        let programs = manifest["programs"].as_array().unwrap();
-        assert!(
-            programs.iter().any(|p| p.as_str() == Some("bin/cpt_client.py")),
-            "{}: programs must list bin/cpt_client.py so install places it",
-            kit.display()
-        );
+        let listed = |file: &str| manifest["programs"].as_array().is_some_and(|p| p.iter().any(|p| p.as_str() == Some(file)));
+        // The copies' own imports count too: cpt_page needs cpt_client.
+        let sources: Vec<String> = fs::read_dir(&bin)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "py"))
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect();
+        for name in &shared {
+            let (from, import, file) = (format!("from {name} import"), format!("import {name}"), format!("{name}.py"));
+            let used = sources.iter().any(|s| s.lines().any(|l| l.starts_with(&from) || l.starts_with(&import)));
+            assert_eq!(used, bin.join(&file).is_file(), "{}: bin/{file} is there exactly when a program imports it", kit.display());
+            if used {
+                copies += 1;
+                assert!(
+                    fs::read(bin.join(&file)).unwrap() == fs::read(canonical().with_file_name(&file)).unwrap(),
+                    "{}: bin/{file} differs from the canonical file: copy it over",
+                    kit.display()
+                );
+                assert!(listed(&format!("bin/{file}")), "{}: programs must list bin/{file} so install places it", kit.display());
+            }
+        }
     }
     assert!(copies >= 1, "the meeting-minutes kit carries the client");
+}
+
+/// `serve` with one tool `echo` and one that raises, given `lines` on its stdin.
+fn connector(lines: &str) -> (Option<i32>, Vec<Value>, String) {
+    let script = "from cpt_connector import serve, text, failure, unknown_tool\n\
+        def call(name, a):\n    if name == 'echo': return text(str(a.get('say')), a)\n    if name == 'fails': return failure('no\\nluck')\n    if name == 'raises': raise OSError('half done')\n    raise unknown_tool()\n\
+        serve('t', '1', [{'name': 'echo'}], call)";
+    let mut child = Command::new("python3")
+        .args(["-c", script])
+        .env("PYTHONPATH", canonical().parent().unwrap())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let lines = lines.to_owned();
+    let feed = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, lines.as_bytes()));
+    let o = child.wait_with_output().unwrap();
+    let _ = feed.join().unwrap();
+    let said = String::from_utf8(o.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    (o.status.code(), said, String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+#[test]
+fn a_python_connector_answers_as_the_rust_one_does() {
+    let lines = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":"p","method":"ping"}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"echo","arguments":{"say":"青葉"}}}),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"fails"}}),
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"other"}}),
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"echo","arguments":[1]}}),
+        json!({"jsonrpc":"2.0","id":9,"method":"resources/list"}),
+    ];
+    let (code, said, err) = connector(&lines.map(|v| v.to_string()).join("\n"));
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(
+        said.iter().map(|v| v["id"].clone()).collect::<Vec<_>>(),
+        [json!(1), json!(2), json!("p"), json!(4), json!(5), json!(6), json!(7), json!(8), json!(9)]
+    );
+    assert_eq!(said[0]["result"]["protocolVersion"], cpt_adapter::mcp::MCP_PROTOCOL_VERSION);
+    assert_eq!(said[1]["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(said[2]["result"], json!({}));
+    assert_eq!(said[3]["result"]["tools"], json!([{"name": "echo"}]));
+    assert_eq!(said[4]["result"], json!({"content": [{"type": "text", "text": "青葉"}], "structuredContent": {"say": "青葉"}, "isError": false}));
+    assert_eq!((&said[5]["result"]["isError"], &said[5]["result"]["content"][0]["text"]), (&json!(true), &json!("no luck")));
+    assert_eq!([6, 7, 8].map(|i| said[i]["error"]["code"].as_i64().unwrap()), [-32602, -32602, -32601]);
+}
+
+#[test]
+fn a_python_connector_refuses_what_is_no_request_and_reads_on() {
+    let long = json!({"jsonrpc":"2.0","id":1,"method":"ping","pad":"x".repeat(3 << 20)});
+    let half = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"echo","arguments":{"say":"\ud800"}}}"#;
+    let ping = json!({"jsonrpc":"2.0","id":6,"method":"ping"});
+    let (code, said, err) = connector(&format!("{long}\nnot json\n[]\n\n{{\"id\":1.5,\"method\":\"ping\"}}\n{half}\n{ping}\n"));
+    assert_eq!((code, err.as_str(), said.len()), (Some(0), "", 6), "{said:?}");
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| (said[i]["id"].is_null(), said[i]["error"]["code"].as_i64().unwrap())),
+        [(true, -32600), (true, -32700), (true, -32600), (true, -32600)]
+    );
+    assert_eq!((&said[4]["result"]["content"][0]["text"], &said[5]["id"]), (&json!("?"), &json!(6)));
+}
+
+/// What a tool did before it raised is not known, so it is never answered as a failure: an
+/// asker such as cpt-payment would read that as "not started" and ask again.
+#[test]
+fn a_python_connector_does_not_answer_for_a_tool_that_raised() {
+    let calls = [json!({"id":1,"method":"tools/call","params":{"name":"raises"}}), json!({"id":2,"method":"ping"})];
+    let (code, said, err) = connector(&calls.map(|v| v.to_string()).join("\n"));
+    assert!(code == Some(1) && said.is_empty() && err.contains("half done"), "{code:?} {said:?} {err}");
+}
+
+/// An installed kit's folder is the operator's: a file its program leaves there is a change to
+/// accept, so the connector that runs from it leaves none.
+#[test]
+fn the_dev_connector_writes_nothing_beside_itself() {
+    let kit = tree::Tree::new();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/bin");
+    for f in ["dev-mcp.py", "cpt_connector.py"] {
+        fs::copy(from.join(f), kit.root.join(f)).unwrap();
+    }
+    let names = || fs::read_dir(&kit.root).unwrap().flatten().map(|e| e.file_name()).collect::<std::collections::BTreeSet<_>>();
+    let before = names();
+    let o = Command::new("python3").arg(kit.root.join("dev-mcp.py")).env_remove("PYTHONDONTWRITEBYTECODE").stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(names(), before);
+}
+
+#[test]
+fn a_definition_is_read_only_as_cpt_showed_it_and_for_its_own_compartment() {
+    let t = tree::Tree::new();
+    let file = t.base.join("def.json");
+    let path = file.to_str().unwrap();
+    let load = |text: &str, compartment: &str| {
+        fs::write(&file, text).unwrap();
+        python(
+            "import json, sys\nfrom cpt_client import load_def, run\nrun(lambda: print(json.dumps(load_def(sys.argv[1], 'cpt.x/1', sys.argv[2] or None))))",
+            &[path, compartment],
+            &[],
+        )
+    };
+    let shown = json!({"schema": "cpt.def-show/1", "compartment": "a", "content": {"schema": "cpt.x/1", "n": 1}}).to_string();
+    for c in ["a", ""] {
+        let (code, v, all) = load(&shown, c);
+        assert_eq!((code, &v["n"]), (Some(0), &json!(1)), "{all}");
+    }
+    let long = format!("{shown}{}", " ".repeat(1 << 20));
+    for (text, c, why) in [
+        (shown.as_str(), "b", "not 'b'"),
+        (&shown.replace("cpt.x/1", "cpt.y/1"), "a", "cpt def show"),
+        ("schema = \"cpt.x/1\"", "a", "cpt def show"),
+        ("[]", "a", "cpt def show"),
+        (&long, "a", "1024 KiB"),
+    ] {
+        let (code, v, all) = load(text, c);
+        assert!(code == Some(2) && v.is_null() && all.contains("cpt.error/1") && all.contains(why), "{why}: {code:?} {all}");
+    }
+}
+
+/// The token goes to the host the connector named and nowhere else, and no error tells it.
+#[test]
+fn a_python_connector_s_token_follows_no_redirect_and_is_in_no_error() {
+    let script = r#"
+import email.message, io, json, sys, urllib.request, urllib.response
+import cpt_https
+asked = []
+class Net(urllib.request.BaseHandler):
+    handler_order = 100
+    def __init__(self, code, body, to=None):
+        self.code, self.body, self.to = code, body, to
+    def https_open(self, req):
+        asked.append(req.host)
+        h = email.message.Message()
+        if self.to: h["Location"] = self.to
+        r = urllib.response.addinfourl(io.BytesIO(self.body), h, req.full_url, self.code)
+        r.msg = "x"
+        return r
+out = []
+for net, host, path, token in [
+    (Net(200, b'{"a": 1}'), "api.example.com", "/x", "tok-1"),
+    (Net(302, b"", "https://evil.example/"), "api.example.com", "/x", "tok-1"),
+    (Net(307, b"", "https://evil.example/"), "api.example.com", "/x", "tok-1"),
+    (Net(200, b"tok-1 is not json"), "api.example.com", "/x", "tok-1"),
+    (Net(200, b" " * 200), "api.example.com", "/x", "tok-1"),
+    (Net(200, b"{}"), "api.example.com", "@evil.example/", "tok-1"),
+    (Net(200, b"{}"), "api.example.com@evil.example", "/", "tok-1"),
+    (Net(200, b"{}"), "api.example.com", "/x", "tok-1\n"),
+    (Net(200, b"{}"), "api.example.com", "/x", ""),
+]:
+    cpt_https._OPENER = urllib.request.build_opener(cpt_https._NoRedirect, net)
+    try: out.append(cpt_https.ask("mail", host, path, token, "MAIL_TOKEN", limit=100))
+    except ValueError as e: out.append(str(e))
+print(json.dumps({"out": out, "asked": asked}))
+"#;
+    let (code, v, all) = python(script, &[], &[]);
+    assert_eq!(code, Some(0), "{all}");
+    let bad_place = "mail service: a host name and a path from its root are needed";
+    assert_eq!(
+        v["out"],
+        json!([
+            {"a": 1},
+            "mail service answered HTTP 302",
+            "mail service answered HTTP 307",
+            "mail service answered something else than JSON",
+            "mail response exceeded 100 bytes",
+            bad_place,
+            bad_place,
+            "MAIL_TOKEN contains invalid characters",
+            "MAIL_TOKEN is not configured"
+        ])
+    );
+    assert_eq!(v["asked"], json!(vec!["api.example.com"; 5]), "{all}");
 }
