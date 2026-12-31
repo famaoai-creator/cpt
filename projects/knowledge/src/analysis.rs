@@ -29,6 +29,7 @@ pub struct Analysis {
     max_age: i64,
     today: i64,
     wanted: Vec<usize>,
+    index: Option<std::cell::RefCell<Index>>,
 }
 
 impl Analysis {
@@ -37,7 +38,7 @@ impl Analysis {
         Self::parse(&bytes, task, now_unix().div_euclid(86400))
     }
 
-    fn parse(bytes: &[u8], task: Option<&str>, today: i64) -> Result<Self> {
+    pub(super) fn parse(bytes: &[u8], task: Option<&str>, today: i64) -> Result<Self> {
         let mut p: Policy = serde_json::from_slice(bytes)
             .map_err(|e| format!("invalid policy at line {}, column {}; check concepts, max_age_days and reviewed", e.line(), e.column()))?;
         if !(1..=32).contains(&p.concepts.len()) || p.reviewed.len() > 512 || p.max_age_days > 36500 {
@@ -66,17 +67,33 @@ impl Analysis {
                 return Err(format!("duplicate owner and note in reviewed[{i}]").into());
             }
         }
-        let mut a = Self { concepts: p.concepts, reviews, max_age: p.max_age_days.into(), today, wanted: vec![] };
+        let mut a = Self { concepts: p.concepts, reviews, max_age: p.max_age_days.into(), today, wanted: vec![], index: Default::default() };
         if let Some(task) = task {
-            if !name::line_ok(task, 512) {
-                return Err("expected a single-line task of 1 to 512 characters".into());
-            }
-            a.wanted = a.identify(task);
-            if a.wanted.is_empty() {
-                return Err("task matches no configured concept; add a term to the policy or use search".into());
-            }
+            a.set_task(task)?;
         }
         Ok(a)
+    }
+
+    pub fn validate(bytes: &[u8]) -> Result<()> {
+        if bytes.len() > 256 * 1024 {
+            return Err("updated policy exceeds 256 KiB".into());
+        }
+        Self::parse(bytes, None, now_unix().div_euclid(86400)).map(|_| ())
+    }
+
+    pub fn enable_index(&mut self) {
+        self.index = Some(Default::default());
+    }
+
+    pub fn set_task(&mut self, task: &str) -> Result<()> {
+        if !name::line_ok(task, 512) {
+            return Err("expected a single-line task of 1 to 512 characters".into());
+        }
+        self.wanted = self.identify(task);
+        if self.wanted.is_empty() {
+            return Err("task matches no configured concept; add a term to the policy or use search".into());
+        }
+        Ok(())
     }
 
     fn identify(&self, text: &str) -> Vec<usize> {
@@ -130,10 +147,22 @@ fn contains_term(text: &str, term: &str) -> bool {
     })
 }
 
-struct Node {
+// One dictionary and scope per stream. No text, provenance, or decisions are cached.
+#[derive(Default)]
+struct Index {
+    scope: Option<String>,
+    entries: BTreeMap<(String, String), Features>,
+}
+
+#[derive(Clone)]
+struct Features {
     hash: String,
     concepts: Vec<usize>,
     links: BTreeSet<String>,
+}
+
+struct Node {
+    features: Features,
     provenance: Vec<u8>,
 }
 
@@ -141,6 +170,7 @@ struct Node {
 pub struct Graph {
     notes: BTreeMap<(String, String), Node>,
     bytes: usize,
+    reused: usize,
 }
 
 impl Graph {
@@ -157,21 +187,41 @@ impl Graph {
         if cpt_client::sha256_hex(text.as_bytes()) != hash {
             return Err("snapshot content hash mismatch".into());
         }
-        let (body, links) = markdown(&note, text)?;
-        let node = Node { hash, concepts: a.identify(&body), links, provenance };
-        if self.notes.insert((owner, note), node).is_some() {
+        let key = (owner, note);
+        let cached = a.index.as_ref().and_then(|index| index.borrow_mut().entries.remove(&key)).filter(|f| f.hash == hash);
+        let features = if let Some(features) = cached {
+            self.reused += 1;
+            features
+        } else {
+            let (body, links) = markdown(&key.1, text)?;
+            Features { hash, concepts: a.identify(&body), links }
+        };
+        let node = Node { features, provenance };
+        if self.notes.insert(key, node).is_some() {
             return Err("duplicate snapshot note".into());
         }
         Ok(())
     }
 
     pub fn finish(self, a: &Analysis, scope: String) -> Result<Value> {
+        let mut index = a.index.as_ref().map(|index| index.borrow_mut());
+        if let Some(index) = index.as_mut() {
+            if index.scope.as_ref().is_some_and(|s| s != &scope) {
+                return Err("knowledge scope changed; restart the stream".into());
+            }
+            index.scope = Some(scope.clone());
+            index.entries.clear();
+        }
         let mut nodes = vec![];
         let mut edges = vec![];
         let mut ranked = vec![];
         let mut relevant = BTreeMap::new();
         let ids: BTreeMap<_, _> = self.notes.keys().cloned().enumerate().map(|(i, k)| (k, i)).collect();
         for (i, (key, n)) in self.notes.into_iter().enumerate() {
+            let Node { features: n, provenance } = n;
+            if let Some(index) = index.as_mut() {
+                index.entries.insert(key.clone(), n.clone());
+            }
             let (status, age) = a.assessment(&key, &n.hash);
             let score = a.score(&n.concepts);
             let (owner, note) = key;
@@ -186,7 +236,7 @@ impl Graph {
                 *relevant.entry(status).or_insert(0usize) += 1;
             }
             if status == "current" && score > 0 {
-                ranked.push((std::cmp::Reverse(score), age, i, n.provenance));
+                ranked.push((std::cmp::Reverse(score), age, i, provenance));
             }
         }
         ranked.sort_by_key(|r| (r.0, r.1, r.2));
@@ -204,6 +254,7 @@ impl Graph {
         answer["matches"] = Value::Array(hits);
         answer["graph"]["nodes"] = Value::Array(nodes);
         answer["graph"]["links"] = Value::Array(edges);
+        answer["graph"]["reused"] = json!(self.reused);
         if !a.wanted.is_empty() {
             answer["selection"] = json!({"concepts":a.wanted.iter().map(|&i|&a.concepts[i][0]).collect::<Vec<_>>(),
                 "relevant_by_status":relevant, "eligible":eligible, "truncated":eligible>20});
@@ -375,5 +426,31 @@ mod review_tests {
         let p = json!({"concepts":[["tax"]],"max_age_days":1,"reviewed":[{"owner":"team","note":"a.md","sha256":"private","as_of":"2025-01-01"}]});
         let err = Analysis::parse(&serde_json::to_vec(&p).unwrap(), None, 0).err().unwrap().to_string();
         assert!(err.contains("reviewed[0].sha256") && !err.contains("private"));
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn changing_removing_or_hiding_a_note_invalidates_the_index() {
+        let mut a = Analysis::parse(br#"{"concepts":[["tax"]],"max_age_days":1}"#, Some("tax"), 0).unwrap();
+        a.enable_index();
+        let scan = |text: Option<&str>, scope: &str| {
+            let mut graph = Graph::default();
+            if let Some(s) = text {
+                graph.add(&a, "team".into(), "n.md".into(), cpt_client::sha256_hex(s), s, vec![]).unwrap();
+            }
+            graph.finish(&a, scope.into())
+        };
+        for (s, count) in [("tax", 0), ("tax", 1), ("other", 0)] {
+            let result = scan(Some(s), "team").unwrap();
+            assert_eq!(result["graph"]["reused"], count);
+            assert_eq!(result["graph"]["nodes"][0]["score"], usize::from(s == "tax"));
+        }
+        assert_eq!(scan(None, "team").unwrap()["graph"]["nodes"], json!([]));
+        assert_eq!(scan(Some("other"), "team").unwrap()["graph"]["reused"], 0);
+        assert!(scan(None, "other").is_err());
     }
 }

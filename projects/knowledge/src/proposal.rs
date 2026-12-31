@@ -13,12 +13,22 @@ fn flag(draft: &str) -> Result<String> {
 
 pub fn submit(cpt: &str, folder: &str, draft: &str) -> Result<Value> {
     let text = flag(draft)?;
-    let hash = sha256_hex(&text);
-    let name = format!("excerpt-{hash}.md");
+    put(cpt, folder, "excerpt", &text, None)
+}
+
+pub fn put(cpt: &str, folder: &str, prefix: &str, text: &str, expected: Option<&str>) -> Result<Value> {
+    if text.len() > 256 * 1024 {
+        return Err("flag exceeds 256 KiB".into());
+    }
+    let hash = sha256_hex(text);
+    let name = format!("{prefix}-{hash}.md");
     let client = Cpt::new(cpt).in_dir(folder);
     let which = client.call(&["which", "."], "cpt.which/1")?;
     let scope = which.value["compartment"].as_str().filter(|s| cpt_client::name::ok(s)).ok_or("expected a compartment folder")?;
 
+    if expected.is_some_and(|c| c != scope) {
+        return Err("review scope changed before intake".into());
+    }
     // Do not expose the excerpt in process arguments. Keep the private file until CPT has read it.
     let mut file = tempfile::NamedTempFile::new()?;
     file.write_all(text.as_bytes())?;

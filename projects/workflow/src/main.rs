@@ -67,6 +67,21 @@ struct KnowledgeRef {
 
 const MAX_NOTE_BYTES: u64 = 1024 * 1024;
 
+fn recommended(scope: &str, answer: &Value) -> Result<[String; 4]> {
+    if answer["compartment"] != scope {
+        return Err("recommendation scope mismatch".into());
+    }
+    let hit = answer["matches"].as_array().and_then(|v| v.first()).ok_or("no eligible knowledge; inspect graph or specify a reviewed revision")?;
+    let owner = hit["compartment"].as_str().unwrap_or_default();
+    let note = hit["note"].as_str().unwrap_or_default();
+    let hash = hit["sha256"].as_str().unwrap_or_default();
+    if hit["status"] != "current" || hit["score"].as_u64().unwrap_or_default() == 0 || (owner != scope && owner != "common") || !valid_knowledge_ref(note, hash)
+    {
+        return Err("invalid recommendation or ineligible revision".into());
+    }
+    Ok(["--knowledge".into(), owner.into(), note.into(), hash.into()])
+}
+
 fn valid_knowledge_ref(note: &str, hash: &str) -> bool {
     note.len() <= 1024
         && !note.contains('\\')
@@ -181,6 +196,30 @@ impl Cpt {
             Some(r) if named => Ok(Reader::Program(cpt_client::Cpt::path_setting(&r["settings"], "knowledge_cli")?.into())),
             _ => Ok(Reader::Program(cpt.with_file_name(format!("cpt-knowledge{}", std::env::consts::EXE_SUFFIX)))),
         }
+    }
+
+    fn recommend(&self, work: &Work, policy: &str) -> Result<[String; 4]> {
+        if !Path::new(policy).is_absolute() || !cpt_client::name::line_ok(policy, 4096) {
+            return Err("use an absolute policy path for --auto-knowledge".into());
+        }
+        let executable = self.executable.canonicalize()?;
+        let Reader::Program(program) = self.reader(&executable)? else {
+            return Err("the read-note provider only resolves explicit revisions; use --knowledge".into());
+        };
+        let goal = work.goal.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !cpt_client::name::line_ok(&goal, 512) {
+            return Err("automatic selection requires a goal of 1 to 512 characters; use --knowledge for longer goals".into());
+        }
+        let args =
+            [executable.to_str().ok_or("expected UTF-8 CPT path")?, self.compartment.to_str().ok_or("expected UTF-8 folder")?, "recommend-input", policy];
+        let answer = cpt_client::Cpt::new(program)
+            .in_dir(&self.compartment)
+            .send_within(&args, &json!({"task":goal}), "cpt.knowledge-search/1", 16 << 20, Duration::from_secs(60))
+            .map_err(|_| "automatic selection failed; check the policy, work goal and cpt-knowledge installation")?;
+        if !answer.held {
+            return Err("automatic selection did not hold".into());
+        }
+        recommended(&work.compartment, &answer.value)
     }
 
     fn knowledge_ref(&self, work: &Work, selector: &[String]) -> Result<Option<KnowledgeRef>> {
@@ -897,7 +936,7 @@ const USAGE: &str = "Usage: cpt-workflow <absolute-cpt> <compartment-folder> <co
        cpt-workflow --settings <absolute-cpt> <command> [arguments]
 
 Commands:
-  plan | run <work-id> <role> [--knowledge <owner> <note> <sha256>]
+  plan | run <work-id> <role> [--knowledge <owner> <note> <sha256> | --auto-knowledge <absolute-policy.json>]
   plan-project <work-id> <role> <project> [--knowledge <owner> <note> <sha256>]
   run-approved <work-id> <role> <reference> <gate-sha256> <llm> [--knowledge <owner> <note> <sha256>]
   depend <work-id> <predecessor> <criterion>
@@ -990,7 +1029,12 @@ fn main() -> Result<()> {
             {
                 return Err("run requires an open, manually created Work with an artifact and an explicit role".into());
             }
-            let approved_selection = if let (Some((reference, _, _)), []) = (pinned, selection) {
+            let approved_selection = if let [flag, policy] = selection {
+                if flag != "--auto-knowledge" || project.is_some() || pinned.is_some() {
+                    return Err("--auto-knowledge is available for plan and run; use explicit --knowledge for project gates".into());
+                }
+                Some(cpt.recommend(&work, policy)?)
+            } else if let (Some((reference, _, _)), []) = (pinned, selection) {
                 planned_knowledge(db, reference)?.map(|note| ["--knowledge".to_owned(), note.owner, note.note, note.sha256])
             } else {
                 None
@@ -1129,6 +1173,22 @@ mod tests {
         assert_eq!(cpt.reader(&executable).unwrap(), Reader::Use);
         cpt.registered = Some(json!({ "settings": { "knowledge_cli": configured }, "uses": ["read-note"] }));
         assert!(cpt.reader(&executable).unwrap_err().to_string().contains("remove knowledge_cli"));
+    }
+
+    #[test]
+    fn automatic_selection_requires_a_current_in_scope_revision() {
+        let hash = "a".repeat(64);
+        let mut answer = json!({"compartment":"team","matches":[{"compartment":"team","note":"a.md","sha256":hash,"score":1,"status":"current"}]});
+        let selection = recommended("team", &answer).unwrap();
+        assert_eq!(selection[3], hash);
+        assert!(recommended("other", &answer).is_err());
+        for (key, value) in [("status", json!("stale")), ("note", json!("../secret.md")), ("compartment", json!("another")), ("score", json!(0))] {
+            let mut bad = answer.clone();
+            bad["matches"][0][key] = value;
+            assert!(recommended("team", &bad).is_err());
+        }
+        answer["matches"] = json!([]);
+        assert!(recommended("team", &answer).is_err());
     }
 
     #[test]

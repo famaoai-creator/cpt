@@ -353,3 +353,14 @@ cd /path/to/managed/tree
 この例では閲覧範囲が異なるため、`boundary_review` に `review_split` と差のある項目 `access` が出ます。単一区分の区画同士で所有者、閲覧範囲、保存方針がすべて同じ場合は `review_merge` が出ます。未記載の区画は比較しません。分類は運用者の申告です。実際の権限や契約は個別に確認してください。診断は区画を作成・統合せず、契約も変更しません。
 
 受理済み成果物の経路に `"target":{"kit":"report-writing","format":"followup-brief-md.v1"}` を追加すると、指定した kit で下書きを作成するための確認・適用引数が得られます。`artifact` も必須です。共有契約や導入状態の確認に失敗した場合、適用引数は出ません。
+
+### Work の目的からノートを選ぶ
+
+```sh
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" plan w1 writer --auto-knowledge "$PWD/policy.json"
+cpt-workflow "$CPT" "$COMPARTMENT_DIR" run w1 writer --auto-knowledge "$PWD/policy.json"
+```
+
+[知識のポリシー](../knowledge/README.md)の絶対パスを指定します。Work の目的を空白で整えて標準入力で cpt-knowledge に渡し、推薦の先頭1件を従来の --knowledge と同じ手順で版照合して、担当者のタスクに読み取り手順を追加します。plan と run は各回に選び直します。目的が512文字を超える場合、適格な候補がない場合、または読み取り条件を満たさない場合は起動しません。
+
+対象は cpt の隣または knowledge_cli に設定したプログラムを使う plan と run です。read-note 提供者を使う構成と、plan-project・run-approved は従来の固定版指定を使います。自動選定でも役割のシェル権限と由来の検査が必要です。

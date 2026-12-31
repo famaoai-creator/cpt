@@ -148,3 +148,27 @@ cpt-knowledge "$CPT" "$COMPARTMENT_DIR" recommend policy.json '売上の成長�
 - `recommend` の `selection.concepts` はタスクに対応した概念です。`selection.relevant_by_status` はそのいずれかと一致したノートの状態別件数です。空のオブジェクトなら一致なし、`{"changed":1}` なら一致した1件の版が変わっています。再確認してから確認記録を更新してください。`eligible` は推薦可能な総数、`truncated` は上位20件に絞ったかどうかを示します。
 - 概念の照合では、先頭の YAML ヘッダー、末尾の `# Citations` 以降、バッククォートやチルダで囲むコード例、単独行のリストリンクを除きます。OKF の原文抜粋は字下げされた本文なので照合対象です。対応する Markdown の記法は上記に限定されます。改行の正規化は照合時だけ行い、版の判定には元のバイト列を使います。
 - `reviewed[0].sha256` のような設定エラーの番号は0から始まります。SHA-256 は大文字と小文字のどちらでも指定できます。
+
+### 確認記録の更新と再確認
+
+```sh
+cpt-knowledge "$CPT" "$COMPARTMENT_DIR" sync-reviews policy.json < approved.json > policy.next.json
+cpt-knowledge "$CPT" "$COMPARTMENT_DIR" refresh policy.json
+cpt-knowledge "$CPT" "$COMPARTMENT_DIR" compare-notes policy.json market.md forecast.md
+```
+
+`approved.json` は運用者か委任された確認プログラムが出した、確認済みの版と資料の基準日の配列です。例は `[{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","as_of":"2026-12-20"}]` です。ハッシュはノートの実際の版に置き換えます。sync-reviews は現行の閲覧可能なノートを照合し、所有者と名前を補って reviewed を作成・更新します。同一内容が複数ある場合は owner と note も指定します。1〜512件、入力と出力はそれぞれ最大256 KiBです。重複、版違い、見えないノートが一つでもあれば全体を断ります。成功時の出力を設定の管理手順で採用します。元のファイルに直接リダイレクトするとシェルが中身を消すため出力先は別名にしてください。
+
+refresh は起動時にこの区画の stale と changed をまとめて flags に投入します。対象がない場合は queued が false です。compare-notes は異なるローカルノート2件の比較を依頼します。受信箱にはノート名・版・状態を記録します。最新の curator スキルと flags の取り込み設定が必要です。担当エージェントが日付、定義、単位などを確認し、矛盾か文脈の違いかを変更報告書に記録します。両コマンドとも再購入や承認の自動更新は行いません。重複した旗は同じ名前で再投入できません。
+
+### グラフの表示と連続検索
+
+```sh
+cpt-knowledge "$CPT" "$COMPARTMENT_DIR" graph-html policy.json > graph.html
+printf '%s\n' '{"task":"売上の成長率"}' '{"task":"売上"}' |
+  cpt-knowledge "$CPT" "$COMPARTMENT_DIR" recommend-stream policy.json
+```
+
+graph.html をブラウザーで開くと、語・状態で一覧を絞り、参照元、参照先、同じ概念のノートに移動できます。外部通信はありません。出力時点のノート名、版、概念は HTML に残るため同じ情報境界で保管してください。
+
+recommend-stream は1プロセス最大64件の JSON 行を順に処理し、1行ずつ応答します。各入力は最大8192バイト。毎回 CPT から閲覧できるノートを取得してハッシュを検査し、版が変わらないものは前回の概念とリンクをメモリから再利用します。件数は graph.reused です。設定変更・UTC の日付変更で索引を作り直し、削除・閲覧不可のノートは次の応答に残しません。永続索引は作りません。エラー時はその行で終了します。単一の JSON を渡す recommend-input はグラフを省略します。

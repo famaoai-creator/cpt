@@ -124,6 +124,12 @@
               }
             }
           }
+        },
+        "reused": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512,
+          "description": "Visible unchanged revisions whose concepts and links were reused from the previous query."
         }
       }
     },

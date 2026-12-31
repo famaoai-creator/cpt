@@ -21,7 +21,8 @@ class Excerpt(unittest.TestCase):
             base = Path(tmp).resolve()
             scope = base / "tree/demo"
             (scope / "knowledge").mkdir(parents=True)
-            (base / "config").mkdir()
+            (base / "config/ext").mkdir(parents=True)
+            (base / "config/ext/workflow.toml").write_text('cpt.scopes = ["demo"]\n')
             (scope.parent / ".cpt-root.toml").write_text("")
             label = tomllib.loads((KIT / "kit.toml").read_text())["request"]["label"]
             (scope / ".label.toml").write_text('compartment = "demo"\nallow = []\n' + label)
@@ -72,7 +73,38 @@ class Excerpt(unittest.TestCase):
             recommend = [KNOWLEDGE, CPT, scope, "recommend", policy, "sector statistics"]
             chosen, = json.loads(invoke(recommend).stdout)["matches"]
             self.assertEqual((chosen["sha256"], chosen["score"]), (hit["sha256"], 2))
+            cmd = [KNOWLEDGE, CPT, scope]
+            query = b'{"task":"sector statistics"}\n'
+            stream = invoke([*cmd, "recommend-stream", policy], query * 2)
+            one, two = (json.loads(line) for line in stream.stdout.splitlines())
+            self.assertEqual((one["graph"]["reused"], two["graph"]["reused"]), (0, 1))
+            self.assertEqual(one["matches"], two["matches"])
+            self.assertNotIn("graph", json.loads(invoke([*cmd, "recommend-input", policy], query).stdout))
+            reviews = json.dumps(json.loads(policy.read_text())["reviewed"]).encode()
+            self.assertEqual(json.loads(invoke([*cmd, "sync-reviews", policy], reviews).stdout), json.loads(policy.read_text()))
+            self.assertFalse(json.loads(invoke([*cmd, "refresh", policy]).stdout)["queued"])
+            # The test tree has no agent. Planning must resolve the selected note
+            # and stop at the governed shell check, just like explicit selection.
+            workflow = CPT.with_name("cpt-workflow" + CPT.suffix)
+            work = json.loads(invoke([CPT, "work", "open", "--goal", "sector statistics", "--artifact", "work/result.md"]).stdout)["work"]
+            plan = [workflow, CPT, scope, "plan", work, "writer", "--auto-knowledge", policy]
+            failed = invoke(plan, check=False)
+            self.assertIn(b"launch plan", failed.stderr, failed.stderr)
+            other = scope / "knowledge/other.md"
+            other.write_text("Second source\n- [link](market.md)\n")
+            compare = json.loads(invoke([*cmd, "compare-notes", policy, "market.md", "other.md"]).stdout)
+            flag = Path(compare["path"]).read_bytes()
+            self.assertIn(b"knowledge-compare/1", flag)
+            self.assertNotIn(b"Second source", flag)
+            page = invoke([*cmd, "graph-html", policy]).stdout
+            self.assertIn(b'"links":[{', page)
+            self.assertNotIn(b"Second source", page)
+            self.assertNotIn(b"GRAPH_JSON", page)
             note.write_bytes(preview + b"changed")
+            self.assertIn(b"no eligible knowledge", invoke(plan, check=False).stderr)
+            self.assertNotEqual(invoke([*cmd, "sync-reviews", policy], reviews, check=False).returncode, 0)
+            refresh = json.loads(invoke([*cmd, "refresh", policy]).stdout)
+            self.assertIn(b"knowledge-refresh/1", Path(refresh["path"]).read_bytes())
             after = json.loads(invoke(recommend).stdout)
             self.assertEqual(after["matches"], [])
             self.assertEqual(after["selection"]["relevant_by_status"], {"changed": 1})

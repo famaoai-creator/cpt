@@ -2,6 +2,7 @@
 
 mod analysis;
 mod okf;
+mod operations;
 mod process_cli;
 mod proposal;
 
@@ -257,6 +258,11 @@ const USAGE: &str = "Usage: cpt-knowledge <absolute-cpt> <compartment-folder> <c
 Commands:
   search <query>
   graph <policy.json>
+  graph-html <policy.json>   (self-contained HTML on stdout)
+  recommend-input | recommend-stream <policy.json>   (JSON task on stdin)
+  sync-reviews <policy.json>   (dated verified revisions on stdin; updated JSON on stdout)
+  refresh <policy.json>   (queue stale or changed revisions)
+  compare-notes <policy.json> <left.md> <right.md>   (queue a curator comparison)
   recommend <policy.json> <task>
   semantic-propose <type> <source-id> <policy.json> <task>  (original text on stdin)
   propose <type> <source-id> <topic>  (submit an excerpt from stdin to intake.flags)
@@ -335,6 +341,9 @@ fn main() -> Result<()> {
     }
     if let ("provide", [contract]) = (action.as_str(), rest) {
         cpt_client::uses::end(answer(cpt, folder, contract, std::io::stdin()));
+    }
+    if operations::run(cpt, folder, action, rest)? {
+        return Ok(());
     }
     if let ("semantic-propose", [kind, source, policy, task]) = (action.as_str(), rest) {
         let draft = semantic(kind, source, policy, task)?;
