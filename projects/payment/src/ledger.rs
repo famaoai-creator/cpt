@@ -25,11 +25,22 @@ pub enum Evidence {
 pub struct Attempt {
     pub id: String,
     pub method: String,
+    /// Only a connector leaves an act to look for. Older attempts lack this evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_connector: Option<bool>,
     /// Nothing may start from here on; before it, the outcome is not looked for elsewhere.
     pub until: i64,
     /// cpt's record of the call (`<compartment>/<action>`): what came of it is read there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<String>,
+}
+
+impl Attempt {
+    /// An absent act proves nothing for a manual handoff or an older row with no route.
+    /// A connector must refuse any new request after the deadline.
+    pub fn missing_act_rules_out_submission(&self, now: i64) -> bool {
+        self.via_connector == Some(true) && self.act.is_none() && now >= self.until
+    }
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone)]
@@ -153,7 +164,7 @@ impl Payment {
         }
         // A person who was only shown where to pay may do so at once: nothing to wait for.
         let until = if method.connection.is_some() { self.request.expires().min(now + ATTEMPT_SECS) } else { now };
-        self.state = State::Running(Attempt { id: attempt, method: go.method.clone(), until, act: None });
+        self.state = State::Running(Attempt { id: attempt, method: go.method.clone(), via_connector: Some(method.connection.is_some()), until, act: None });
         Ok(self)
     }
 
@@ -260,6 +271,17 @@ impl Ledger {
         Ok((payment, row["version"].as_i64().ok_or(Fail::new("invalid_record"))?))
     }
 
+    /// Check the caller's version before deriving a transition. Otherwise a future
+    /// version could match a concurrent write while we still hold the older body.
+    /// The SQL update checks it again in case the row changed since this read.
+    pub fn load_at(&self, id: &str, version: i64) -> Result<Payment> {
+        let (payment, at) = self.load(id)?;
+        if at != version {
+            return Err(Fail::new("conflict_check_status"));
+        }
+        Ok(payment)
+    }
+
     fn body(p: &Payment) -> Value {
         json!(json!(p).to_string())
     }
@@ -349,6 +371,25 @@ mod tests {
 
     fn receipt(p: Payment, now: i64) -> Result<Payment> {
         p.settle(&request(), Evidence::Receipt, "c".repeat(64), now)
+    }
+
+    #[test]
+    fn recovery_uses_the_recorded_route_even_if_the_method_name_is_reused() {
+        let now = request().not_before();
+        let run = |m: &Method| {
+            let p = planned().run(&go(), m, "x".into(), now).unwrap();
+            let stored = serde_json::to_vec(&p).unwrap();
+            serde_json::from_slice::<Payment>(&stored).unwrap().attempt().unwrap().clone()
+        };
+        let connector = run(&method(false));
+        assert!(!connector.missing_act_rules_out_submission(connector.until - 1));
+        assert!(connector.missing_act_rules_out_submission(connector.until));
+        let manual = run(&Method { connection: None, guide: Some("https://example.org".into()), ..method(false) });
+        assert_eq!(manual.method, connector.method);
+        assert_eq!(manual.via_connector, Some(false));
+        assert!(!manual.missing_act_rules_out_submission(connector.until));
+        let old: Attempt = serde_json::from_value(json!({"id":"x","method":"site","until":now})).unwrap();
+        assert!(!old.missing_act_rules_out_submission(connector.until));
     }
 
     #[test]

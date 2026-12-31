@@ -120,7 +120,7 @@ fn prepare(cpt: &Cpt, scope: &str, ledger: &Ledger, go: Go) -> Result<Value> {
     let method = methods.named(&go.method)?;
     let connection = method.connection.as_deref().ok_or(Fail::new("stale_or_invalid_transition"))?;
     let now = cpt_client::now_unix();
-    let (p, _) = ledger.load(&go.id)?;
+    let p = ledger.load_at(&go.id, go.version)?;
     let p = p.prepare(&go, method, now)?;
     let version = ledger.save(&p, go.version)?;
     allowed(cpt, scope)?;
@@ -144,7 +144,7 @@ fn execute(cpt: &Cpt, scope: &str, ledger: &Ledger, go: Go) -> Result<Value> {
     let methods = Methods::load(cpt)?;
     let method = methods.named(&go.method)?;
     let now = cpt_client::now_unix();
-    let (p, _) = ledger.load(&go.id)?;
+    let p = ledger.load_at(&go.id, go.version)?;
     let attempt = uuid4("t-").map_err(|_| Fail::new("no_random"))?;
     let p = p.run(&go, method, attempt, now)?;
     let version = ledger.save(&p, go.version)?;
@@ -190,22 +190,18 @@ fn execute(cpt: &Cpt, scope: &str, ledger: &Ledger, go: Go) -> Result<Value> {
 /// Read from cpt's record what came of a claimed attempt. Asks no method for anything.
 fn check(cpt: &Cpt, scope: &str, ledger: &Ledger, id: &str, version: i64) -> Result<Value> {
     let now = cpt_client::now_unix();
-    let (p, at) = ledger.load(id)?;
-    if at != version {
-        return Err(Fail::new("conflict_check_status"));
-    }
+    let p = ledger.load_at(id, version)?;
     let State::Running(a) = p.state.clone() else { return Ok(show(&p, version, now)) };
     let act = match &a.act {
         Some(act) => Some(act.clone()),
         // Only shown where to pay: nothing was asked of cpt.
-        None if Methods::load(cpt)?.named(&a.method)?.connection.is_none() => return Ok(show(&p, version, now)),
+        None if a.via_connector == Some(false) => return Ok(show(&p, version, now)),
         None => method::find(cpt, scope, &a)?,
     };
     let outcome = match &act {
         Some(act) => method::look(cpt, act, &a, now),
-        // Before `until` the call may only not have been written yet; after it, a method refuses it.
-        None if now >= a.until => Outcome::NotStarted(None),
-        None => Outcome::Unknown,
+        None if a.missing_act_rules_out_submission(now) => Outcome::NotStarted(None),
+        None => return Ok(show(&p, version, now)),
     };
     let said = call(&method::Asked { act, outcome: Outcome::Unknown })["act"].clone();
     let pending = outcome == Outcome::Pending;
@@ -268,7 +264,7 @@ fn run() -> Result<Value> {
             Ok(out)
         }
         Do::Cancel { id, version } => {
-            let p = ledger.load(&id)?.0.cancel()?;
+            let p = ledger.load_at(&id, version)?.cancel()?;
             Ok(show(&p, ledger.release(&p, version)?, now))
         }
         Do::Prepare(go) => prepare(&cpt, scope, &ledger, go),
@@ -278,11 +274,11 @@ fn run() -> Result<Value> {
             if !unpaid_confirmed {
                 return Err(Fail::new("review_required"));
             }
-            let p = ledger.load(&id)?.0.found_not_paid(&payment, reason, now)?;
+            let p = ledger.load_at(&id, version)?.found_not_paid(&payment, reason, now)?;
             Ok(show(&p, ledger.save(&p, version)?, now))
         }
         Do::Settle { id, version, payment, evidence, receipt_sha256 } => {
-            let p = ledger.load(&id)?.0.settle(&payment, evidence, receipt_sha256, now)?;
+            let p = ledger.load_at(&id, version)?.settle(&payment, evidence, receipt_sha256, now)?;
             Ok(show(&p, ledger.save(&p, version)?, now))
         }
     }

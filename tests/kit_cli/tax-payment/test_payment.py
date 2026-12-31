@@ -190,13 +190,12 @@ max_items = 3
         self.assertEqual(pay("status", id="x", card="unexpected")["error"], "invalid_request")
         self.assertEqual(call(PAY, data="x" * 65537)["error"], "input_limit")
         self.env["CPT_SHELF"] = str(ROOT)
-        for question in ("固定資産税の納付", "Prepare a property tax payment"):
+        for question in ("固定資産税の納付", "固定資産税の支払い", "Prepare a property tax payment"):
             preview = call(CPT, "do", "--what", question, "--json")
             self.assertEqual(preview["stage"], "setup")
             self.assertEqual(preview["task"]["task"], "tax-payment")
             self.assertFalse(preview["task"]["starts_here"])
-        choices = call(CPT, "do", "--what", "固定資産税の支払い", "--json")
-        self.assertIn("tax-payment", {item["task"] for item in choices["tasks"]})
+            self.assertIn("cpt-browser doctor", json.dumps(preview))
 
         document, payment, planned = self.tax("00000000001")
         self.assertEqual(planned.get("state"), "planned", planned)
@@ -396,6 +395,32 @@ max_items = 3
         self.assertIsNone(found["submitted"])
         self.assertIn("error", self.pay("execute", **dict(go, version=current["version"])))
         self.assertEqual(len(self.log.read_text().splitlines()), 4)
+
+    def test_a_future_version_cannot_claim_another_workers_payment(self):
+        self.rules(True, 'currency = "USD", each = 500, month = 5000, payees = ["power:0001"]')
+        self.said.write_text('{"state":"reported"}')
+        payment = self.request([dict(payee="power:0001", bill="1" * 64, amount=500, document_sha256="a" * 64)], "USD", 0)
+        planned = self.pay("plan", payment=payment)
+        go = self.go(planned, payment, "fake")
+        future = dict(go, version=go["version"] + 1)
+        # Even before a race, the older body must not be used to evaluate a future transition.
+        wrong = self.pay("execute", **dict(future, unpaid_confirmed=False))
+        self.assertEqual(wrong["error"], "conflict_check_status")
+        barrier = threading.Barrier(2, timeout=10)
+
+        def execute(args):
+            barrier.wait()
+            return self.pay("execute", **args)
+
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            first, second = pool.map(execute, [go, future])
+        self.assertEqual(first.get("state"), "reported", first)
+        self.assertIn("error", second)
+        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        for op in ("cancel", "check"):
+            stale = self.pay(op, id=planned["id"], version=planned["version"])
+            self.assertEqual(stale["error"], "conflict_check_status")
+        self.assertEqual(self.pay("status", id=planned["id"])["state"], "reported")
 
     def test_a_rule_pays_only_within_its_limit(self):
         """An attempt that failed stays counted: what was asked may have been paid."""
