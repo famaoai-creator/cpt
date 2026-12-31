@@ -110,7 +110,18 @@ pub fn record_act(
 /// one, a refused write waits for the person.
 pub fn refusal_goes(root: &Path, config: &Path, c: &CompartmentId, process: &str, state: &str, action: &str) -> Result<bool, String> {
     let compartment = crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not active"))?;
-    let (p, _) = declaration(config, &compartment, process)?;
+    refusal_goes_with(config, &compartment, process, state, action)
+}
+
+/// [`refusal_goes`], using a tree walk the caller already made only to find the folder.
+/// The label that declares the process is read again there.
+pub fn refusal_goes_in(config: &Path, c: &CompartmentId, process: &str, state: &str, action: &str, scan: &crate::run::CompartmentScan) -> Result<bool, String> {
+    let compartment = crate::intake::active_compartment_from_scan(scan, c)?;
+    refusal_goes_with(config, &compartment, process, state, action)
+}
+
+fn refusal_goes_with(config: &Path, compartment: &crate::intake::Compartment, process: &str, state: &str, action: &str) -> Result<bool, String> {
+    let (p, _) = declaration(config, compartment, process)?;
     let goes = p.leaving(state).any(|(_, e)| e.cause.act.as_deref() == Some(action) && e.cause.act_end() == crate::process::ActEnd::Refused);
     Ok(goes)
 }
@@ -1096,12 +1107,31 @@ fn lift_ended(
 /// One pass over every compartment's matters: open matters for new items, ask sources,
 /// pass edges whose causes are recorded, hold what overstays. What it did, as JSON.
 pub fn tick(root: &Path, config: &Path, state: &Path, now: i64, accepted: &crate::ext::Accepted) -> Result<Value, String> {
+    let scan = crate::run::CompartmentScan::scan(root)?;
+    let compartments = crate::intake::compartments_from_scan(&scan)?;
+    tick_in(root, config, state, now, accepted, &compartments, &scan)
+}
+
+/// [`tick`], using compartments found by a walk the caller already made. Their labels were
+/// read after the walk; the walk is not a cache of what the labels say.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_in(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    now: i64,
+    accepted: &crate::ext::Accepted,
+    compartments: &[crate::intake::Compartment],
+    tree_scan: &crate::run::CompartmentScan,
+) -> Result<Value, String> {
     let mut out = Vec::new();
-    for (dir, e) in crate::intake::broken_labels(root) {
+    for (dir, e) in tree_scan.broken_labels_now(root) {
         out.push(json!({ "compartment": dir, "label_error": e, "error": "a label that parses" }));
     }
     let srcs = sources(config);
-    for c in crate::intake::compartments(root)? {
+    // A process can start work and writes: use the label as it is now, not the shared
+    // listing's copy from earlier in a long tick.
+    for c in crate::intake::active_now(compartments) {
         for name in c.label.process.keys() {
             let r = tick_one(root, config, state, &c, name, srcs.as_ref().map_err(Clone::clone), now, accepted);
             out.push(match r {

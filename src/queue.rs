@@ -96,8 +96,12 @@ fn work_version(w: &work::Work) -> Result<String, String> {
 
 /// What waits on the person now, read from where it lives.
 /// `compartments`: the active ones, found once for the whole read (finding them walks the tree).
-fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment]) -> Result<Vec<Waiting>, String> {
+fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment], scan: &crate::run::CompartmentScan) -> Result<Vec<Waiting>, String> {
     let tree = crate::store::tree_identity(root)?;
+    // A queue sync can run minutes after the tick's walk. Before using a folder for work,
+    // routing or retention, establish that it is still the same active compartment.
+    let current = crate::intake::active_now(compartments);
+    let compartments = current.as_slice();
     let mut out = Vec::new();
     for c in compartments {
         for w in work::load(root, &c.id)?.values().filter(|w| w.status == WorkStatus::Delivered) {
@@ -105,20 +109,20 @@ fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment
             out.push(question.waiting(c.id.clone(), work_version(w)?));
         }
     }
-    let sends = channel::pending_in(root, state, compartments)?;
+    let sends = channel::pending_in(state, compartments)?;
     for (e, _) in &sends {
-        if e.exact_review || channel::channel_of(root, &e.compartment, &e.channel).map(|(_, ch)| ch.exact_review).unwrap_or(true) {
+        if e.exact_review || channel::channel_of_in(compartments, &e.compartment, &e.channel).map(|(_, ch)| ch.exact_review).unwrap_or(true) {
             continue;
         }
         // The whole text: the person approves what goes out, not a part of it.
-        let carries = channel::refusal(root, e).map(|r| r.is_some()).unwrap_or(true);
+        let carries = channel::refusal_in(root, compartments, e).map(|r| r.is_some()).unwrap_or(true);
         let question = Decision::Send { id: &e.id, channel: &e.channel, to: &e.to, thread: e.thread.as_deref(), text: &e.text, carries };
         out.push(question.waiting(e.compartment.clone(), digest(e)?));
     }
     // Writes that wait on the person (or a rule): deliver or withdraw. One a filter holds
     // is asked about as the filter's question first.
     let mut held_shas: Vec<(CompartmentId, String)> = Vec::new();
-    for (e, f) in crate::act::pending(root, state)? {
+    for (e, f) in crate::act::pending_in(state, scan)? {
         let now = crate::act::filtered_now(state, &e);
         if crate::filter::person_only_any(&now).is_some() {
             held_shas.extend(now.iter().filter(|o| o.effective() >= crate::filter::Verdict::Hold).map(|o| (e.compartment.clone(), o.sha256.clone())));
@@ -182,7 +186,7 @@ fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment
         let question = Decision::Agenda { id: &p.id, action: p.action, source: &p.source, title: &p.title, start: &p.start, end: p.end.as_deref() };
         out.push(question.waiting(c, digest(&p)?));
     }
-    for p in crate::classify::proposals(root, state)? {
+    for p in crate::classify::proposals_in(root, state, compartments)? {
         if p["state"] != "proposed" {
             continue;
         }
@@ -196,7 +200,7 @@ fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment
         };
         out.push(question.waiting(c, digest(&p)?));
     }
-    for (c, p) in crate::scout::waiting(root, state)? {
+    for (c, p) in crate::scout::waiting_in(root, state, compartments)? {
         let question = Decision::Scout { id: &p.id, title: clip(&crate::scout::title(&c, &p), 1900) };
         out.push(question.waiting(c, digest(&p)?));
     }
@@ -205,9 +209,9 @@ fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment
 
 /// The subjects of cpt's own notes whose cause stands now: a hold not lifted, a work whose
 /// rounds are still spent. Each is the subject its note was put under.
-fn standing(root: &Path, state: &Path) -> Result<HashSet<String>, String> {
+fn standing(root: &Path, state: &Path, compartments: &[crate::intake::Compartment]) -> Result<HashSet<String>, String> {
     let mut out: HashSet<String> = crate::autonomy::holds(state)?.into_iter().map(|h| hold_subject(&h)).collect();
-    for c in crate::intake::compartments(root)? {
+    for c in crate::intake::active_now(compartments) {
         for w in work::load(root, &c.id)?.values().filter(|w| w.rounds_spent()) {
             out.insert(rounds_subject(&c.id, &w.id, w.handoffs));
         }
@@ -252,17 +256,31 @@ pub(crate) fn rounds_subject(c: &CompartmentId, id: &str, handoffs: u32) -> Stri
 /// made elsewhere (a person at `cpt work review`, a rule) closes its question; a note whose
 /// cause is gone (a hold lifted, rounds given) is closed, with why.
 pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate::CptError> {
+    let scan = crate::run::CompartmentScan::scan(root)?;
+    let compartments = crate::intake::compartments_from_scan(&scan)?;
+    sync_in(root, state, now, &compartments, &scan)
+}
+
+/// [`sync`], using compartments found by a walk the caller already made. What waits is
+/// still read from its own ledgers; the walk is not a cache of their contents.
+pub fn sync_in(
+    root: &Path,
+    state: &Path,
+    now: i64,
+    compartments: &[crate::intake::Compartment],
+    scan: &crate::run::CompartmentScan,
+) -> Result<Vec<Question>, crate::CptError> {
     let tree = crate::store::tree_identity(root)?;
-    let compartments = crate::intake::compartments(root)?;
-    let w = waiting(root, state, &compartments)?;
-    let keep: std::collections::HashMap<CompartmentId, i64> = compartments.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
+    let w = waiting(root, state, compartments, scan)?;
+    let keep: std::collections::HashMap<CompartmentId, i64> =
+        crate::intake::active_now(compartments).into_iter().map(|c| (c.id.clone(), crate::keep::queue_secs(&c.label))).collect();
     locked(state, |s| {
         s.sync(&tree, w, &keep, now);
         // Read under the queue's lock: a note put after a read outside it would be ended
         // with its cause standing, and never told again (docs/formal/work/inform_ends.py).
         let relevant = |q: &Question| q.tree.as_deref() == Some(&tree) && q.kind == Kind::Inform && q.state == State::Open && q.from == q.subject;
         if s.questions.iter().any(relevant) {
-            let standing = standing(root, state)?;
+            let standing = standing(root, state, compartments)?;
             s.end_informs(|q| relevant(q).then(|| ended(&standing, q)).flatten(), now);
         }
         Ok(s.questions.iter().filter(|q| q.in_tree(&tree)).cloned().collect())
@@ -646,8 +664,10 @@ fn answer_gate(q: &Question, word: &str, note: &str, via: &str) -> Result<(Strin
 fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, note: &str, by: &str, now: i64) -> Result<Value, crate::CptError> {
     let mut parts = q.subject.splitn(3, ':');
     let (kind, rest) = (parts.next().unwrap_or_default(), q.subject.split_once(':').map(|x| x.1).unwrap_or_default());
+    let scan = crate::run::CompartmentScan::scan(root)?;
+    let compartments = crate::intake::compartments_from_scan(&scan)?;
     if kind != "work"
-        && !waiting(root, state, &crate::intake::compartments(root)?)?.iter().any(|(c, d, s, _, _, carries, hash)| {
+        && !waiting(root, state, &compartments, &scan)?.iter().any(|(c, d, s, _, _, carries, hash)| {
             c == &q.compartment && d == &q.decision && s == &q.subject && *carries == q.carries && Some(hash) == q.target_sha256.as_ref()
         })
     {
@@ -656,7 +676,12 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
     match kind {
         "work" => {
             let (_, c, wid) = (parts.next(), q.compartment.clone(), parts.next().ok_or("bad subject")?);
-            let place = work::place(Some(&c), &crate::intake::compartments(root)?.into_iter().find(|x| x.id == c).ok_or("not active")?.dir)?;
+            let found = compartments.iter().find(|x| x.id == c).ok_or("not active")?;
+            let current = crate::intake::compartment_here(&found.dir, &found.id).map_err(crate::CptError::from)?;
+            if current.label.status != crate::label::Status::Active {
+                return Err("not active".into());
+            }
+            let place = work::place(Some(&c), &current.dir)?;
             let lock = work::lock_acceptance(&place, wid)?;
             let w = work::show(&place, wid)?;
             if w.status != WorkStatus::Delivered || q.target_sha256.as_ref() != Some(&work_version(&w)?) {
@@ -760,20 +785,35 @@ pub fn answers_here(root: &Path, state: &Path, config: &Path, policy: &crate::au
 
 /// Post every open question on its compartment's channels that take questions, once each.
 pub fn post(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy::Policy) -> Result<Vec<Value>, String> {
+    let compartments = crate::intake::compartments(root)?;
+    post_in(root, state, config, policy, &compartments)
+}
+
+/// [`post`], using compartments the caller already found. A channel is read again before
+/// anything is posted on it.
+pub fn post_in(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    policy: &crate::autonomy::Policy,
+    compartments: &[crate::intake::Compartment],
+) -> Result<Vec<Value>, String> {
     let mut done = Vec::new();
     let tree = crate::store::tree_identity(root)?;
     let open: Vec<Question> = load(state)?.questions.into_iter().filter(|q| q.state == State::Open && q.in_tree(&tree)).collect();
-    let compartments = crate::intake::compartments(root)?;
-    let shared = channel::contested(&compartments);
+    // The place a question is posted to comes from the label: read it again, close to the
+    // post, rather than trusting the shared listing minutes later.
+    let current = crate::intake::active_now(compartments);
+    let shared = channel::contested(&current);
     for q in open {
+        let Some(co) = current.iter().find(|c| c.id == q.compartment) else { continue };
         if q.decision == "send" {
             let id = q.subject.rsplit(':').next().unwrap_or_default();
-            let Ok((_, envelope)) = channel::load_envelope(root, &q.compartment, id) else { continue };
-            if envelope.exact_review || channel::channel_of(root, &q.compartment, &envelope.channel).map(|(_, ch)| ch.exact_review).unwrap_or(true) {
+            let Ok((_, envelope)) = channel::load_envelope_in(&co.dir, &q.compartment, id) else { continue };
+            if envelope.exact_review || channel::channel_of_in(compartments, &q.compartment, &envelope.channel).map(|(_, ch)| ch.exact_review).unwrap_or(true) {
                 continue;
             }
         }
-        let Some(co) = compartments.iter().find(|c| c.id == q.compartment) else { continue };
         for (name, ch) in &co.label.channel {
             let Some(place) = &ch.questions else { continue };
             if shared.contains(&channel::place_key(ch, place)) {
@@ -782,7 +822,17 @@ pub fn post(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy::
             if q.posted.iter().any(|p| &p.channel == name) {
                 continue;
             }
-            match channel::say(root, config, &q.compartment, name, place, None, &q.channel_text(answers_here(root, state, config, policy, &q, name)), &q.id) {
+            match channel::say_in(
+                root,
+                config,
+                &q.compartment,
+                name,
+                place,
+                None,
+                &q.channel_text(answers_here(root, state, config, policy, &q, name)),
+                &q.id,
+                compartments,
+            ) {
                 Ok(posted) => {
                     locked(state, |s| {
                         if let Some(x) = s.questions.iter_mut().find(|x| x.id == q.id) {
@@ -828,6 +878,22 @@ pub fn mark_read(state: &Path, id: &str, channel: &str, msg: &str) -> Result<(),
 /// Say again, in its threads, what has waited past `r.after_secs` (and then every
 /// `r.every_secs`). A question nobody posted waits in `cpt queue` only.
 pub fn remind(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy::Policy, now: i64) -> Result<Vec<Value>, String> {
+    if policy.remind.after_secs == 0 {
+        return Ok(Vec::new());
+    }
+    let compartments = crate::intake::compartments(root)?;
+    remind_in(root, state, config, policy, now, &compartments)
+}
+
+/// [`remind`], using compartments the caller already found.
+pub fn remind_in(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    policy: &crate::autonomy::Policy,
+    now: i64,
+    compartments: &[crate::intake::Compartment],
+) -> Result<Vec<Value>, String> {
     let mut done = Vec::new();
     let r = policy.remind;
     if r.after_secs == 0 {
@@ -854,7 +920,7 @@ pub fn remind(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy
                 q.reply_hint(false)
             };
             let text = format!("[cpt {}] still waits ({hours} h). {hint}", q.id);
-            match channel::say(root, config, &q.compartment, &p.channel, &p.place, Some(&p.id), &text, &q.id) {
+            match channel::say_in(root, config, &q.compartment, &p.channel, &p.place, Some(&p.id), &text, &q.id, compartments) {
                 Ok(_) => done.push(json!({ "question": q.id, "channel": format!("{}/{}", q.compartment, p.channel), "waited_hours": hours })),
                 Err(e) => done.push(json!({ "question": q.id, "channel": format!("{}/{}", q.compartment, p.channel), "error": e })),
             }
@@ -872,10 +938,19 @@ pub fn remind(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy
 /// Tell the person, once, what stopped on its own: a compartment held (by a breaker, a
 /// program, anyone). An `inform` in the compartment's queue, posted on its channels.
 pub fn inform_holds(root: &Path, state: &Path, now: i64) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
     let compartments = crate::intake::compartments(root)?;
+    inform_holds_in(root, state, now, &compartments)
+}
+
+/// [`inform_holds`], using compartments the caller already found.
+pub fn inform_holds_in(root: &Path, state: &Path, now: i64, compartments: &[crate::intake::Compartment]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
     for h in crate::autonomy::holds(state)? {
-        let Some(c) = h.scope.strip_prefix("compartment:").and_then(|c| compartments.iter().find(|x| x.id.as_str() == c)) else { continue };
+        let Some(found) = h.scope.strip_prefix("compartment:").and_then(|c| compartments.iter().find(|x| x.id.as_str() == c)) else { continue };
+        let Ok(c) = crate::intake::compartment_here(&found.dir, &found.id) else { continue };
+        if c.label.status != crate::label::Status::Active {
+            continue;
+        }
         let subject = hold_subject(&h);
         let title = format!("{} is held by {}: {} (cpt unhold {} at the terminal)", c.id, h.by, h.reason, h.scope);
         out.extend(inform_once(root, state, &c.id, &subject, &title, now)?);
@@ -918,6 +993,14 @@ pub fn answer_request<'a>(q: &'a Question, source: Option<&'a str>) -> crate::au
 
 impl<'a> AnswerBatch<'a> {
     pub fn load(root: &'a Path, state: &'a Path, config: &'a Path) -> Result<Self, String> {
+        let compartments = crate::intake::compartments(root)?;
+        Self::load_in(root, state, config, &compartments)
+    }
+
+    /// [`AnswerBatch::load`], using compartments the caller already found. As before, the
+    /// batch is only a planning snapshot: launching and recording an answer re-check the
+    /// current queue, key and compartment state.
+    pub fn load_in(root: &'a Path, state: &'a Path, config: &'a Path, compartments: &[crate::intake::Compartment]) -> Result<Self, String> {
         let legacy = match fs::read(state.join("autonomy/answers-tried.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("cannot read answers-tried.json: {e}"))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
@@ -929,7 +1012,10 @@ impl<'a> AnswerBatch<'a> {
             config,
             tree: crate::store::tree_identity(root)?,
             policy: crate::autonomy::load(config)?,
-            compartments: crate::intake::compartments(root)?.into_iter().map(|c| (c.id.clone(), c)).collect(),
+            compartments: compartments
+                .iter()
+                .map(|c| (c.id.clone(), crate::intake::Compartment { id: c.id.clone(), dir: c.dir.clone(), label: c.label.clone() }))
+                .collect(),
             registrations: Default::default(),
             legacy,
         })

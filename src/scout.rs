@@ -545,9 +545,16 @@ pub fn list(root: &Path, state: &Path) -> Result<Vec<Value>, String> {
 
 /// The proposals that wait on the person (or a rule), with their compartment.
 pub fn waiting(root: &Path, state: &Path) -> Result<Vec<(CompartmentId, Proposal)>, String> {
+    let all = compartments(root)?;
+    waiting_in(root, state, &all)
+}
+
+/// [`waiting`], using compartments the caller already found. This is a read of what waits;
+/// taking or dropping a proposal still reads its book as it is then.
+pub fn waiting_in(root: &Path, state: &Path, all: &[crate::intake::Compartment]) -> Result<Vec<(CompartmentId, Proposal)>, String> {
     let mut out = Vec::new();
-    for c in compartments(root)?.into_iter().filter(|c| c.label.scout.is_some()) {
-        out.extend(load(root, state, &c)?.items.into_iter().filter(|p| p.state == State::Proposed).map(|p| (c.id.clone(), p)));
+    for c in all.iter().filter(|c| c.label.scout.is_some()) {
+        out.extend(load(root, state, c)?.items.into_iter().filter(|p| p.state == State::Proposed).map(|p| (c.id.clone(), p)));
     }
     Ok(out)
 }

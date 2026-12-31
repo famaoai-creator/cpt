@@ -180,14 +180,95 @@ pub fn compartments(root: &Path) -> Result<Vec<(CompartmentId, PathBuf)>, String
     Ok(discover_compartments(root, |_| ())?.into_iter().map(|(id, (dir, ()))| (id, dir)).collect())
 }
 
-/// Keep the verified label data each caller needs while indexing duplicate IDs.
-pub(crate) fn discover_compartments<T>(root: &Path, project: impl Fn(Label) -> T) -> Result<std::collections::BTreeMap<CompartmentId, (PathBuf, T)>, String> {
-    let mut out = std::collections::BTreeMap::<CompartmentId, (PathBuf, T)>::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+/// What one walk of the tree found: every valid compartment, and the labels a caller
+/// reports as broken. The labels are the walk's evidence, not authority for later use:
+/// a caller that acts on one reads it again at the compartment's folder.
+type CompartmentLabels = std::collections::BTreeMap<CompartmentId, (PathBuf, Label)>;
+type BrokenLabels = Vec<(String, String)>;
+
+#[derive(Debug, Clone)]
+pub struct CompartmentScan {
+    root: PathBuf,
+    compartments: std::collections::BTreeMap<CompartmentId, PathBuf>,
+    broken_labels: BrokenLabels,
+}
+
+impl CompartmentScan {
+    /// List the tree once.
+    pub fn scan(root: &Path) -> Result<Self, String> {
+        let (labels, broken) = scan_tree(root)?;
+        let compartments = labels.into_iter().map(|(id, (dir, _))| (id, dir)).collect();
+        Ok(Self { root: root.to_path_buf(), compartments, broken_labels: broken })
+    }
+
+    /// The compartment's folder as the walk found it, while it is still reached there
+    /// without a symlink (the walk itself never follows one).
+    pub fn dir(&self, id: &CompartmentId) -> Option<&Path> {
+        self.compartments.get(id).filter(|dir| self.reachable_without_symlink(dir)).map(PathBuf::as_path)
+    }
+
+    /// Every compartment's id and folder, sorted by id. A folder replaced by a symlink, or
+    /// one whose parent was, is absent just as it would be in a fresh walk.
+    pub fn dirs(&self) -> impl Iterator<Item = (&CompartmentId, &PathBuf)> {
+        self.compartments.iter().filter(|(_, dir)| self.reachable_without_symlink(dir))
+    }
+
+    fn reachable_without_symlink(&self, dir: &Path) -> bool {
+        let Ok(rel) = dir.strip_prefix(&self.root) else { return false };
+        let mut at = self.root.clone();
+        for component in rel.components() {
+            at.push(component.as_os_str());
+            let Ok(meta) = fs::symlink_metadata(&at) else { return false };
+            if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Folders whose own label does not parse, as `intake::broken_labels` reports them.
+    pub fn broken_labels(&self) -> &[(String, String)] {
+        &self.broken_labels
+    }
+
+    /// The broken labels of the walk that still do not parse. Reporting one is not a reason
+    /// to keep saying a label is broken after a person has fixed it during a long tick.
+    pub fn broken_labels_now(&self, root: &Path) -> Vec<(String, String)> {
+        self.broken_labels
+            .iter()
+            .filter_map(|(folder, _)| match crate::label::read(&root.join(folder)) {
+                Ok(_) => None,
+                Err(e) => Some((folder.clone(), e)),
+            })
+            .collect()
+    }
+
+    /// How many valid compartments the walk found.
+    pub fn len(&self) -> usize {
+        self.compartments.len()
+    }
+
+    /// Whether the walk found no valid compartment.
+    pub fn is_empty(&self) -> bool {
+        self.compartments.is_empty()
+    }
+}
+
+/// One tree walk, with the labels kept for the caller that is building the authoritative
+/// compartment list now. [`CompartmentScan`] drops the labels: later users only get folders.
+fn scan_tree(root: &Path) -> Result<(CompartmentLabels, BrokenLabels), String> {
+    let mut out = CompartmentLabels::new();
+    let mut broken = Vec::new();
+    // `depth` and `broken_visible` reproduce intake::broken_labels' narrower view in the
+    // same walk: it looks six folders down and does not enter dot folders. Discovery
+    // itself keeps going: a label deeper than that still makes a compartment.
+    let mut stack = vec![(root.to_path_buf(), 0usize, true)];
+    while let Some((dir, depth, broken_visible)) = stack.pop() {
         if dir.join(LABEL_FILE).is_file() {
+            let mut valid = false;
             if let Ok(crate::locate::Resolved { path, location: Location::Compartment { label, label_dir, .. } }) = locate(&dir, &dir) {
                 if path == label_dir {
+                    valid = true;
                     if let Some((other, _)) = out.get(&label.compartment) {
                         return Err(format!(
                             "compartment '{}' is labeled in two folders, {} and {}; a person removes one",
@@ -196,7 +277,15 @@ pub(crate) fn discover_compartments<T>(root: &Path, project: impl Fn(Label) -> T
                             dir.display()
                         ));
                     }
-                    out.insert(label.compartment.clone(), (dir.clone(), project(label)));
+                    out.insert(label.compartment.clone(), (dir.clone(), label));
+                }
+            }
+            // A label invalid in itself is reported; one invalid only because of where it
+            // sits (not named in `inner`, say) is not, as intake::broken_labels has it.
+            if !valid && broken_visible && depth <= 6 {
+                if let Err(e) = crate::label::read(&dir) {
+                    let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+                    broken.push((rel, e));
                 }
             }
         }
@@ -210,11 +299,19 @@ pub(crate) fn discover_compartments<T>(root: &Path, project: impl Fn(Label) -> T
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() && !ft.is_symlink() && entry.file_name() != crate::audit::AUDIT_DIR {
-                stack.push(entry.path());
+                let name = entry.file_name();
+                let child_broken_visible = broken_visible && depth < 6 && !name.to_string_lossy().starts_with('.');
+                stack.push((entry.path(), depth + 1, child_broken_visible));
             }
         }
     }
-    Ok(out)
+    broken.sort();
+    Ok((out, broken))
+}
+
+/// Keep the verified label data each caller needs while indexing duplicate IDs.
+pub(crate) fn discover_compartments<T>(root: &Path, project: impl Fn(Label) -> T) -> Result<std::collections::BTreeMap<CompartmentId, (PathBuf, T)>, String> {
+    Ok(scan_tree(root)?.0.into_iter().map(|(id, (dir, label))| (id, (dir, project(label)))).collect())
 }
 
 /// The folder an agreement opens, if it exists and is reached without symlinks.

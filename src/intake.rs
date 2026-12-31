@@ -784,6 +784,71 @@ pub fn compartments(root: &Path) -> Result<Vec<Compartment>, String> {
     Ok(active_inventory(root)?.0)
 }
 
+/// The compartment `id` in folder `dir` as it is now: the folder still resolves to that
+/// compartment, with its current label. Finding `dir` is the caller's work; this validates
+/// and reads only that compartment, not the whole tree.
+pub fn compartment_here(dir: &Path, id: &CompartmentId) -> Result<Compartment, String> {
+    let meta = fs::symlink_metadata(dir).map_err(cpt_client::files::failed("inspect", dir))?;
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return Err(format!("{} is not a compartment folder", dir.display()));
+    }
+    let resolved = crate::locate::locate(dir, dir).map_err(|e| e.message)?;
+    let crate::locate::Location::Compartment { label, label_dir, .. } = resolved.location else {
+        return Err(format!("{} is not a compartment", dir.display()));
+    };
+    if resolved.path != label_dir {
+        return Err(format!("{} is inside compartment '{}', not itself one", dir.display(), label.compartment));
+    }
+    if label.compartment != *id {
+        return Err(format!("{} is compartment '{}' now, not '{id}'", dir.display(), label.compartment));
+    }
+    Ok(Compartment { id: id.clone(), dir: dir.to_path_buf(), label })
+}
+
+/// The compartment `id` as it is now, using a folder found in `scan`. A compartment made
+/// after `scan` is absent, as one made during any listing is; one still present is read again.
+pub fn compartment_from_scan(scan: &crate::run::CompartmentScan, id: &CompartmentId) -> Result<Compartment, String> {
+    let dir = scan.dir(id).ok_or_else(|| format!("no compartment '{id}' in this tree"))?;
+    compartment_here(dir, id)
+}
+
+/// [`compartment_from_scan`], requiring the compartment to be active as its label says now.
+pub fn active_compartment_from_scan(scan: &crate::run::CompartmentScan, id: &CompartmentId) -> Result<Compartment, String> {
+    let c = compartment_from_scan(scan, id)?;
+    if c.label.status != Status::Active {
+        return Err(format!("'{id}' is not active"));
+    }
+    Ok(c)
+}
+
+/// The compartments still active as their labels say now. Finding folders is the caller's
+/// work; this shared re-read is what keeps a found list from becoming authority later.
+pub fn active_now(compartments: &[Compartment]) -> Vec<Compartment> {
+    let mut out = Vec::new();
+    for found in compartments {
+        if let Ok(c) = compartment_here(&found.dir, &found.id) {
+            if c.label.status == Status::Active {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// The active compartments as they are now, using the folders of one tree walk. Labels are
+/// read again here, so a compartment closed since the walk is not active in this list.
+pub fn compartments_from_scan(scan: &crate::run::CompartmentScan) -> Result<Vec<Compartment>, String> {
+    let mut out = Vec::new();
+    for (id, dir) in scan.dirs() {
+        if let Ok(c) = compartment_here(dir, id) {
+            if c.label.status == Status::Active {
+                out.push(c);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The guide must also know if an inactive label reserves the personal designation.
 /// Discard inactive label contents during the same traversal used for intake.
 pub fn active_inventory(root: &Path) -> Result<(Vec<Compartment>, bool), String> {

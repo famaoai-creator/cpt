@@ -590,11 +590,17 @@ fn send(
 /// The proposals waiting for a person, and the items still waiting for the classifier.
 pub fn proposals(root: &Path, state: &Path) -> Result<Vec<Value>, String> {
     let all = compartments(root)?;
+    proposals_in(root, state, &all)
+}
+
+/// [`proposals`], using compartments the caller already found. This is a read of what
+/// waits; sending an item still resolves its destination against the compartments then.
+pub fn proposals_in(root: &Path, state: &Path, all: &[crate::intake::Compartment]) -> Result<Vec<Value>, String> {
     let mut rows = Vec::new();
-    for c in &all {
+    for c in all {
         // Every source: a route's item a filter kept back waits here too, classifier or not.
         for name in c.label.intake.keys() {
-            let cands: Vec<String> = candidates(&all, &c.id, name).iter().map(|x| x.compartment.to_string()).collect();
+            let cands: Vec<String> = candidates(all, &c.id, name).iter().map(|x| x.compartment.to_string()).collect();
             for p in load(root, state, &c.id, name)?.items {
                 rows.push(json!({
                     "item": format!("{}/{name}/{}", c.id, intake::sid(&p.id)), "path": c.dir.join(&p.path),

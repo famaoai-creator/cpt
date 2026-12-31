@@ -168,6 +168,13 @@ pub fn load(root: &Path, c: &CompartmentId, id: &str) -> Result<Envelope, crate:
     load_in(&folder(root, c)?, c, id)
 }
 
+/// [`load`], using a tree walk the caller already made to find the folder. The compartment
+/// is validated there as it is now before its envelope is read.
+fn load_scanned(scan: &crate::run::CompartmentScan, c: &CompartmentId, id: &str) -> Result<Envelope, crate::CptError> {
+    let compartment = crate::intake::compartment_from_scan(scan, c)?;
+    load_in(&compartment.dir, c, id)
+}
+
 /// [`load`], for a caller that knows the compartment's folder. Finding it walks the whole
 /// tree, so whoever reads many actions finds it once.
 pub fn load_in(dir: &Path, c: &CompartmentId, id: &str) -> Result<Envelope, crate::CptError> {
@@ -217,12 +224,46 @@ pub fn matter_allows(
     let m = crate::matter::load(root, c)?.remove(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {c}")))?;
     let ended = m.status != crate::matter::Status::Active;
     let held = crate::autonomy::held(state, &crate::matter::scopes(c, &m.process, &m.id))?;
+    let compartment = crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not active"))?;
+    matter_allows_with(config, matter, action, args, m, ended, held, &compartment)
+}
+
+/// [`matter_allows`], using a tree walk the caller already made only to find the folder.
+/// The label that declares the process is read again at that folder.
+#[allow(clippy::too_many_arguments)]
+pub fn matter_allows_in(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    matter: &str,
+    action: &str,
+    args: &Value,
+    scan: &crate::run::CompartmentScan,
+) -> Result<MatterCtx, crate::CptError> {
+    let m = crate::matter::load(root, c)?.remove(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {c}")))?;
+    let ended = m.status != crate::matter::Status::Active;
+    let held = crate::autonomy::held(state, &crate::matter::scopes(c, &m.process, &m.id))?;
+    let compartment = crate::intake::active_compartment_from_scan(scan, c)?;
+    matter_allows_with(config, matter, action, args, m, ended, held, &compartment)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn matter_allows_with(
+    config: &Path,
+    matter: &str,
+    action: &str,
+    args: &Value,
+    m: crate::matter::Matter,
+    ended: bool,
+    held: Option<crate::autonomy::Hold>,
+    compartment: &crate::intake::Compartment,
+) -> Result<MatterCtx, crate::CptError> {
     let held_err = |h: &crate::autonomy::Hold| crate::CptError::from(format!("matter {matter} is held ({}): {}", h.scope, h.reason));
     if let Some(h) = held.as_ref().filter(|_| !ended) {
         return Err(held_err(h));
     }
-    let compartment = crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not active"))?;
-    let (p, _) = crate::matter::declaration(config, &compartment, &m.process)?;
+    let (p, _) = crate::matter::declaration(config, compartment, &m.process)?;
     // An ended matter asks for one write only: its process's end, never a state's.
     let allowed = if ended { p.end.as_ref().filter(|a| a.tool == action) } else { p.state.get(&m.state).and_then(|s| s.action(action)) };
     let Some(allowed) = allowed else {
@@ -247,8 +288,25 @@ pub fn matter_allows(
 
 /// The state of `matter` when its waiting write `e` is still one to make; why not otherwise.
 pub fn still_asked(root: &Path, config: &Path, state: &Path, e: &Envelope, matter: &str) -> Result<MatterCtx, crate::CptError> {
+    let now_in = matter_allows(root, config, state, &e.compartment, matter, &e.action(), &e.args)?;
+    still_in_same_stay(e, matter, now_in)
+}
+
+/// [`still_asked`], using a tree walk the caller already made only to find the folder.
+pub fn still_asked_in(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    e: &Envelope,
+    matter: &str,
+    scan: &crate::run::CompartmentScan,
+) -> Result<MatterCtx, crate::CptError> {
+    let now_in = matter_allows_in(root, config, state, &e.compartment, matter, &e.action(), &e.args, scan)?;
+    still_in_same_stay(e, matter, now_in)
+}
+
+fn still_in_same_stay(e: &Envelope, matter: &str, now_in: MatterCtx) -> Result<MatterCtx, crate::CptError> {
     let (c, id) = (&e.compartment, &e.id);
-    let now_in = matter_allows(root, config, state, c, matter, &e.action(), &e.args)?;
     // Asked in an earlier entry of its state (or another state): this entry asks anew.
     if e.matter_state.as_ref().is_some_and(|s| s != &now_in.state) || e.matter_entry.is_some_and(|s| s != now_in.entered_seq) {
         return Err(format!("action {id} was asked in an earlier stay of matter {matter} in its state; it is not made now (cpt act withdraw {c}/{id})").into());
@@ -683,11 +741,22 @@ pub fn finish(root: &Path, state: &Path, c: &CompartmentId, id: &str, answer: &R
 
 /// The actions of the tree that wait, with their fates.
 pub fn pending(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, String> {
+    let scan = crate::run::CompartmentScan::scan(root)?;
+    pending_in(state, &scan)
+}
+
+/// [`pending`], using the compartment folders of a walk the caller already made.
+pub fn pending_in(state: &Path, scan: &crate::run::CompartmentScan) -> Result<Vec<(Envelope, Fate)>, String> {
     let mut out = Vec::new();
-    for (c, dir) in crate::run::compartments(root)? {
-        for (id, f) in fates(state, &c)? {
+    for (c, dir) in scan.dirs() {
+        // As with the walk the scan replaced: only a folder that still resolves to this
+        // compartment contributes its waiting writes.
+        if crate::intake::compartment_from_scan(scan, c).is_err() {
+            continue;
+        }
+        for (id, f) in fates(state, c)? {
             if f.status == Status::Pending {
-                if let Ok(e) = load_in(&dir, &c, &id) {
+                if let Ok(e) = load_in(dir, c, &id) {
                     out.push((e, f));
                 }
             }
@@ -699,14 +768,20 @@ pub fn pending(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, Strin
 /// The writes of the tree of which nobody knows, and nobody has said, whether they were
 /// made ([`settle`]): finished with an unknown outcome, or left as being made ([`left`]).
 pub fn unsettled(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, String> {
+    let scan = crate::run::CompartmentScan::scan(root)?;
+    unsettled_in(root, state, &scan)
+}
+
+/// [`unsettled`], using the compartment folders of a walk the caller already made.
+pub fn unsettled_in(root: &Path, state: &Path, scan: &crate::run::CompartmentScan) -> Result<Vec<(Envelope, Fate)>, String> {
     let now = crate::clock::now_unix();
     let mut out = Vec::new();
-    for (c, dir) in crate::run::compartments(root)? {
-        for (id, f) in fates(state, &c)? {
+    for (c, dir) in scan.dirs() {
+        for (id, f) in fates(state, c)? {
             if f.settled.is_some() || !matches!(f.status, Status::Done | Status::Executing) {
                 continue;
             }
-            if let Ok(e) = load_in(&dir, &c, &id) {
+            if let Ok(e) = load_in(dir, c, &id) {
                 if waits_for_word(root, &e, &f, now) {
                     out.push((e, f));
                 }
@@ -946,7 +1021,42 @@ pub fn deliver(
     now: i64,
     accepted: &crate::ext::Accepted,
 ) -> Result<Value, crate::CptError> {
-    let e = load(root, c, id)?;
+    deliver_impl(root, config, state, c, id, by, now, accepted, None)
+}
+
+/// [`deliver`], using a tree walk the caller already made only to find the compartment.
+/// The compartment, label, envelope, matter and fate are all read again before the call.
+#[allow(clippy::too_many_arguments)]
+pub fn deliver_in(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    id: &str,
+    by: &str,
+    now: i64,
+    accepted: &crate::ext::Accepted,
+    scan: &crate::run::CompartmentScan,
+) -> Result<Value, crate::CptError> {
+    deliver_impl(root, config, state, c, id, by, now, accepted, Some(scan))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver_impl(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    id: &str,
+    by: &str,
+    now: i64,
+    accepted: &crate::ext::Accepted,
+    scan: Option<&crate::run::CompartmentScan>,
+) -> Result<Value, crate::CptError> {
+    let e = match scan {
+        Some(scan) => load_scanned(scan, c, id)?,
+        None => load(root, c, id)?,
+    };
     let asked = pin(&e)?;
     if e.derived_from.iter().any(|x| &x.owner != c) {
         return Err(crate::CptError::refused(format!("action {id} carries another compartment's information: it is not called")));
@@ -960,7 +1070,10 @@ pub fn deliver(
         if let Some(why) = close_if_left(root, state, &e, now)? {
             return Err(crate::CptError::refused(format!("action {id} is not made: {why} (it is closed)")));
         }
-        still_asked(root, config, state, &e, m)?;
+        match scan {
+            Some(scan) => still_asked_in(root, config, state, &e, m, scan).map(|_| ())?,
+            None => still_asked(root, config, state, &e, m).map(|_| ())?,
+        }
     }
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
     // whoever decides it, does not step over it.
@@ -994,7 +1107,7 @@ pub fn deliver(
     // A person (or a rule) making a write a key did not say OK about: the person is told once.
     let _ = crate::doubtful::went_ahead(root, state, Some(config), "act", &format!("{c}:{id}"), by, now);
     let answer = call(root, config, c, &e.connection, &e.tool, &e.args, accepted);
-    tell_irreversible(root, config, state, &e, by);
+    tell_irreversible_impl(root, config, state, &e, by, scan);
     finish(root, state, c, id, &answer, now)?;
     Ok(answer?)
 }
@@ -1003,11 +1116,18 @@ pub fn deliver(
 /// (held, ended, another step), or if what is on record about the matter is not what its keys
 /// read. Checked before the matter is told its answer (which moves it on).
 fn tell_irreversible(root: &Path, config: &Path, state: &Path, e: &Envelope, by: &str) {
+    tell_irreversible_impl(root, config, state, e, by, None)
+}
+
+fn tell_irreversible_impl(root: &Path, config: &Path, state: &Path, e: &Envelope, by: &str, scan: Option<&crate::run::CompartmentScan>) {
     if e.effect != Effect::Irreversible {
         return;
     }
     let Some(m) = e.matter.as_deref() else { return };
-    let not_asked = still_asked(root, config, state, e, m).err().map(|x| x.message);
+    let not_asked = match scan {
+        Some(scan) => still_asked_in(root, config, state, e, m, scan).err().map(|x| x.message),
+        None => still_asked(root, config, state, e, m).err().map(|x| x.message),
+    };
     let task = key_task(root, state, e).ok();
     let now = crate::clock::now_unix();
     for d in crate::doubtful::of_irreversible(state, e.compartment.as_str(), &format!("{}:{}", e.compartment, e.id), by, not_asked, task.as_deref(), now) {
@@ -1095,7 +1215,39 @@ pub const KEY_WORDS: usize = 8000;
 /// [`deliver`] and [`withdraw`]: of the three, the first ends it and the others find it not
 /// pending. The key's words stay in cpt's state; the log has their hash and length only.
 pub fn refuse(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, no: &KeyNo, now: i64) -> Result<(), crate::CptError> {
-    let e = load(root, c, id)?;
+    refuse_impl(root, config, state, c, id, no, now, None)
+}
+
+/// [`refuse`], using a tree walk the caller already made only to find the compartment.
+#[allow(clippy::too_many_arguments)]
+pub fn refuse_in(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    id: &str,
+    no: &KeyNo,
+    now: i64,
+    scan: &crate::run::CompartmentScan,
+) -> Result<(), crate::CptError> {
+    refuse_impl(root, config, state, c, id, no, now, Some(scan))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refuse_impl(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    id: &str,
+    no: &KeyNo,
+    now: i64,
+    scan: Option<&crate::run::CompartmentScan>,
+) -> Result<(), crate::CptError> {
+    let e = match scan {
+        Some(scan) => load_scanned(scan, c, id)?,
+        None => load(root, c, id)?,
+    };
     let asked = pin(&e)?;
     let Some(m) = &e.matter else {
         return Err(format!("action {id} was asked for in no matter: a person decides it").into());
@@ -1105,7 +1257,10 @@ pub fn refuse(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &
     if let Some(why) = close_if_left(root, state, &e, now)? {
         return Err(crate::CptError::refused(format!("action {id} is not refused: {why} (it is closed)")));
     }
-    still_asked(root, config, state, &e, m)?;
+    match scan {
+        Some(scan) => still_asked_in(root, config, state, &e, m, scan).map(|_| ())?,
+        None => still_asked(root, config, state, &e, m).map(|_| ())?,
+    }
     let mut text: String = no.text.trim().chars().take(KEY_WORDS).collect();
     if no.text.trim().chars().count() > KEY_WORDS {
         text.push_str("\n[cut here]");
