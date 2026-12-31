@@ -48,6 +48,7 @@ import re
 import sys
 import unicodedata
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpt_client import Cpt, CptError, FOUND, fail, run  # noqa: E402
 from officelib import (BANK, CAPITAL, FEES, MAX_SLIP, MAX_SOURCE, OWNER_OUT, PROFILE, RECEIVABLE, SALES, STATE,  # noqa: E402

@@ -31,7 +31,8 @@ from pathlib import Path
 import re
 import sys
 
-from cpt_client import Cpt, CptError, DONE, FOUND, run
+sys.dont_write_bytecode = True
+from cpt_client import Cpt, CptError, DONE, FOUND, run  # noqa: E402
 
 MAX_PUT_BYTES = 256 * 1024
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")

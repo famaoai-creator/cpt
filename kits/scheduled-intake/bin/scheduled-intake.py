@@ -11,11 +11,13 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
-from cpt_client import Cpt, run
 import sys
 import tempfile
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+sys.dont_write_bytecode = True
+from cpt_client import Cpt, run  # noqa: E402
 
 
 DEFINITION = "cpt.cron-schedule/1"

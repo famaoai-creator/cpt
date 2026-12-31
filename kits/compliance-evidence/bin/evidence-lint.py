@@ -5,7 +5,8 @@ import re
 import sys
 from pathlib import Path
 
-from cpt_client import load_def, read_text, run
+sys.dont_write_bytecode = True
+from cpt_client import load_def, read_text, run  # noqa: E402
 
 SCHEMA = "cpt.evidence-lint/1"
 MAX_BYTES = 512 * 1024

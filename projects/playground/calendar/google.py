@@ -2,32 +2,27 @@
 """Read explicitly bound Google Calendar occurrences for CPT Playground."""
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 import re
 import subprocess
 import sys
 import time
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+# The asking of a service (cpt_https.py, next to this one). No bytecode is written beside it.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cpt_https import Refused, ask, bounded_read  # noqa: E402
 
 MAX_BYTES = 256 * 1024
-ENDPOINT = "https://www.googleapis.com/calendar/v3/calendars"
 FIELDS = "id,status,start,end,endTimeUnspecified,recurrence,organizer(self),attendees(self,responseStatus)"
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def load_config(path):
     with path.open("rb") as file:
-        data = file.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise ValueError("calendar bindings exceed 256 KiB")
-    config = json.loads(data)
+        config = json.loads(bounded_read(file, MAX_BYTES, "calendar bindings"))
     command = config["tokenCommand"]
     bindings = config["bindings"]
     if (not isinstance(command, list) or not command
@@ -58,24 +53,17 @@ def access_token(command):
     return token.decode("ascii")
 
 
-def fetch_event(opener, binding, token, timeout):
+def fetch_event(binding, token, timeout):
     calendar = quote(binding["calendarId"], safe="")
     event = quote(binding["eventId"], safe="")
     query = urlencode({"fields": FIELDS})
-    request = Request(f"{ENDPOINT}/{calendar}/events/{event}?{query}",
-                      headers={"Authorization": f"Bearer {token}"}, method="GET")
     try:
-        with opener.open(request, timeout=timeout) as response:
-            body = response.read(MAX_BYTES + 1)
-    except HTTPError as error:
+        raw = ask("Google Calendar", "www.googleapis.com", f"/calendar/v3/calendars/{calendar}/events/{event}?{query}",
+                  token, "tokenCommand", limit=MAX_BYTES, timeout=timeout)
+    except Refused as error:
         if error.code in (404, 410):
             return None
-        raise ValueError(f"Google Calendar returned HTTP {error.code}") from None
-    except URLError:
-        raise ValueError("Google Calendar was unreachable") from None
-    if len(body) > MAX_BYTES:
-        raise ValueError("Google Calendar response exceeds 256 KiB")
-    raw = json.loads(body)
+        raise
     if raw.get("id") != binding["eventId"]:
         raise ValueError("Google Calendar returned a different occurrence ID")
     return raw
@@ -120,12 +108,11 @@ def main():
     deadline = time.monotonic() + 25
     if bindings:
         token = access_token(command)
-        opener = build_opener(NoRedirect())
         for binding in bindings:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ValueError("Google Calendar lookup timed out")
-            raw = fetch_event(opener, binding, token, min(5, remaining))
+            raw = fetch_event(binding, token, min(5, remaining))
             item = occurrence(binding["id"], raw)
             if item is not None:
                 events.append(item)
@@ -138,6 +125,6 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired) as error:
         # Unexpected decoder and OS errors can contain identifiers or filesystem paths.
-        detail = str(error) if type(error) is ValueError else type(error).__name__
+        detail = str(error) if type(error) in (ValueError, Refused) else type(error).__name__
         print(f"CPT Google Calendar provider: {detail}", file=sys.stderr)
         sys.exit(1)

@@ -51,7 +51,9 @@ class HTTPSFixture:
             raise URLError('CANARY-NETWORK-DETAIL')
         if response.get('httpError'):
             raise HTTPError(request.full_url, response['httpError'], 'CANARY-HTTP-DETAIL', None, None)
-        return io.BytesIO(json.dumps(response).encode())
+        body = io.BytesIO(json.dumps(response).encode())
+        body.status = 200
+        return body
 urllib.request.build_opener = lambda *handlers: HTTPSFixture()
 runpy.run_path({str(root / 'projects/playground/calendar/google.py')!r}, run_name='__main__')
 """)
@@ -114,6 +116,7 @@ end_unix={end}
     check({"networkFailure": True}, None, live=True)
     check(event | {"start": {"dateTime": "CANARY-invalidTtimestamp"}}, None, live=True)
     check(event | {"id": "different"}, None, live=True)
+    check(event | {"padding": "x" * (256 * 1024)}, None, live=True)
     print("Google Calendar pilot passed (fixture API, real Playground tick)")
 
 

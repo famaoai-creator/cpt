@@ -12,9 +12,10 @@ import unicodedata
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from brand import load_brand
-from cpt_client import Cpt, run
-from cpt_page import one_line
+sys.dont_write_bytecode = True
+from brand import load_brand  # noqa: E402
+from cpt_client import Cpt, run  # noqa: E402
+from cpt_page import one_line  # noqa: E402
 
 
 NS = {

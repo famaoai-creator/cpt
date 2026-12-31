@@ -277,6 +277,8 @@ command = "/absolute/path/to/python3"
 args = ["/absolute/path/to/calendar/google.py", "/absolute/path/to/google-bindings.json"]
 ```
 
+`google.py` は同じフォルダの `cpt_https.py` を読み込みます。別の場所に写して使うときは、両方を写します。
+
 終了時刻が明確な時刻付きの予定が対象です。自分が参加を承諾した予定、または自分が主催する確定予定が収録候補になります。収録には日時が一致する CPT 側の許可も必要です。アダプターが返す情報は CPT ID、開始・終了時刻、確定状態です。Codex の Google カレンダー連携は対話中の読み取りに使えます。常駐ジョブは別に設定した読み取り専用の認証で動作します。
 
 #### macOS で定期実行する

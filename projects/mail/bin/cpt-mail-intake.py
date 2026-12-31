@@ -25,7 +25,8 @@ import sys
 import tempfile
 import time
 
-from cpt_client import Cpt, CptError, run
+sys.dont_write_bytecode = True
+from cpt_client import Cpt, CptError, run  # noqa: E402
 
 SCHEMA = "cpt.mail-intake/1"
 MESSAGE_SCHEMA = "cpt.mail-message/1"

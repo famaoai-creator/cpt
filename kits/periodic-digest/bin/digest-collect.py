@@ -37,6 +37,7 @@ import stat
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpt_client import Cpt, CptError, FOUND, fail, run, read_text  # noqa: E402
 from digestlib import DIGESTS, MAX_BUNDLE, item_key, load_plan, parse_bundle  # noqa: E402

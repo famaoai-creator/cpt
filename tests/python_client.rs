@@ -361,20 +361,42 @@ fn a_python_connector_does_not_answer_for_a_tool_that_raised() {
     assert!(code == Some(1) && said.is_empty() && err.contains("half done"), "{code:?} {said:?} {err}");
 }
 
-/// An installed kit's folder is the operator's: a file its program leaves there is a change to
-/// accept, so the connector that runs from it leaves none.
+/// An installed kit's folder is the operator's: a file a program leaves there is a change to
+/// accept, and until then nothing runs on its own. So no program leaves its imports' bytecode.
 #[test]
-fn the_dev_connector_writes_nothing_beside_itself() {
-    let kit = tree::Tree::new();
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/bin");
-    for f in ["dev-mcp.py", "cpt_connector.py"] {
-        fs::copy(from.join(f), kit.root.join(f)).unwrap();
+fn a_program_writes_nothing_beside_itself() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut ran = 0;
+    for holder in ["kits", "projects"] {
+        for bin in fs::read_dir(root.join(holder)).unwrap().flatten().map(|e| e.path().join("bin")).filter(|b| b.is_dir()) {
+            let t = tree::Tree::new();
+            let mut programs = Vec::new();
+            for from in fs::read_dir(&bin).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "py")) {
+                let to = t.root.join(from.file_name().unwrap());
+                fs::copy(&from, &to).unwrap();
+                if fs::read_to_string(&from).unwrap().contains("__main__") {
+                    programs.push(to);
+                }
+            }
+            let names = || fs::read_dir(&t.root).unwrap().flatten().map(|e| e.file_name()).collect::<std::collections::BTreeSet<_>>();
+            let before = names();
+            for p in &programs {
+                // With no arguments it says how it is used, or serves an empty input; its imports are done by then.
+                let o = Command::new("python3")
+                    .arg(p)
+                    .current_dir(&t.base)
+                    .env_remove("PYTHONDONTWRITEBYTECODE")
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                let err = String::from_utf8_lossy(&o.stderr);
+                assert!(!err.contains("ImportError") && !err.contains("ModuleNotFoundError"), "{}: {err}", p.display());
+                assert_eq!(names(), before, "{} ({}): set sys.dont_write_bytecode before the first import of a file next to it", p.display(), bin.display());
+                ran += 1;
+            }
+        }
     }
-    let names = || fs::read_dir(&kit.root).unwrap().flatten().map(|e| e.file_name()).collect::<std::collections::BTreeSet<_>>();
-    let before = names();
-    let o = Command::new("python3").arg(kit.root.join("dev-mcp.py")).env_remove("PYTHONDONTWRITEBYTECODE").stdin(std::process::Stdio::null()).output().unwrap();
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(names(), before);
+    assert!(ran > 30, "{ran}");
 }
 
 #[test]

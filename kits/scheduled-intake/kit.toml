@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "scheduled-intake"
-version = 2
+version = 3
 description = "An operator's periodic tick turns scheduled occurrences into drop intake items. An ordinary CPT recipe opens the corresponding Work."
 programs = ["bin/cpt_client.py", "bin/scheduled-intake.py"]
 
