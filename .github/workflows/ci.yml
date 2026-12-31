@@ -166,6 +166,7 @@ jobs:
           python3 -B -m unittest discover -s kits/business-plan/tests -v
           python3 -B -m unittest discover -s kits/customer-offboarding/tests -v
           python3 -B -m unittest discover -s kits/knowledge-factory/tests -v
+          python3 -B -m unittest discover -s tests/kit_cli/knowledge-factory -v
           python3 -B -m unittest discover -s kits/deliverable-factory/tests -v
           python3 -B -m unittest discover -s kits/contract-review/tests -v
           python3 -B -m unittest discover -s kits/compliance-evidence/tests -v

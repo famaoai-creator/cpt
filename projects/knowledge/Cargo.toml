@@ -8,3 +8,4 @@ publish = false
 cpt-client = { path = "../../crates/cpt-client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
