@@ -239,6 +239,7 @@ impl WasmAdapter {
             Request::InstallPaths,
             Request::HostedAllow { wanted: String::new() },
             Request::RenderAllow { reason: String::new() },
+            Request::Detect,
         ];
         let mut out = Vec::new();
         for probe in probes {
@@ -339,6 +340,9 @@ impl Adapter for WasmAdapter {
     }
     fn install_paths(&self) -> Vec<String> {
         self.read_as_nothing(&Request::InstallPaths).unwrap_or_default()
+    }
+    fn detect(&self) -> Vec<cpt_adapter::detect::Sign> {
+        self.read_as_nothing(&Request::Detect).unwrap_or_default()
     }
     fn hosted(&self) -> Option<cpt_adapter::hosted::Hosted> {
         self.read_as_nothing::<Option<cpt_adapter::hosted::Hosted>>(&Request::Hosted).flatten()

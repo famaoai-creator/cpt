@@ -202,6 +202,162 @@ fn a_local_model_list_over_its_limits_is_refused_or_cut_and_says_so() {
     assert!(note.detail.contains("lists 2 more models than the 256 read"), "{}", note.detail);
 }
 
+/// A WebAssembly adapter used only by these tests: its `describe` says it has `detect`, and
+/// a request whose name is `detect` receives `signs`. The host starts a fresh instance for
+/// every call, so the answer is chosen from the request bytes, not from guest state.
+fn detection_adapter(config: &Path, file: &str, signs: serde_json::Value) -> String {
+    let describe = serde_json::json!({
+        "ok": {
+            "name": "demo-wasm", "display": "Demo WASM", "home_suffix": ".demo-wasm",
+            "program": "demo-agent", "program_var": "CPT_DEMO_AGENT",
+            "probe": ["--version"], "reserved_settings": ["hooks"],
+            "refusals": { "subcommands": [], "flags": [], "ask_only": [], "project_files": [], "why": "" },
+            "cwd_env": null,
+            "capabilities": ["detect"]
+        }
+    })
+    .to_string();
+    let detect = serde_json::json!({ "ok": signs }).to_string();
+    let empty = serde_json::json!({ "ok": [] }).to_string();
+    let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let (describe_at, detect_at, empty_at) = (2048u64, 16384u64, 32768u64);
+    let pack = |at: u64, text: &str| (at << 32) | text.len() as u64;
+    // `{"call":"describe"}` is 19 bytes and `{"call":"detect"}` is 17.
+    // Other optional requests receive an empty list, enough for install_paths during detection.
+    let wat = format!(
+        r#"(module
+         (memory (export "memory") 1)
+         (data (i32.const {describe_at}) "{}")
+         (data (i32.const {detect_at}) "{}")
+         (data (i32.const {empty_at}) "{}")
+         (func (export "cpt_abi_version") (result i32) i32.const 1)
+         (func (export "cpt_alloc") (param i32) (result i32) i32.const 1024)
+         (func (export "cpt_call") (param i32 i32) (result i64)
+           (if (result i64)
+             (i32.eq (local.get 1) (i32.const 19))
+             (then (i64.const {describe_answer}))
+             (else
+               (if (result i64)
+                 (i32.eq (local.get 1) (i32.const 17))
+                 (then (i64.const {detect_answer}))
+                 (else (i64.const {empty_answer})))))))"#,
+        escape(&describe),
+        escape(&detect),
+        escape(&empty),
+        describe_at = describe_at,
+        detect_at = detect_at,
+        empty_at = empty_at,
+        describe_answer = pack(describe_at, &describe),
+        detect_answer = pack(detect_at, &detect),
+        empty_answer = pack(empty_at, &empty),
+    );
+    let path = config.join(file);
+    std::fs::write(&path, wat::parse_str(wat).unwrap()).unwrap();
+    cpt::audit::sha256_hex(&std::fs::read(&path).unwrap())
+}
+
+/// A pinned WebAssembly adapter takes part in `cpt llms`: its own program probe is bounded
+/// to a version/help probe, the label name is the connection's name (not the module's
+/// internal adapter name), and automatic adoption compares the same pinned connection again.
+#[test]
+fn a_wasm_adapters_program_is_found_under_its_connection_and_adopted_only_with_the_same_pin() {
+    let t = tree::Tree::new();
+    let pin = detection_adapter(&t.config, "demo.wasm", serde_json::json!([]));
+    tree::write(&t.config, "connections.toml", &format!("[w-demo]\nkind = \"llm\"\nadapter = \"demo.wasm\"\nadapter_sha256 = \"{pin}\"\n"));
+    let dir = bin_dir("demo-wasm", "demo-agent", "demo 1.0-test");
+    let inventory = cpt::adapter::inventory(Some(&t.config));
+    assert!(inventory.errors.is_empty(), "{:?}", inventory.errors);
+    let detection = detect::Detection::new(&inventory);
+    let found = detection.agents(&home(), Some(dir.as_os_str()));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].name, "w-demo");
+    assert!(found[0].usable_by_cpt_run);
+    assert_eq!(found[0].allow_name.as_deref(), Some("w-demo"));
+    assert!(found[0].defined_wasm.is_some());
+
+    let connections = cpt::connect::Connections::load(&t.config).unwrap();
+    let label = cpt::label::Label::parse("compartment='a'\n[llms]\nadoption='all-eligible'\n").unwrap();
+    assert_eq!(detect::adoption(&label, &connections, &found).add, ["w-demo"]);
+    let changed =
+        cpt::connect::Connections::parse(&format!("[w-demo]\nkind = \"llm\"\nadapter = \"demo.wasm\"\nadapter_sha256 = \"{}\"\n", "0".repeat(64))).unwrap();
+    assert!(detect::adoption(&label, &changed, &found).add.is_empty(), "a same-named connection with another pin is not adopted");
+
+    let out = t.cpt("").args(["llms"]).env("PATH", &dir).env("HOME", home()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let row = report["items"].as_array().unwrap().iter().find(|r| r["found"]["name"] == "w-demo").expect("cpt llms uses the config's WASM adapter");
+    assert_eq!(row["defined_in_connections"], true, "{row}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A WASM adapter's server sign can produce a working connection because `${adapter}` and
+/// `${adapter_sha256}` are filled with the pinned module. Values from the process environment
+/// are never put into its detail or connection: a module must use a key command rather than
+/// have cpt print a secret it names.
+#[test]
+fn a_wasm_adapters_signs_make_pinned_connections_without_revealing_environment_values() {
+    let t = tree::Tree::new();
+    let signs = serde_json::json!([
+        {
+            "sign": "server", "name": "demo-local", "port": 2345, "path": "/v1/models",
+            "detail": "model '${model}' on localhost:${port}",
+            "connection": "[${name}]\nkind = \"llm\"\nadapter = \"${adapter}\"\nadapter_sha256 = \"${adapter_sha256}\"\nmodel = \"${model}\"\nmodels = [\"${model}\"]\n"
+        },
+        {
+            "sign": "env", "name": "demo-cloud", "any": ["DEMO_API_KEY"],
+            "detail": "key ${DEMO_API_KEY}",
+            "connection": "[demo-cloud]\nkind = \"llm\"\nadapter = \"${adapter}\"\nadapter_sha256 = \"${adapter_sha256}\"\nenv = { DEMO_API_KEY = \"${DEMO_API_KEY}\" }\n"
+        }
+    ]);
+    let pin = detection_adapter(&t.config, "demo.wasm", signs);
+    tree::write(&t.config, "connections.toml", &format!("[w-demo]\nkind = \"llm\"\nadapter = \"demo.wasm\"\nadapter_sha256 = \"{pin}\"\n"));
+    let inventory = cpt::adapter::inventory(Some(&t.config));
+    assert!(inventory.errors.is_empty(), "{:?}", inventory.errors);
+    let detection = detect::Detection::new(&inventory);
+
+    let body = r#"{"data":[{"id":"m1"}]}"#.to_owned();
+    let found = detection.local_servers(&|port, _| (port == 2345).then(|| Ok(body.clone())));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].name, "demo-local-m1");
+    let connection = found[0].connection.as_deref().unwrap();
+    assert!(connection.contains("adapter = \"demo.wasm\""), "{connection}");
+    assert!(connection.contains(&format!("adapter_sha256 = \"{pin}\"")), "{connection}");
+    let connections = cpt::connect::Connections::parse(connection).unwrap();
+    let label = cpt::label::Label::parse("compartment='a'\n[llms]\nadoption='local-only'\n").unwrap();
+    assert_eq!(detect::adoption(&label, &connections, &found).add, ["demo-local-m1"]);
+
+    let found = detection.cloud(&|k| (k == "DEMO_API_KEY").then(|| "s3cret".to_owned()), &home());
+    let cloud = found.iter().find(|f| f.name == "demo-cloud").expect("the env sign is evidence");
+    assert!(!cloud.detail.contains("s3cret"), "{}", cloud.detail);
+    assert!(!cloud.connection.as_deref().unwrap_or_default().contains("s3cret"), "{cloud:?}");
+}
+
+/// A WASM adapter's detection declarations are validated before use: a sign that would make
+/// cpt probe a privileged localhost port is not acted on at all.
+#[test]
+fn unsafe_wasm_detection_signs_are_not_acted_on() {
+    let t = tree::Tree::new();
+    let signs = serde_json::json!([{
+        "sign": "server", "name": "demo-local", "port": 80, "path": "/v1/models",
+        "detail": "must not be contacted",
+        "connection": "[${name}]\nkind = \"llm\"\nadapter = \"${adapter}\"\nadapter_sha256 = \"${adapter_sha256}\"\nmodel = \"${model}\"\n"
+    }]);
+    let pin = detection_adapter(&t.config, "demo.wasm", signs);
+    tree::write(&t.config, "connections.toml", &format!("[w-demo]\nkind = \"llm\"\nadapter = \"demo.wasm\"\nadapter_sha256 = \"{pin}\"\n"));
+    let inventory = cpt::adapter::inventory(Some(&t.config));
+    assert!(inventory.errors.is_empty(), "{:?}", inventory.errors);
+    let detection = detect::Detection::new(&inventory);
+    let asked = std::cell::Cell::new(false);
+    let found = detection.local_servers(&|port, _| {
+        if port == 80 {
+            asked.set(true);
+        }
+        (port == 80).then(|| Ok(r#"{"data":[{"id":"m1"}]}"#.to_owned()))
+    });
+    assert!(found.is_empty(), "{found:?}");
+    assert!(!asked.get(), "the invalid sign never reaches the network probe");
+}
+
 #[test]
 fn adoption_requires_an_exact_unambiguous_definition_and_policy() {
     use cpt::{

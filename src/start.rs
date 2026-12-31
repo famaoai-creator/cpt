@@ -708,7 +708,7 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
     let automatic = planned.llms.adoption != crate::label::Adoption::Manual;
     let connections = crate::connect::Connections::load(&env.config)?;
     if automatic {
-        let adoption = crate::detect::discover_for(&env.home, &planned, &connections);
+        let adoption = crate::detect::discover_for(&env.home, &planned, &connections, Some(&env.config));
         if !adoption.add.is_empty() {
             lets_in = true;
             planned.allow.extend(adoption.add.iter().cloned());
@@ -751,7 +751,12 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
             )
         }
         None => {
-            let found: Vec<String> = crate::detect::agents(&env.home, std::env::var_os("PATH").as_deref()).into_iter().filter_map(|f| f.allow_name).collect();
+            let inventory = crate::adapter::inventory(Some(&env.config));
+            let found: Vec<String> = crate::detect::Detection::new(&inventory)
+                .agents(&env.home, std::env::var_os("PATH").as_deref())
+                .into_iter()
+                .filter_map(|f| f.allow_name)
+                .collect();
             let pick = match (&ask.llm, &found[..]) {
                 (Some(l), _) if found.contains(l) => l.clone(),
                 (Some(l), _) => return Err(CptError::not_found(format!("no AI '{l}' found on this machine: cpt llms lists them"))),

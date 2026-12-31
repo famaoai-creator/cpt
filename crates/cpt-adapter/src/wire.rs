@@ -49,6 +49,7 @@ pub const CAPABILITIES: &[&str] = &[
     "hosted_allow",
     "hosted_guard",
     "translate_answer",
+    "detect",
 ];
 
 /// The requests that were on the wire before `capabilities` named more than its first
@@ -132,6 +133,8 @@ pub enum Request {
     ProgramVersion {
         line: String,
     },
+    /// A module without it declares no signs for `cpt llms`.
+    Detect,
 }
 
 impl Request {
@@ -157,6 +160,7 @@ impl Request {
             Request::HostedGuard { .. } => "hosted_guard",
             Request::TranslateAnswer { .. } => "translate_answer",
             Request::ProgramVersion { .. } => "program_version",
+            Request::Detect => "detect",
         }
     }
 }
@@ -204,6 +208,7 @@ pub fn serve(adapter: &dyn Adapter, request: &[u8]) -> Vec<u8> {
             Ok(json!(out))
         }
         Ok(Request::ProgramVersion { line }) => adapter.program_version(&line).map(|()| Value::Null),
+        Ok(Request::Detect) => Ok(json!(adapter.detect())),
     };
     let v = match answer {
         Ok(v) => json!({ "ok": v }),
@@ -294,6 +299,7 @@ mod tests {
             Request::HostedGuard { name: String::new(), path: String::new(), home: String::new(), text: String::new() },
             Request::TranslateAnswer { event: String::new(), out: crate::HookOut::default() },
             Request::ProgramVersion { line: String::new() },
+            Request::Detect,
         ];
         let mut named: Vec<&str> = all.iter().map(Request::name).collect();
         // HostedStep's `op` has no empty value to write here; its name is checked below.

@@ -25,11 +25,17 @@ pub fn every(config: Option<&Path>) -> Vec<Handle> {
 }
 pub struct Inventory {
     pub adapters: Vec<Handle>,
+    /// The WebAssembly reference each adapter was loaded from (`None` for a built-in), and
+    /// the LLM connection names that use it. Detection needs both: a label allows the
+    /// connection's name, and a suggested connection pins the same module.
+    pub wasm: Vec<Option<WasmRef>>,
+    pub connection_names: Vec<Vec<String>>,
     pub errors: Vec<String>,
 }
 /// Report unavailable connections alongside the usable ones.
 pub fn inventory(config: Option<&Path>) -> Inventory {
-    let mut out = Inventory { adapters: builtin_names().iter().filter_map(|n| handle_by_name(n)).collect(), errors: vec![] };
+    let adapters: Vec<Handle> = builtin_names().iter().filter_map(|n| handle_by_name(n)).collect();
+    let mut out = Inventory { wasm: vec![None; adapters.len()], connection_names: vec![Vec::new(); adapters.len()], adapters, errors: vec![] };
     let Some(config) = config else { return out };
     let c = match crate::connect::Connections::load(config) {
         Ok(c) => c,
@@ -38,11 +44,19 @@ pub fn inventory(config: Option<&Path>) -> Inventory {
             return out;
         }
     };
-    let mut seen = std::collections::BTreeSet::new();
+    let mut positions: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for (name, w, result) in checked_modules(config, &c, None) {
         match result {
-            Ok(a) if seen.insert(w.sha256) => out.adapters.push(a),
-            Ok(_) => (),
+            Ok(a) => {
+                if let Some(pos) = positions.get(&w.sha256).copied() {
+                    out.connection_names[pos].push(name);
+                } else {
+                    positions.insert(w.sha256.clone(), out.adapters.len());
+                    out.adapters.push(a);
+                    out.wasm.push(Some(w));
+                    out.connection_names.push(vec![name]);
+                }
+            }
             Err(e) => out.errors.push(format!("{name}: {e}")),
         }
     }
@@ -79,9 +93,6 @@ pub fn only_of_builtins(a: &dyn Adapter) -> Vec<String> {
     let mut out = Vec::new();
     if d.model_limits.iter().any(|m| m.price.is_some()) {
         out.push("its list prices are not used as defaults (a budget is counted with built-in adapters' prices and prices.json): write its models' rates in prices.json".to_owned());
-    }
-    if !d.probe.is_empty() {
-        out.push("cpt start and cpt llms do not look for its program on this machine (detection asks built-in adapters only): its connection is the one written in connections.toml".to_owned());
     }
     if let Some(h) = a.hosted() {
         out.push(format!("its sign-in connectors ({}) are not offered: only a built-in adapter's sign-in reaches hosted connectors; declare them as connectors in connections.toml", h.kind));

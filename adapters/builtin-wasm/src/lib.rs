@@ -68,6 +68,9 @@ impl Adapter for Wasm {
     fn install_paths(&self) -> Vec<String> {
         Inner.install_paths()
     }
+    fn detect(&self) -> Vec<cpt_adapter::detect::Sign> {
+        Inner.detect()
+    }
     fn hosted(&self) -> Option<Hosted> {
         Inner.hosted()
     }

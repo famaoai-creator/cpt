@@ -57,9 +57,11 @@ adapter = "adapters/gemini.wasm"     # cpt の設定フォルダからの相対�
 adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列でなければ読み込まない（大文字も可）
 ```
 
-**WASM に届く要求**　ABI 1 の `describe`、`launch`、`classify`、`render`、`render_event`、`render_allow`、`ask`、`usage`、`usage_limit`、`explain_failure`、`spilled_result`、`translate_hook`、`translate_answer`、`install_paths`、`program_version` を各経路で使います。明示的許可に対応するには `render_allow` を実装して再ビルドし、pin を更新します。旧版や null の応答はエージェント自身の確認に委ね、対応を宣言した要求の失敗は拒否します。
+**WASM に届く要求**　ABI 1 の `describe`、`launch`、`classify`、`render`、`render_event`、`render_allow`、`ask`、`usage`、`usage_limit`、`explain_failure`、`spilled_result`、`translate_hook`、`translate_answer`、`install_paths`、`program_version`、`detect` を各経路で使います。明示的許可に対応するには `render_allow` を実装して再ビルドし、pin を更新します。旧版や null の応答はエージェント自身の確認に委ね、対応を宣言した要求の失敗は拒否します。
 
-**適用範囲**　独自の MCP サーバーを読み込む起動では WASM の `hosted` と `hosted_guard` も使います。コネクタの一覧・名前解決と `hosted_step`、`hosted_allow` による操作は組み込みに限ります。`detect` は接続雛形の生成、`media_job` と `check_media_tool` は認証ファイルと孤立ホーム内の hook に関わるため、現在は組み込み専用です。外部の生成処理には generation extension、WASM driver、API モデルが使えます。
+**検出（`detect`）**　`cpt llms` と自動採用は、pin した WASM adapter の `probe` と `detect` も使います。adapter の接続名が1つだけなら、見つけたプログラムはその接続名で示し、同じ `adapter`・`adapter_sha256` の定義と再び照合して採用します。同じモジュールを複数の接続名で使うときは、どの名前を許すか曖昧なので情報だけの一覧にします。`detect` の sign は最大32件で、localhost のサーバーは1024以上のポート、profiles のファイルはホームからの相対パス、プログラムの probe は `--version` か `--help` の1引数だけです。1つでも不正な sign があれば、その adapter の検出一覧は全体を使いません。sign の環境変数プレースホルダーには値を入れません（既定値だけ）。接続の雛形では `${adapter}`・`${adapter_sha256}` に pin したモジュールの値が入るので、秘密は key command などで渡してください。埋めた雛形が1つの接続として読めないときも、情報だけの一覧にします。
+
+**適用範囲**　独自の MCP サーバーを読み込む起動では WASM の `hosted` と `hosted_guard` も使います。コネクタの一覧・名前解決と `hosted_step`、`hosted_allow` による操作は組み込みに限ります。`media_job` と `check_media_tool` は認証ファイルと孤立ホーム内の hook に関わるため、現在は組み込み専用です。外部の生成処理には generation extension、WASM driver、API モデルが使えます。
 
 WASM で足した adapter が公開しても、cpt が組み込みの adapter にしか尋ねないものは次のとおりです。`cpt ext check` は、該当する WASM の adapter があると `warnings` に同じことを出します。
 
@@ -70,7 +72,7 @@ WASM で足した adapter が公開しても、cpt が組み込みの adapter �
 | セッションを始めないサブコマンド（`account_commands`） | 組み込みと同じに使います | なし |
 | モデルの上限（`model_limits` の `context`・`output`・`tier`） | 組み込みと `models.toml` に無いモデルに限り使います（`cpt models` の `loaded`、`cpt context` の `source` は `adapter`） | 変えたいときは `models.toml` に書きます |
 | モデルの料金（`model_limits` の `price`） | 使いません。予算の判定に関わるので、既定の料金は組み込みだけです | `prices.json` に書きます |
-| 機械にあるプログラムの検出（`probe`、`detect`） | 使いません。`cpt start`・`cpt llms` が探すのは組み込みだけです | `connections.toml` に接続を書きます |
+| 機械にあるプログラムの検出（`probe`、`detect`） | 使います。`probe` は `--version` または `--help` だけを1つ引数に取る場合に限り実行し、WASM の sign に環境変数の値は入れません（既定値だけを使います）。`${adapter}`・`${adapter_sha256}` には固定したモジュールの値を入れます | なし |
 | サインイン経由のコネクタの一覧と操作（`hosted`、`hosted_step`、`hosted_allow`） | 使いません。`allow` の名前（`claude-ai` など）は組み込みのものです | コネクタとして `connections.toml` に書きます |
 | 画像・動画を作る CLI の起動（`media_job`） | 使いません（wire に要求がありません） | generation extension、WASM driver、API モデルを使います |
 | `cpt agents` の一覧 | 組み込みだけを載せます（`agent = "<名前>"` に書ける名前の一覧だからです） | なし |
@@ -192,11 +194,11 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
   - `cpt ext points` はローダーと同じ定数から `abi_version`、`memory_bytes`、`fuel` を示します。`cpt ext check` は固定した WASM の読み込みと宣言も検査します。
   - adapter の `describe` 応答の `capabilities` は、必須の要求（`describe`・`launch`・`classify`・`render`・`ask`・`usage`）のほかに受け付ける要求の名前の配列です。cpt はこの配列だけで、どの要求を送るかを決めます。エラーの文言は読みません。載せた要求が失敗したら「未対応」ではなく失敗です。宣言しても権限は増えません。いまの名前は次のとおりです。
     <!-- capabilities -->
-    `render_event`、`program_version`、`usage_limit`、`render_allow`、`explain_failure`、`spilled_result`、`translate_hook`、`hosted`、`install_paths`、`hosted_step`、`hosted_allow`、`hosted_guard`、`translate_answer`
+    `render_event`、`program_version`、`usage_limit`、`render_allow`、`explain_failure`、`spilled_result`、`translate_hook`、`hosted`、`install_paths`、`hosted_step`、`hosted_allow`、`hosted_guard`、`translate_answer`、`detect`
     <!-- /capabilities -->
     - 一覧が完全になる前に作ったモジュール（`capabilities` に最初の4つまでしか載せていないもの）は、`explain_failure` 以降の9つを載せていなくても持っているものとして扱います。どれも `capabilities` より前から wire にあった要求だからです。作り直す必要はありません。
     - `capabilities` を持たないモジュール（2026-12-16 より前のビルド）に限り、どの要求も送り、未対応かどうかをモジュール自身の答えで読みます（`kind` か、当時のモジュールに組み込まれた JSON 読み取りの文言）。その文言はモジュールのバイト列の一部なので、cpt や依存の更新では変わりません。
-    - 失敗しても先へ進める要求（`explain_failure`、`usage_limit`、`spilled_result`、`translate_hook`、`hosted`、`hosted_allow`、`install_paths`、`ask`）が失敗すると、cpt は「言うことが無い」として進みますが、要求ごとに1度だけ標準エラーに理由を書きます。`cpt ext check` は、モジュールが持つこれらの要求を小さな入力で1度ずつ呼び、失敗するものを `wrong` に出します。
+    - 失敗しても先へ進める要求（`explain_failure`、`usage_limit`、`spilled_result`、`translate_hook`、`hosted`、`hosted_allow`、`install_paths`、`ask`、`detect`）が失敗すると、cpt は「言うことが無い」として進みますが、要求ごとに1度だけ標準エラーに理由を書きます。`cpt ext check` は、モジュールが持つこれらの要求を小さな入力で1度ずつ呼び、失敗するものを `wrong` に出します。
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
 <a id="pin-matrix"></a>

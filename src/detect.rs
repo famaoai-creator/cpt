@@ -11,14 +11,18 @@
 //!
 //! What to look for, and the connection to suggest for each, is the adapters' to say
 //! ([`crate::adapter::Adapter::detect`], [`cpt_adapter::detect::Sign`]): this module only
-//! looks. The agents `cpt run` starts are offered under their built-in names (the
-//! compartment's own sign-in); other agent CLIs are listed for information.
+//! looks. A sign of a WebAssembly adapter never receives a value from the environment: its
+//! placeholders keep their defaults, so the pinned module cannot have cpt print a key it
+//! names. `${adapter}` and `${adapter_sha256}` are filled with its connection's pinned
+//! module instead, so its suggested connection uses the same adapter.
 
+use crate::adapter::Inventory;
+use crate::connect::WasmRef;
 use cpt_adapter::detect::{self, Sign};
 use serde::Serialize;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -49,6 +53,10 @@ pub struct Found {
     /// The name to put in a label's `allow`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_name: Option<String>,
+    /// The pinned adapter connection this program was found through. Internal evidence for
+    /// exact adoption; never part of the JSON report.
+    #[serde(skip)]
+    pub defined_wasm: Option<WasmRef>,
 }
 
 /// The program's first version line, for an adapter to accept or refuse before a launch.
@@ -73,101 +81,353 @@ fn version(bin: &Path, args: &[&str], limit: Duration) -> Option<String> {
     Some(String::from_utf8_lossy(&ran.output.stdout).lines().next().unwrap_or("").trim().to_owned())
 }
 
-pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
-    let mut out: Vec<Found> = Vec::new();
-    let mut seen: Vec<PathBuf> = Vec::new();
-    let builtin = crate::adapter::all().iter().copied().map(|a| a.describe()).filter(|d| !d.probe.is_empty()).map(|d| (d.name, d.program, d.probe));
-    // Agent programs no adapter runs, as the adapters' catalog names them: for information.
-    let others = signs().into_iter().filter_map(|s| match s {
-        Sign::Program { name, program, probe } => Some((name, program, probe)),
-        _ => None,
-    });
-    for (name, program, args) in builtin.chain(others) {
-        let (name, program) = (name.as_str(), program.as_str());
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        if out.iter().any(|f| f.name == name) {
-            continue;
-        }
-        let mut candidates: Vec<PathBuf> = crate::platform::Facts::host().find_on(program, path_var).into_iter().collect();
-        // Where the agent installs itself, as its adapter says (a daemon's PATH is short).
-        if let Some(a) = crate::adapter::by_name(name) {
-            candidates.extend(crate::adapter::installed_at(a, Some(home)));
-        }
-        let Some((bin, ver)) = candidates.iter().find_map(|b| version(b, &args, Duration::from_secs(5)).map(|v| (b.clone(), v))) else {
-            continue;
-        };
-        let real = bin.canonicalize().unwrap_or_else(|_| bin.clone());
-        if seen.contains(&real) {
-            continue;
-        }
-        seen.push(real);
-        // The agents `cpt run` can start, under their built-in names.
-        let builtin = crate::adapter::by_name(name).is_some();
-        out.push(Found {
-            advertised_generation: Vec::new(),
-            name: name.to_owned(),
-            kind: Kind::AgentCli,
-            detail: format!("{} ({})", if ver.is_empty() { "available" } else { &ver }, bin.display()),
-            usable_by_cpt_run: builtin,
-            connection: None,
-            allow_name: builtin.then(|| name.to_owned()),
-        });
-    }
-    out
+/// A sign an adapter declared, with the pinned module it came from (`None` for a built-in
+/// adapter or for cpt's own informational list).
+struct Declared {
+    sign: Sign,
+    wasm: Option<WasmRef>,
 }
 
-/// Every sign the built-in adapters declare, in their order, then the agent programs no
-/// adapter runs.
-fn signs() -> Vec<Sign> {
-    let mut out: Vec<Sign> = crate::adapter::all().iter().flat_map(|a| a.detect()).collect();
-    out.extend(cpt_adapter::detect::others());
-    out
+/// The signs one adapter may declare. A module is pinned, but its declarations still reach
+/// the person's shell, home and localhost; they are bounded before cpt acts on them.
+const SIGNS_MAX: usize = 32;
+const DETAIL_MAX: usize = 500;
+const CONNECTION_MAX: usize = 4096;
+
+fn detail_ok(s: &str) -> bool {
+    crate::name::line_ok(s, DETAIL_MAX)
+}
+
+fn connection_ok(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= CONNECTION_MAX && !s.chars().any(|c| crate::name::control(c) && c != '\n' && c != '\t')
+}
+
+fn env_name_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') && !s.as_bytes()[0].is_ascii_digit()
+}
+
+fn program_name_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+fn probe_ok(probe: &[String]) -> bool {
+    probe.len() == 1 && matches!(probe[0].as_str(), "--version" | "--help")
+}
+
+fn relative_file_ok(file: &str) -> bool {
+    !file.is_empty()
+        && file.len() <= 256
+        && Path::new(file).components().all(|c| matches!(c, Component::Normal(_)))
+        && file.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+}
+
+fn server_path_ok(path: &str) -> bool {
+    path.starts_with('/') && path.len() <= 256 && path.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+fn name_ok(name: &str) -> bool {
+    crate::name::ok(name)
+}
+
+/// Why `signs` may not be acted on, if any. This is validation of the wire contract, not a
+/// judgment of the adapter's semantics.
+pub(crate) fn check_signs(adapter: &str, signs: &[Sign]) -> Result<(), String> {
+    if signs.len() > SIGNS_MAX {
+        return Err(format!("adapter '{adapter}' declares {} detection signs; at most {SIGNS_MAX}", signs.len()));
+    }
+    for sign in signs {
+        match sign {
+            Sign::Program { name, program, probe } => {
+                if !name_ok(name) || !program_name_ok(program) || !probe_ok(probe) {
+                    return Err(format!(
+                        "adapter '{adapter}' declares program sign '{name}': its name uses cpt's name rules, the program is a plain executable name, and the probe is exactly --version or --help"
+                    ));
+                }
+            }
+            Sign::Env { name, any, detail, connection } => {
+                if !name_ok(name) || any.is_empty() || any.len() > 8 || !any.iter().all(|k| env_name_ok(k)) || !detail_ok(detail) {
+                    return Err(format!("adapter '{adapter}' declares environment sign '{name}': check its name, variables and bounded detail"));
+                }
+                if connection.as_deref().is_some_and(|c| !connection_ok(c)) {
+                    return Err(format!("adapter '{adapter}' declares environment sign '{name}': its connection is bounded text without control characters"));
+                }
+            }
+            Sign::Profiles { name, file, prefix, detail, connection } => {
+                if !name_ok(name)
+                    || !relative_file_ok(file)
+                    || prefix.is_empty()
+                    || prefix.len() > 64
+                    || prefix.chars().any(crate::name::control)
+                    || !detail_ok(detail)
+                    || !connection_ok(connection)
+                {
+                    return Err(format!("adapter '{adapter}' declares profiles sign '{name}': its file is a bounded relative path in the person's home, and its text is bounded"));
+                }
+            }
+            Sign::Server { name, port, path, detail, connection } => {
+                if !name_ok(name) || *port < 1024 || !server_path_ok(path) || !detail_ok(detail) || !connection_ok(connection) {
+                    return Err(format!(
+                        "adapter '{adapter}' declares server sign '{name}': use an unprivileged localhost port, a bounded absolute URL path, and bounded text"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The adapters' detection catalogue. `detect` is asked once of each adapter; the answers
+/// are then shared by the three kinds of evidence.
+pub struct Detection<'a> {
+    inventory: &'a Inventory,
+    signs: Vec<Declared>,
+}
+
+impl<'a> Detection<'a> {
+    pub fn new(inventory: &'a Inventory) -> Self {
+        let mut signs = Vec::new();
+        for (i, a) in inventory.adapters.iter().enumerate() {
+            let wasm = inventory.wasm.get(i).cloned().flatten();
+            let declared = a.detect();
+            if let Err(why) = check_signs(&a.describe().name, &declared) {
+                crate::diag::warn("llms.adapter", format!("{why}; its detection signs are not used"));
+                continue;
+            }
+            signs.extend(declared.into_iter().map(|sign| Declared { sign, wasm: wasm.clone() }));
+        }
+        signs.extend(detect::others().into_iter().map(|sign| Declared { sign, wasm: None }));
+        Self { inventory, signs }
+    }
+
+    /// Agent programs the adapters and their signs name.
+    pub fn agents(&self, home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
+        struct Row {
+            name: String,
+            program: String,
+            probe: Vec<String>,
+            usable: bool,
+            allow_name: Option<String>,
+            defined_wasm: Option<WasmRef>,
+            adapter: Option<crate::adapter::Handle>,
+        }
+        let mut rows = Vec::new();
+        for (i, a) in self.inventory.adapters.iter().enumerate() {
+            let d = a.describe();
+            if d.probe.is_empty() {
+                continue;
+            }
+            let wasm = self.inventory.wasm.get(i).cloned().flatten();
+            if wasm.is_some() && (!program_name_ok(&d.program) || !probe_ok(&d.probe)) {
+                crate::diag::warn(
+                    "llms.adapter",
+                    format!(
+                        "adapter '{}': its program probe is not a plain executable run with exactly --version or --help, so cpt llms does not run it",
+                        d.name
+                    ),
+                );
+                continue;
+            }
+            let (name, usable, allow_name) = if wasm.is_some() {
+                let names = self.inventory.connection_names.get(i).map(Vec::as_slice).unwrap_or_default();
+                match names {
+                    [one] => (one.clone(), true, Some(one.clone())),
+                    _ => (d.name.clone(), false, None),
+                }
+            } else {
+                (d.name.clone(), true, Some(d.name.clone()))
+            };
+            rows.push(Row { name, program: d.program, probe: d.probe, usable, allow_name, defined_wasm: wasm, adapter: Some(a.clone()) });
+        }
+        for declared in &self.signs {
+            let Sign::Program { name, program, probe } = &declared.sign else { continue };
+            rows.push(Row {
+                name: name.clone(),
+                program: program.clone(),
+                probe: probe.clone(),
+                usable: false,
+                allow_name: None,
+                defined_wasm: None,
+                adapter: None,
+            });
+        }
+
+        let mut out: Vec<Found> = Vec::new();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for row in rows {
+            if out.iter().any(|f| f.name == row.name) {
+                continue;
+            }
+            let args: Vec<&str> = row.probe.iter().map(String::as_str).collect();
+            let mut candidates: Vec<PathBuf> = crate::platform::Facts::host().find_on(&row.program, path_var).into_iter().collect();
+            // Where the agent installs itself, as its adapter says (a daemon's PATH is short).
+            if let Some(a) = &row.adapter {
+                candidates.extend(crate::adapter::installed_at(&**a, Some(home)));
+            }
+            let Some((bin, ver)) = candidates.iter().find_map(|b| version(b, &args, Duration::from_secs(5)).map(|v| (b.clone(), v))) else {
+                continue;
+            };
+            let real = bin.canonicalize().unwrap_or_else(|_| bin.clone());
+            if seen.contains(&real) {
+                continue;
+            }
+            seen.push(real);
+            out.push(Found {
+                advertised_generation: Vec::new(),
+                name: row.name,
+                kind: Kind::AgentCli,
+                detail: format!("{} ({})", if ver.is_empty() { "available" } else { &ver }, bin.display()),
+                usable_by_cpt_run: row.usable,
+                connection: None,
+                allow_name: row.allow_name,
+                defined_wasm: row.defined_wasm,
+            });
+        }
+        out
+    }
+
+    /// Keys and cloud settings in the environment (`env`, by name only) and cloud profiles in
+    /// the person's home, as the adapters declare them.
+    pub fn cloud(&self, env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<Found> {
+        let set = |k: &str| env(k).is_some_and(|v| !v.trim().is_empty());
+        let mut out = Vec::new();
+        for declared in &self.signs {
+            match &declared.sign {
+                Sign::Env { name, any, detail, connection } if any.iter().any(|k| set(k)) => {
+                    let fill = |t: &str| {
+                        detect::fill(t, &|k| match &declared.wasm {
+                            Some(w) => adapter_value(w, k),
+                            None => env(k).filter(|v| detect::pasteable(v)),
+                        })
+                    };
+                    out.push(found(name.clone(), Kind::Cloud, fill(detail), connection.as_deref().and_then(|c| offered(c, &fill))));
+                }
+                Sign::Profiles { name, file, prefix, detail, connection } => {
+                    let text = match read_profiles(&home.join(file)) {
+                        None => continue,
+                        Some(Ok(text)) => text,
+                        Some(Err(why)) => {
+                            out.push(found(name.clone(), Kind::Cloud, format!("~/{file}: {why}"), None));
+                            continue;
+                        }
+                    };
+                    for p in detect::profiles(&text, prefix).into_iter().filter(|p| detect::pasteable(p)) {
+                        let n = format!("{name}-{}", detect::slug(&p));
+                        let fill = |t: &str| {
+                            detect::fill(t, &|k| {
+                                adapter_value_opt(declared.wasm.as_ref(), k).or_else(|| match k {
+                                    "name" => Some(n.clone()),
+                                    "profile" => Some(p.clone()),
+                                    "slug" => Some(detect::slug(&p)),
+                                    _ => None,
+                                })
+                            })
+                        };
+                        out.push(found(n.clone(), Kind::Cloud, fill(detail), offered(connection, &fill)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// LLM servers on this machine, as the adapters declare them: one connection per model, at
+    /// most [`detect::MODELS_MAX`] per server. `get(port, path)` is the server's answer (see
+    /// [`local_get`]); a list that was refused, or had more models than are shown, is said so.
+    pub fn local_servers(&self, get: &ModelListGet<'_>) -> Vec<Found> {
+        let mut out = Vec::new();
+        for declared in &self.signs {
+            let Sign::Server { name: server, port, path, detail, connection } = &declared.sign else { continue };
+            let Some(answer) = get(*port, path) else { continue };
+            let body = match answer.and_then(|b| if b.len() > detect::MODEL_LIST_MAX_BYTES { Err(list_too_long()) } else { Ok(b) }) {
+                Ok(body) => body,
+                Err(why) => {
+                    out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, but {why}"), None));
+                    continue;
+                }
+            };
+            let list = detect::model_list(&body);
+            // A name that is not plain is left out: the server is not trusted to write TOML.
+            let models: Vec<_> = list.models.into_iter().filter(|(m, _)| detect::pasteable(m)).collect();
+            if models.is_empty() && list.left_out == 0 {
+                out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, no models listed"), None));
+            }
+            if list.left_out > 0 {
+                out.push(found(
+                    server.clone(),
+                    Kind::LocalServer,
+                    format!("answers on localhost:{port}; it lists {} more models than the {} read, which are not shown", list.left_out, detect::MODELS_MAX),
+                    None,
+                ));
+            }
+            for (m, advertised_generation) in models {
+                let name = format!("{server}-{}", detect::slug(&m));
+                let fill = |t: &str| {
+                    detect::fill(t, &|k| {
+                        adapter_value_opt(declared.wasm.as_ref(), k).or_else(|| match k {
+                            "name" => Some(name.clone()),
+                            "server" => Some(server.clone()),
+                            "port" => Some(port.to_string()),
+                            "model" => Some(m.clone()),
+                            "slug" => Some(detect::slug(&m)),
+                            _ => None,
+                        })
+                    })
+                };
+                let mut server_model = found(name.clone(), Kind::LocalServer, fill(detail), offered(connection, &fill));
+                server_model.advertised_generation = advertised_generation;
+                out.push(server_model);
+            }
+        }
+        out
+    }
+
+    /// Everything this machine offers.
+    pub fn detect(&self, home: &Path) -> Vec<Found> {
+        let path_var = std::env::var_os("PATH");
+        let mut all = self.agents(home, path_var.as_deref());
+        all.extend(self.cloud(&|k| std::env::var(k).ok(), home));
+        all.extend(self.local_servers(&local_get));
+        all
+    }
+}
+
+/// A value `${adapter}` or `${adapter_sha256}` in a loaded adapter's sign is filled with.
+/// Escape it for the TOML string the template puts it in.
+fn adapter_value(w: &WasmRef, key: &str) -> Option<String> {
+    match key {
+        "adapter" if !w.path.chars().any(crate::name::control) => Some(w.path.replace('\\', "\\\\").replace('"', "\\\"")),
+        "adapter_sha256" => Some(w.sha256.clone()),
+        _ => None,
+    }
+}
+
+fn adapter_value_opt(w: Option<&WasmRef>, key: &str) -> Option<String> {
+    w.and_then(|w| adapter_value(w, key))
+}
+
+/// A filled connection is offered only when it parses as exactly one connection. A template
+/// whose placeholders stayed empty, or whose generated name collides with a built-in or
+/// reserved name, is still evidence but nothing to paste.
+fn offered(template: &str, fill: &dyn Fn(&str) -> String) -> Option<String> {
+    let text = fill(template);
+    crate::connect::Connections::parse(&text).ok().filter(|c| c.defs.len() == 1).map(|_| text)
 }
 
 /// A found sign that `cpt run` can use through `connection` (or, without one, listed for
 /// information).
 fn found(name: String, kind: Kind, detail: String, connection: Option<String>) -> Found {
     let usable = connection.is_some();
-    Found { advertised_generation: Vec::new(), allow_name: usable.then(|| name.clone()), name, kind, detail, usable_by_cpt_run: usable, connection }
-}
-
-/// Keys and cloud settings in the environment (`env`, by name only) and cloud profiles in
-/// the person's home, as the adapters declare them.
-pub fn cloud(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<Found> {
-    let set = |k: &str| env(k).is_some_and(|v| !v.trim().is_empty());
-    let mut out = Vec::new();
-    for s in signs() {
-        match s {
-            Sign::Env { name, any, detail, connection } if any.iter().any(|k| set(k)) => {
-                let fill = |t: &str| detect::fill(t, &|k| env(k).filter(|v| detect::pasteable(v)));
-                out.push(found(name, Kind::Cloud, fill(&detail), connection.map(|c| fill(&c))));
-            }
-            Sign::Profiles { name, file, prefix, detail, connection } => {
-                let text = match read_profiles(&home.join(&file)) {
-                    None => continue,
-                    Some(Ok(text)) => text,
-                    Some(Err(why)) => {
-                        out.push(found(name, Kind::Cloud, format!("~/{file}: {why}"), None));
-                        continue;
-                    }
-                };
-                for p in detect::profiles(&text, &prefix).into_iter().filter(|p| detect::pasteable(p)) {
-                    let n = format!("{name}-{}", detect::slug(&p));
-                    let fill = |t: &str| {
-                        detect::fill(t, &|k| match k {
-                            "name" => Some(n.clone()),
-                            "profile" => Some(p.clone()),
-                            "slug" => Some(detect::slug(&p)),
-                            _ => None,
-                        })
-                    };
-                    out.push(found(n.clone(), Kind::Cloud, fill(&detail), Some(fill(&connection))));
-                }
-            }
-            _ => {}
-        }
+    Found {
+        advertised_generation: Vec::new(),
+        allow_name: usable.then(|| name.clone()),
+        name,
+        kind,
+        detail,
+        usable_by_cpt_run: usable,
+        connection,
+        defined_wasm: None,
     }
-    out
 }
 
 /// A profiles file's text: `None` if it cannot be read (or is not text), an error if it is
@@ -177,7 +437,7 @@ fn read_profiles(path: &Path) -> Option<Result<String, String>> {
     let bytes = match cpt_client::files::read_at_most(f, detect::PROFILE_FILE_MAX_BYTES as u64) {
         Ok(b) => b,
         Err(e) if cpt_client::files::too_large(&e).is_some() => {
-            return Some(Err(format!("the file is over {} MiB, so its profiles were not read", detect::PROFILE_FILE_MAX_BYTES >> 20)))
+            return Some(Err(format!("the file is over {} MiB, so its profiles were not read", detect::PROFILE_FILE_MAX_BYTES >> 20)));
         }
         Err(_) => return None,
     };
@@ -232,67 +492,47 @@ fn local_get(port: u16, path: &str) -> Option<Result<String, String>> {
 /// `Err` with why its list was not read.
 pub type ModelListGet<'a> = dyn Fn(u16, &str) -> Option<Result<String, String>> + 'a;
 
-/// LLM servers on this machine, as the adapters declare them: one connection per model, at
-/// most [`detect::MODELS_MAX`] per server. `get(port, path)` is the server's answer (see
-/// [`local_get`]); a list that was refused, or had more models than are shown, is said so.
-pub fn local_servers(get: &ModelListGet<'_>) -> Vec<Found> {
-    let mut out = Vec::new();
-    for s in signs() {
-        let Sign::Server { name: server, port, path, detail, connection } = s else { continue };
-        let Some(answer) = get(port, &path) else { continue };
-        let body = match answer.and_then(|b| if b.len() > detect::MODEL_LIST_MAX_BYTES { Err(list_too_long()) } else { Ok(b) }) {
-            Ok(body) => body,
-            Err(why) => {
-                out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, but {why}"), None));
-                continue;
-            }
-        };
-        let list = detect::model_list(&body);
-        // A name that is not plain is left out: the server is not trusted to write TOML.
-        let models: Vec<_> = list.models.into_iter().filter(|(m, _)| detect::pasteable(m)).collect();
-        if models.is_empty() && list.left_out == 0 {
-            out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, no models listed"), None));
-        }
-        if list.left_out > 0 {
-            out.push(found(
-                server.clone(),
-                Kind::LocalServer,
-                format!("answers on localhost:{port}; it lists {} more models than the {} read, which are not shown", list.left_out, detect::MODELS_MAX),
-                None,
-            ));
-        }
-        for (m, advertised_generation) in models {
-            let name = format!("{server}-{}", detect::slug(&m));
-            let fill = |t: &str| {
-                detect::fill(t, &|k| match k {
-                    "name" => Some(name.clone()),
-                    "server" => Some(server.clone()),
-                    "port" => Some(port.to_string()),
-                    "model" => Some(m.clone()),
-                    "slug" => Some(detect::slug(&m)),
-                    _ => None,
-                })
-            };
-            let mut server_model = found(name.clone(), Kind::LocalServer, fill(&detail), Some(fill(&connection)));
-            server_model.advertised_generation = advertised_generation;
-            out.push(server_model);
-        }
-    }
-    out
+/// The active inventory's agent programs. This compatibility wrapper looks at built-in
+/// adapters only; callers that have cpt's config use [`Detection`] so pinned WebAssembly
+/// adapters take part too.
+pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
+    let inventory = crate::adapter::inventory(None);
+    Detection::new(&inventory).agents(home, path_var)
 }
 
-/// Everything this machine offers.
+/// [`Detection::cloud`] for the built-in adapters.
+pub fn cloud(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<Found> {
+    let inventory = crate::adapter::inventory(None);
+    Detection::new(&inventory).cloud(env, home)
+}
+
+/// [`Detection::local_servers`] for the built-in adapters.
+pub fn local_servers(get: &ModelListGet<'_>) -> Vec<Found> {
+    let inventory = crate::adapter::inventory(None);
+    Detection::new(&inventory).local_servers(get)
+}
+
+/// Everything this machine offers through the adapters of `config` (`None`: built-ins only).
+pub fn detect_with_config(home: &Path, config: Option<&Path>) -> Vec<Found> {
+    let inventory = crate::adapter::inventory(config);
+    Detection::new(&inventory).detect(home)
+}
+
+/// Everything this machine offers through the built-in adapters.
 pub fn detect(home: &Path) -> Vec<Found> {
-    let path_var = std::env::var_os("PATH");
-    let mut all = agents(home, path_var.as_deref());
-    all.extend(cloud(&|k| std::env::var(k).ok(), home));
-    all.extend(local_servers(&local_get));
-    all
+    detect_with_config(home, None)
 }
 
 /// Local-only discovery need not execute any program or inspect a cloud profile.
-pub fn discover_for(home: &Path, label: &crate::label::Label, connections: &crate::connect::Connections) -> AdoptionPlan {
-    let found = if label.llms.adoption == crate::label::Adoption::LocalOnly { local_servers(&local_get) } else { detect(home) };
+pub fn discover_for(home: &Path, label: &crate::label::Label, connections: &crate::connect::Connections, config: Option<&Path>) -> AdoptionPlan {
+    let inventory = crate::adapter::inventory(config);
+    discover_in(home, label, connections, &inventory)
+}
+
+/// [`discover_for`] with an inventory the caller already loaded.
+pub fn discover_in(home: &Path, label: &crate::label::Label, connections: &crate::connect::Connections, inventory: &Inventory) -> AdoptionPlan {
+    let detection = Detection::new(inventory);
+    let found = if label.llms.adoption == crate::label::Adoption::LocalOnly { detection.local_servers(&local_get) } else { detection.detect(home) };
     adoption(label, connections, &found)
 }
 
@@ -333,6 +573,17 @@ pub fn adoption(label: &crate::label::Label, connections: &crate::connect::Conne
         } else if !label.personal && connections.personal.contains(n) {
             "personal"
         } else if f.kind == Kind::AgentCli && f.connection.is_none() && builtins.contains(&n.as_str()) {
+            plan.add.push(n.clone());
+            continue;
+        } else if f.kind == Kind::AgentCli
+            && f.connection.is_none()
+            && f.defined_wasm
+                .as_ref()
+                .is_some_and(|wanted| matches!(connections.defs.get(n), Some(Connection::Llm { wasm: Some(actual), .. }) if actual == wanted))
+        {
+            // A loaded adapter is evidence of its own pinned connection. Compare the pin
+            // again here: an inventory and connections.toml read at different times must not
+            // adopt a same-named but different definition.
             plan.add.push(n.clone());
             continue;
         } else if let Some(actual @ Connection::Llm { .. }) = connections.defs.get(n) {

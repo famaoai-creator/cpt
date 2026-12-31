@@ -245,7 +245,9 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
             assert_eq!(w.explain_failure(error), b.explain_failure(error), "{name}: {error}");
             assert_eq!(w.usage_limit(error), b.usage_limit(error), "{name}: {error}");
         }
-        // Where it installs itself, and the connectors its sign-in reaches, step by step.
+        // What it looks for on this machine, where it installs itself, and the connectors
+        // its sign-in reaches, step by step.
+        assert_eq!(w.detect(), b.detect(), "{name}: detection signs");
         assert_eq!(w.install_paths(), b.install_paths(), "{name}: install paths");
         assert_eq!(w.hosted(), b.hosted(), "{name}: hosted");
         assert_eq!(w.hosted_allow("Google Drive"), b.hosted_allow("Google Drive"), "{name}: hosted allow");
@@ -328,6 +330,7 @@ fn a_module_before_render_event_falls_back_to_translate_answer() {
     // A request this module does not know is still compatibility, not a version verdict.
     assert!(w.render_allow("test").is_none());
     assert!(w.program_version("definitely not a cursor version").is_ok());
+    assert!(w.detect().is_empty(), "a module before detect declares no signs");
 }
 
 /// A module whose `describe` succeeds (with `capabilities`, when given) and whose every
@@ -582,15 +585,16 @@ fn hook_deadline_covers_module_loading() {
 #[test]
 fn ext_check_says_what_a_loaded_adapter_is_not_asked_and_what_it_fails() {
     let t = tree::Tree::new();
-    let bytes = std::fs::read(fixture()).unwrap();
+    let claude_fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-wasm.wasm");
+    let bytes = std::fs::read(claude_fixture).unwrap();
     std::fs::create_dir_all(t.config.join("adapters")).unwrap();
-    std::fs::write(t.config.join("adapters/devin.wasm"), &bytes).unwrap();
+    std::fs::write(t.config.join("adapters/claude.wasm"), &bytes).unwrap();
     let pin = cpt::audit::sha256_hex(&bytes);
-    tree::write(&t.config, "connections.toml", &format!("[devin-w]\nkind = \"llm\"\nadapter = \"adapters/devin.wasm\"\nadapter_sha256 = \"{pin}\"\n"));
+    tree::write(&t.config, "connections.toml", &format!("[claude-w]\nkind = \"llm\"\nadapter = \"adapters/claude.wasm\"\nadapter_sha256 = \"{pin}\"\n"));
     let (wrong, _) = cpt::ext::check(&t.config).unwrap();
     assert!(wrong.is_empty(), "{wrong:?}");
     let notes = cpt::ext::adapter_notes(&t.config).unwrap();
-    assert!(notes.iter().any(|n| n.starts_with("adapter 'devin-w': ") && n.contains("built-in adapter")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.starts_with("adapter 'claude-w': ") && n.contains("built-in adapter")), "{notes:?}");
     // What the notes are made from, for an adapter with prices and a sign-in's connectors.
     let claude = adapter::by_name("claude").unwrap();
     let said = adapter::only_of_builtins(claude);

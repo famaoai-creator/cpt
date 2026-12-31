@@ -9,6 +9,14 @@
 //! a variable's value for [`Sign::Env`], `profile` and `slug` for [`Sign::Profiles`],
 //! `port`, `model` and `slug` for [`Sign::Server`]. A sign with a `connection` can be used
 //! by `cpt run` as it is; one without is listed for information.
+//!
+//! A WebAssembly adapter's signs are bounded before cpt acts on them (at most 32 signs; an
+//! unprivileged localhost port; a relative profiles file in the person's home; bounded text;
+//! a program probe of exactly `--version` or `--help`). Their environment placeholders are
+//! never filled with the variable's value: use a key command in the connection instead of
+//! asking cpt to print a secret. `${adapter}` and `${adapter_sha256}` are filled with the
+//! pinned module of the connection the adapter was loaded through, so a suggested connection
+//! uses the same adapter. An invalid sign closes the adapter's whole detection list.
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
