@@ -71,11 +71,27 @@ fn recommended(scope: &str, answer: &Value) -> Result<[String; 4]> {
     if answer["compartment"] != scope {
         return Err("recommendation scope mismatch".into());
     }
-    let hit = answer["matches"].as_array().and_then(|v| v.first()).ok_or("no eligible knowledge; inspect graph or specify a reviewed revision")?;
+    let Some(hit) = answer["matches"].as_array().and_then(|v| v.first()) else {
+        let counts = &answer["selection"]["relevant_by_status"];
+        let reason = if counts["stale"].as_u64().unwrap_or_default() > 0 || counts["changed"].as_u64().unwrap_or_default() > 0 {
+            "no eligible knowledge; run cpt-knowledge refresh to request rechecks"
+        } else if counts["unreviewed"].as_u64().unwrap_or_default() > 0 {
+            "no eligible knowledge; review the matching revisions before sync-reviews"
+        } else if counts["future"].as_u64().unwrap_or_default() > 0 {
+            "no eligible knowledge; check the source dates in the review policy"
+        } else {
+            "no eligible knowledge; check the goal and concept dictionary with recommend"
+        };
+        return Err(reason.into());
+    };
     let owner = hit["compartment"].as_str().unwrap_or_default();
     let note = hit["note"].as_str().unwrap_or_default();
     let hash = hit["sha256"].as_str().unwrap_or_default();
-    if hit["status"] != "current" || hit["score"].as_u64().unwrap_or_default() == 0 || (owner != scope && owner != "common") || !valid_knowledge_ref(note, hash)
+    if !hit["age_days"].as_i64().is_some_and(|age| (0..=36500).contains(&age))
+        || hit["status"] != "current"
+        || hit["score"].as_u64().unwrap_or_default() == 0
+        || (owner != scope && owner != "common")
+        || !valid_knowledge_ref(note, hash)
     {
         return Err("invalid recommendation or ineligible revision".into());
     }
@@ -1178,17 +1194,20 @@ mod tests {
     #[test]
     fn automatic_selection_requires_a_current_in_scope_revision() {
         let hash = "a".repeat(64);
-        let mut answer = json!({"compartment":"team","matches":[{"compartment":"team","note":"a.md","sha256":hash,"score":1,"status":"current"}]});
+        let mut answer = json!({"compartment":"team","matches":[{"compartment":"team","note":"a.md","sha256":hash,"score":1,"age_days":1,"status":"current"}]});
         let selection = recommended("team", &answer).unwrap();
         assert_eq!(selection[3], hash);
         assert!(recommended("other", &answer).is_err());
-        for (key, value) in [("status", json!("stale")), ("note", json!("../secret.md")), ("compartment", json!("another")), ("score", json!(0))] {
+        for (key, value) in
+            [("age_days", json!(-1)), ("status", json!("stale")), ("note", json!("../secret.md")), ("compartment", json!("another")), ("score", json!(0))]
+        {
             let mut bad = answer.clone();
             bad["matches"][0][key] = value;
             assert!(recommended("team", &bad).is_err());
         }
         answer["matches"] = json!([]);
-        assert!(recommended("team", &answer).is_err());
+        answer["selection"] = json!({"relevant_by_status":{"stale":1}});
+        assert!(recommended("team", &answer).unwrap_err().to_string().contains("refresh"));
     }
 
     #[test]

@@ -11,7 +11,7 @@ small,h2{font-size:12px;letter-spacing:.1em;color:#526967}h2{margin:0 0 14px}
 input,select,button{font:inherit;color:inherit;background:white;border:1px solid #cdd9d3;border-radius:8px;padding:10px 14px}
 button{cursor:pointer;width:100%;text-align:left;overflow-wrap:anywhere;margin-bottom:6px}
 button:hover,button[aria-current=true]{border-color:#137063;background:#def3e8}button:focus-visible{outline:3px solid #007568}
-nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:24px}input{flex:1}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:24px}input{flex:1;min-width:12em}nav button{width:auto;margin:0}article:focus{outline:3px solid #279180}
 .layout{display:grid;grid-template-columns:minmax(230px,1fr) 3fr;gap:32px}
 #list{overflow:auto;max-height:65vh}.map{display:grid;grid-template-columns:1fr 1.25fr 1fr;gap:18px;align-items:start}
 section,aside{min-width:0}article{background:#163e3c;color:white;border-radius:14px;padding:20px;overflow-wrap:anywhere}
@@ -24,11 +24,11 @@ span{display:inline-block;background:#e9eeec;border-radius:5px;color:#354755;fon
 <main>
 <small>CPT　/　KNOWLEDGE</small>
 <h1>知識のつながり</h1>
-<nav><input id="q" type="search" placeholder="ノート名・所有者・概念を検索" aria-label="ノートを検索"><select id="filter" aria-label="状態"><option value="">すべての状態</option></select></nav>
+<nav><input id="q" type="search" placeholder="ノート名・所有者・概念を検索" aria-label="ノートを検索"><select id="filter" aria-label="状態"><option value="">すべての状態</option></select><button id="clear">絞り込みを解除</button></nav>
 <div class="layout"><aside><h2 id="count"></h2><div id="list"></div></aside>
 <section><div class="map">
 <section><h2>参照元 →</h2><div id="incoming"></div></section>
-<article id="focus" aria-live="polite"></article>
+<article id="focus" tabindex="-1" aria-live="polite"></article>
 <section><h2>→ 参照先</h2><div id="outgoing"></div></section></div>
 <hr style="margin:32px 0;border:0;border-top:1px solid #cdd9d3">
 <h2>概念を共有するノート</h2><div id="related"></div></section></div>
@@ -47,22 +47,27 @@ function cards(id,items,selected){
   const b=add(box,'button','');b.setAttribute('aria-current',String(n===selected));
   add(b,'span',labels[n.status]).className=n.status;
   add(b,'div',n.note);add(b,'small',n.compartment);
-  b.onclick=()=>{el('q').value='';el('filter').value='';render(n);el('focus').scrollIntoView({block:'nearest'})};
+  b.onclick=()=>{render(n);el('focus').focus()};
  }
 }
 function render(chosen){
- const term=el('q').value.toLowerCase(), filter=el('filter').value;
+ const term=el('q').value.trim().toLowerCase(), filter=el('filter').value;
  const shown=nodes.filter(n=>(!filter||n.status===filter)&&[n.note,n.compartment,...n.concepts].some(t=>t.toLowerCase().includes(term)));
  const n=chosen||shown[0],i=nodes.indexOf(n), box=el('focus');box.replaceChildren();
- el('count').textContent=shown.length+' / '+nodes.length+' 件　·　'+links.length+' リンク';
- cards('list',shown,n);
+ el('count').textContent=shown.length+' / '+nodes.length+' 件　·　'+links.length+' リンク（全体）';
+ if(chosen){
+  [...el('list').querySelectorAll('button')].forEach((button,k)=>button.setAttribute('aria-current',String(shown[k]===n)));
+ }else cards('list',shown,n);
  cards('incoming',links.filter(e=>e.to===i).map(e=>nodes[e.from]),n);
  cards('outgoing',links.filter(e=>e.from===i).map(e=>nodes[e.to]),n);
  cards('related',n?nodes.filter(m=>m!==n&&m.concepts.some(c=>n.concepts.includes(c))):[],n);
- if(!n){box.textContent='該当するノートがありません';return}
+ if(!n){box.textContent=nodes.length?'該当なし。検索語か状態を変更してください。':'閲覧できるノートがありません。';return}
+ if(!shown.includes(n))add(box,'span','一覧の絞り込み対象外');
  add(box,'h2',n.compartment);add(box,'b',n.note);
- add(box,'p',labels[n.status]+(n.age_days===null?'':' · 経過 '+n.age_days+' 日'));
+ const age=n.age_days;
+ add(box,'p',labels[n.status]+(age===null?'':age<0?' · 基準日は '+(-age)+' 日後':' · 経過 '+age+' 日'));
  add(box,'p',n.concepts.join(' / ')||'該当概念なし');add(box,'small','SHA-256');add(box,'div','').appendChild(document.createElement('code')).textContent=n.sha256;
 }
+el('clear').onclick=()=>{el('q').value='';el('filter').value='';render();el('q').focus()};
 el('q').oninput=()=>render();el('filter').onchange=()=>render();render();
 </script></html>

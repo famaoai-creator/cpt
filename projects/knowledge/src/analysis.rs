@@ -150,11 +150,9 @@ fn contains_term(text: &str, term: &str) -> bool {
 // One dictionary and scope per stream. No text, provenance, or decisions are cached.
 #[derive(Default)]
 struct Index {
-    scope: Option<String>,
     entries: BTreeMap<(String, String), Features>,
 }
 
-#[derive(Clone)]
 struct Features {
     hash: String,
     concepts: Vec<usize>,
@@ -206,10 +204,6 @@ impl Graph {
     pub fn finish(self, a: &Analysis, scope: String) -> Result<Value> {
         let mut index = a.index.as_ref().map(|index| index.borrow_mut());
         if let Some(index) = index.as_mut() {
-            if index.scope.as_ref().is_some_and(|s| s != &scope) {
-                return Err("knowledge scope changed; restart the stream".into());
-            }
-            index.scope = Some(scope.clone());
             index.entries.clear();
         }
         let mut nodes = vec![];
@@ -219,19 +213,19 @@ impl Graph {
         let ids: BTreeMap<_, _> = self.notes.keys().cloned().enumerate().map(|(i, k)| (k, i)).collect();
         for (i, (key, n)) in self.notes.into_iter().enumerate() {
             let Node { features: n, provenance } = n;
-            if let Some(index) = index.as_mut() {
-                index.entries.insert(key.clone(), n.clone());
-            }
             let (status, age) = a.assessment(&key, &n.hash);
             let score = a.score(&n.concepts);
             let (owner, note) = key;
-            for link in n.links {
-                if let Some(target) = ids.get(&(owner.clone(), link)) {
+            for link in &n.links {
+                if let Some(target) = ids.get(&(owner.clone(), link.clone())) {
                     edges.push(json!({"from":i,"to":target}));
                 }
             }
             let concepts: Vec<_> = n.concepts.iter().map(|&c| &a.concepts[c][0]).collect();
             nodes.push(json!({"compartment":owner,"note":note,"sha256":n.hash,"status":status,"age_days":age,"concepts":concepts,"score":score}));
+            if let Some(index) = index.as_mut() {
+                index.entries.insert((owner, note), n);
+            }
             if score > 0 {
                 *relevant.entry(status).or_insert(0usize) += 1;
             }
@@ -451,6 +445,5 @@ mod stream_tests {
         }
         assert_eq!(scan(None, "team").unwrap()["graph"]["nodes"], json!([]));
         assert_eq!(scan(Some("other"), "team").unwrap()["graph"]["reused"], 0);
-        assert!(scan(None, "other").is_err());
     }
 }
