@@ -166,6 +166,120 @@ pub fn protected(agent_home: &Path, dirs: &[String]) -> Vec<PathBuf> {
     dirs.iter().map(|d| agent_home.join(d.trim_end_matches('/'))).collect()
 }
 
+const RETAINED_PREFIX: &str = ".cpt-retained-";
+
+/// Bounded metadata scan of retained directories only. Counts logical bytes, never
+/// follows links and does not expose filenames. A partial count is a lower bound.
+#[derive(Default, serde::Serialize)]
+pub struct Retained {
+    pub directories: u64,
+    pub bytes: u64,
+    pub incomplete: bool,
+}
+
+impl Retained {
+    pub fn warning(&self) -> bool {
+        self.incomplete || self.bytes >= MAX_BYTES
+    }
+}
+
+pub fn retained(home: &Path) -> Retained {
+    measure_retained(home, false)
+}
+
+/// Launches only need to detect the warning threshold. The full plan reports totals.
+pub fn retained_for_warning(home: &Path) -> Retained {
+    measure_retained(home, true)
+}
+
+fn measure_retained(home: &Path, stop_at_threshold: bool) -> Retained {
+    let mut total = Retained::default();
+    match fs::symlink_metadata(home) {
+        Ok(m) if m.is_dir() => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return total,
+        _ => return Retained { incomplete: true, ..total },
+    }
+    let mut pending = vec![(home.to_owned(), 0)];
+    let mut left = 32768;
+    while let Some((dir, depth)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            total.incomplete = true;
+            continue;
+        };
+        for entry in entries {
+            if left == 0 {
+                total.incomplete = true;
+                return total;
+            }
+            left -= 1;
+            let Ok(entry) = entry else {
+                total.incomplete = true;
+                continue;
+            };
+            if depth == 0 && !entry.file_name().to_string_lossy().starts_with(RETAINED_PREFIX) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                total.incomplete = true;
+                continue;
+            };
+            if meta.is_dir() && depth < 32 {
+                total.directories += u64::from(depth == 0);
+                pending.push((entry.path(), depth + 1));
+            } else if depth != 0 && meta.is_file() {
+                total.bytes = total.bytes.saturating_add(meta.len());
+                if stop_at_threshold && total.bytes >= MAX_BYTES {
+                    total.incomplete = true;
+                    return total;
+                }
+            } else {
+                total.incomplete = true;
+            }
+        }
+    }
+    total
+}
+
+/// Keep agent-generated directories outside skill discovery, without loading or
+/// deleting their contents. Each move has a private, unique destination.
+pub fn place_for_launch(plan: &crate::run::Plan) -> Result<Vec<PathBuf>, String> {
+    let Some(name) = plan.adapter.generated_skill_dir() else {
+        place(&plan.skills, &plan.agent_home, &plan.skill_dirs, &plan.dir)?;
+        return Ok(Vec::new());
+    };
+    let mut moved = Vec::new();
+    fs::create_dir_all(&plan.agent_home).map_err(cpt_client::files::failed("create", &plan.agent_home))?;
+    if !fs::symlink_metadata(&plan.agent_home).map_err(cpt_client::files::failed("inspect", &plan.agent_home))?.is_dir() {
+        return Err("expected a real agent directory".into());
+    }
+    let _guard = crate::platform::lock_file(&plan.agent_home.join(".cpt-skill-placement.lock"))?;
+
+    if !name.strip_prefix('.').is_some_and(crate::name::ok) {
+        return Err("invalid generated skill directory".into());
+    }
+    'folders: for root in protected(&plan.agent_home, &plan.skill_dirs) {
+        let source = root.join(name);
+        for dir in [&root, &source] {
+            match fs::symlink_metadata(dir) {
+                Ok(m) if m.is_dir() => (),
+                Ok(_) => return Err(format!("expected a real directory at {}", dir.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue 'folders,
+                Err(e) => return Err(cpt_client::files::failed("inspect", dir)(e)),
+            }
+        }
+        let dst = tempfile::Builder::new()
+            .prefix(RETAINED_PREFIX)
+            .tempdir_in(&plan.agent_home)
+            .map_err(cpt_client::files::failed("create retention folder in", &plan.agent_home))?
+            .keep()
+            .join(name);
+        fs::rename(&source, &dst).map_err(|e| format!("cannot isolate generated skills: {e}"))?;
+        moved.push(dst);
+    }
+    place(&plan.skills, &plan.agent_home, &plan.skill_dirs, &plan.dir)?;
+    Ok(moved)
+}
+
 /// Put the skills in each skills folder of the agent's folder, in place of the last launch's.
 /// Anything there cpt did not put (a skill written there before cpt managed the folder) stops
 /// the launch: the answer says where it belongs, so that nothing is deleted unseen.

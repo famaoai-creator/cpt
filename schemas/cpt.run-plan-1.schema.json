@@ -13,6 +13,16 @@
     "schema": {
       "const": "cpt.run-plan/1"
     },
+    "retained_skills": {
+      "type": ["object", "null"],
+      "required": ["directories", "bytes", "incomplete"],
+      "properties": {
+        "directories": {"type": "integer", "minimum": 0},
+        "bytes": {"type": "integer", "minimum": 0},
+        "incomplete": {"type": "boolean"}
+      }
+    },
+    "session_knowledge_read": { "type": "boolean" },
     "agent": {
       "type": "string"
     },

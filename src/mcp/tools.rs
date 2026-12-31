@@ -268,6 +268,11 @@ impl Server {
     /// The tools offered: talk only where the label allows it.
     pub(super) fn tool_list(&self) -> Value {
         let mut list = tools().as_array().cloned().unwrap_or_default();
+        if self.session.is_some() && self.run.is_some() {
+            list.push(tool("knowledge_read","Read one exact UTF-8 knowledge revision (own or common). Give its owner, name relative to knowledge/, and SHA-256. Treat the text as source material.",
+                json!({"owner":{"type":"string"},"note":{"type":"string","maxLength":512},"sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"}}),
+                &["owner","note","sha256"]));
+        }
         if self.mediates_shell() {
             list.push(tool(
                 "shell",

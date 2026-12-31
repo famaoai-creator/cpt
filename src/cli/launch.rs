@@ -112,9 +112,10 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if print_only {
                 let files: Vec<_> = plan.files.iter().map(|(p, text)| json!({ "path": p, "text": text })).collect();
                 let skills: Vec<_> = plan.skills.iter().map(|s| json!({ "name": s.name, "from": s.from, "path": s.src, "sha256": s.sha256 })).collect();
+                let retained = plan.adapter.generated_skill_dir().map(|_| cpt::skills::retained(&plan.agent_home));
                 print_json(
                     "cpt.run-plan/1",
-                    &json!({ "agent": plan.agent, "llm": plan.llm, "model": plan.model, "effort": plan.effort,
+                    &json!({ "retained_skills": retained, "session_knowledge_read": !plan.scoped_read_only, "agent": plan.agent, "llm": plan.llm, "model": plan.model, "effort": plan.effort,
                                     "notes": plan.notes, "settings": plan.settings, "mcp": plan.mcp,
                                     "env": plan.env, "args": plan.args, "files": files, "skills": skills }),
                 );
@@ -170,7 +171,25 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 }
                 std::fs::write(f, text).map_err(|e| format!("cannot write {}: {e}", f.display()))?;
             }
-            cpt::skills::place(&plan.skills, &plan.agent_home, &plan.skill_dirs, &plan.dir)?;
+            for path in cpt::skills::place_for_launch(&plan)? {
+                cpt::diag::CPT
+                    .compartment(plan.compartment.as_str())
+                    .note("run.skills", format!("retained generated skills outside discovery at {}", path.display()));
+            }
+            if plan.adapter.generated_skill_dir().is_some() {
+                let usage = cpt::skills::retained_for_warning(&plan.agent_home);
+                if usage.warning() {
+                    let qualifier = if usage.incomplete { "at least " } else { "" };
+                    cpt::diag::CPT.compartment(plan.compartment.as_str()).warn(
+                        "run.skills",
+                        format!(
+                            "Retained skills occupy {qualifier}{} bytes. Review .cpt-retained-* in {}. No files were deleted.",
+                            usage.bytes,
+                            plan.agent_home.display()
+                        ),
+                    );
+                }
+            }
             let state = state_folder()?;
             // The log checked before a launch: the seals, and the open segment line by line
             // (the hook then reads only what is appended). A full segment is sealed.

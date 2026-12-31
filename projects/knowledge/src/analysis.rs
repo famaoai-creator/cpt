@@ -119,6 +119,34 @@ impl Analysis {
         }
     }
 
+    /// Compare one claim to one chosen line. A match is evidence for review, never approval.
+    pub fn check_claim(&self, owner: &str, note: &str, hash: &str, source: &str, claim: &str) -> Result<Value> {
+        let (status, _) = self.assessment(&(owner.into(), note.into()), hash);
+        if status != "current" {
+            return Err(format!("claim check requires a current reviewed revision ({status})").into());
+        }
+        if !name::line_ok(claim, 2048) || claim.trim().is_empty() || source.trim().is_empty() || source.len() > 8192 {
+            return Err("expected a nonempty single claim and a short source line".into());
+        }
+        let from = self.identify(source);
+        let to = self.identify(claim);
+        let shared = to.iter().filter(|term| from.contains(term)).count();
+        let verdict = if source.trim() == claim.trim() {
+            "exact"
+        } else if shared == 0 {
+            "insufficient"
+        } else if quantities(source) != quantities(claim) {
+            "quantity_mismatch"
+        } else if polarity(source) != polarity(claim) {
+            "polarity_mismatch"
+        } else if shared >= 2 && shared == to.len() && shared == from.len() {
+            "possible_paraphrase"
+        } else {
+            "insufficient"
+        };
+        Ok(json!({"verdict":verdict,"shared_concepts":shared,"requires_review":true}))
+    }
+
     fn assessment(&self, key: &(String, String), hash: &str) -> (&'static str, Option<i64>) {
         let Some((pin, day)) = self.reviews.get(key) else { return ("unreviewed", None) };
         if hash != pin {
@@ -134,6 +162,49 @@ impl Analysis {
         };
         (status, Some(age))
     }
+}
+
+// Preserve signs, decimal separators, units and order. Do not silently convert quantities.
+fn quantities(text: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    let normalized = text.replace('％', "%").replace(['−', '－'], "-").replace('＋', "+");
+    let mut chars = normalized.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let mut token = String::new();
+        if matches!(ch, '+' | '-' | '¥' | '￥' | '$' | '€' | '£') {
+            token.push(ch);
+            while chars.next_if(|c| c.is_whitespace()).is_some() {}
+            if !chars.peek().is_some_and(|c| c.is_numeric()) {
+                continue;
+            }
+        } else if ch.is_numeric() {
+            token.push(ch);
+        } else {
+            continue;
+        }
+        while let Some(c) = chars.next_if(|c| c.is_numeric() || matches!(c, '.' | ',')) {
+            token.push(c);
+        }
+        while token.ends_with(['.', ',']) {
+            token.pop();
+        }
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        while let Some(unit) = chars.next_if(|c| matches!(c, '%' | '円' | '倍' | '万' | '億' | '人' | '千' | '兆' | '件' | '年' | '月' | '日')) {
+            token.push(unit);
+        }
+        result.push(token);
+    }
+    result
+}
+
+fn polarity(text: &str) -> [bool; 3] {
+    let lower = text.to_lowercase();
+    let any = |terms: &[&str]| terms.iter().any(|t| contains_term(&lower, t));
+    [
+        any(&["not", "never", "no", "ない", "なし", "未公表", "ません"]),
+        any(&["増加", "上昇", "伸び", "増", "rose", "up", "grew", "increased"]),
+        any(&["減少", "低下", "下落", "減", "fell", "down", "declined", "decreased"]),
+    ]
 }
 
 // Treat ASCII words as units (e.g. AI must not match paid), while allowing
@@ -308,6 +379,27 @@ fn markdown(note: &str, text: &str) -> Result<(String, BTreeSet<String>)> {
 mod tests {
     use super::*;
     use crate::okf::Source;
+
+    #[test]
+    fn claims_preserve_numbers_polarity_and_review_boundaries() {
+        let mut p = policy();
+        let hash = "b".repeat(64);
+        p["reviewed"] = json!([{"owner":"team","note":"n.md","sha256":hash,"as_of":"1970-01-01"}]);
+        let a = Analysis::parse(&serde_json::to_vec(&p).unwrap(), None, 0).unwrap();
+        let compare = |claim: &str| a.check_claim("team", "n.md", &hash, "Revenue growth 17%", claim).unwrap();
+        assert_eq!(compare("売上成長率17％")["verdict"], "possible_paraphrase");
+        assert_eq!(compare("Revenue growth 17%")["verdict"], "exact");
+        assert_eq!(compare("売上成長率-17%")["verdict"], "quantity_mismatch");
+        assert_eq!(compare("売上成長率− 17％")["verdict"], "quantity_mismatch");
+        assert_ne!(quantities("17万円"), quantities("17万人"));
+        assert_ne!(quantities("$17"), quantities("€17"));
+        assert_ne!(quantities("2026年3月"), quantities("2026年3日"));
+        assert_eq!(compare("売上成長率17円")["verdict"], "quantity_mismatch");
+        assert_eq!(compare("売上成長率17%ではない")["verdict"], "polarity_mismatch");
+        assert_eq!(compare("revenue 17%")["verdict"], "insufficient");
+        assert!(a.check_claim("team", "other.md", &hash, "a", "a").is_err());
+        assert!(a.check_claim("team", "n.md", &hash, "a", "a\nb").is_err());
+    }
 
     fn policy() -> Value {
         json!({"concepts":[["売上","revenue"],["成長率","growth"]],"max_age_days":2})

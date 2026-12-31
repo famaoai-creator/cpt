@@ -234,7 +234,14 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
             assert_eq!(w.usage(i, "x/s.jsonl", &records).unwrap(), b.usage(i, "x/s.jsonl", &records).unwrap(), "{name}: usage {i}");
         }
         // What a failure means, in the agent's own words.
-        for error in ["Not signed in. Run `grok login`.", "You hit your weekly limit.", "connection reset"] {
+        for error in [
+            "Not signed in. Run `grok login`.",
+            "Not logged in. Please run /login",
+            "401 Unauthorized",
+            "Authentication required",
+            "You hit your weekly limit.",
+            "connection reset",
+        ] {
             assert_eq!(w.explain_failure(error), b.explain_failure(error), "{name}: {error}");
             assert_eq!(w.usage_limit(error), b.usage_limit(error), "{name}: {error}");
         }

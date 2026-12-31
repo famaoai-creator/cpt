@@ -43,6 +43,33 @@ cpt-knowledge "$CPT" "$COMPARTMENT_DIR" used w1 0 <owner> <note> <sha256>
 
 CPT は、現行の受理イベント、対象成果物の指紋、取得可能な知識の版と由来を照合します。証跡には受理イベントの行番号、成果物とノートのハッシュ、確認者を記録します。同じ組み合わせの記録を繰り返しても既存の証跡を返します。検索・取得の記録と、実際の利用を人が確認した記録は、別々の操作で取得できます。
 
+引用を許可された資料を直接引用する場合、次の形式で原文の1行とノートの SHA-256 を記載できます。行頭の `> ` より後は、インデントも含めてノートと一致させます。ハッシュには原資料から作成したノート全体の値を使います。
+
+```md
+> 引用する行
+[cpt-note:<ノートのSHA-256>]
+```
+
+`used` が新しい証跡を作るとき、1 MiB 以下の UTF-8 成果物からこの組を探します。該当すると `citation.kind` は `exact-line` になり、ノートの行番号 `note_line` と成果物の引用行番号 `artifact_line` を1始まりで記録します。複数の一致がある場合はノートの先頭に近い行を優先し、同じ行の引用は成果物の先頭に近いものを選びます。本文は証跡に含めません。引用がない場合やファイルが対象外の場合は `citation` を省略します。引用の文脈や要約の正しさはレビューで確認してください。
+
+## 要約と原文の1行を比較する
+
+```sh
+printf '%s\n' '売上成長率17％' | cpt-knowledge "$CPT" "$COMPARTMENT_DIR" check-claim policy.json "$OWNER" "$NOTE" "$SHA256" 11
+```
+
+最後の引数はノート先頭から数えた1始まりの行番号です。標準入力に1文を渡します（最大8192バイト、2048文字）。対象は現行版とハッシュが一致し、ポリシーで確認済みかつ有効期限内のノートです。入力と本文は出力せず、主張のハッシュ、参照元、共通概念数、判定を返します。
+
+| verdict | 読み方 |
+|---|---|
+| `exact` | 前後の空白を除いて一致 |
+| `possible_paraphrase` | 辞書の概念が2種類以上あり、検出した概念の集合、数量と方向の特徴が一致 |
+| `quantity_mismatch` | 数値、符号、対応する単位または出現順に差がある |
+| `polarity_mismatch` | 否定や増減を示す語の有無が異なる |
+| `insufficient` | 比較に使える共通概念が足りない |
+
+例えば、同義語群に `["売上","revenue"]` と `["成長率","growth"]` を設定すると、原文が `Revenue growth 17%` の場合に上の主張は言い換え候補です。数量は符号、%・倍・件・年月日、万円・万人などの複合単位や数字の前の通貨記号（$・€・£・¥）を区別します。主体、期間、因果関係、単位換算や否定の対象は文脈で確認してください。すべての結果で `requires_review` が真になり、採用や利用の記録は更新しません。
+
 ## 手順の改訂比較と採用後の測定
 
 ```sh
@@ -152,10 +179,16 @@ cpt-knowledge "$CPT" "$COMPARTMENT_DIR" recommend policy.json '売上の成長�
 ### 確認記録の更新と再確認
 
 ```sh
+# 抜粋の採用を承認した場合。AS_OF は資料の基準日（YYYY-MM-DD）
+cpt-knowledge "$CPT" "$COMPARTMENT_DIR" review-excerpt policy.json "$OWNER" "$NOTE" "$SHA256" "$AS_OF" metric report < original.txt > policy.next.json
+
+# 複数の確認済みの版をまとめて反映する場合
 cpt-knowledge "$CPT" "$COMPARTMENT_DIR" sync-reviews policy.json < approved.json > policy.next.json
 cpt-knowledge "$CPT" "$COMPARTMENT_DIR" refresh policy.json
 cpt-knowledge "$CPT" "$COMPARTMENT_DIR" compare-notes policy.json market.md forecast.md
 ```
+
+`review-excerpt` は運用者または委任された確認プログラムが採用を承認した後に使います。現行版と原文を照合し、種別、資料 ID、原文のハッシュ、行範囲、抜粋の内容が一致した場合に更新案を出力します。資料の信頼性と利用権は承認時に確認してください。
 
 `approved.json` は運用者か委任された確認プログラムが出した、確認済みの版と資料の基準日の配列です。例は `[{"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","as_of":"2026-12-20"}]` です。ハッシュはノートの実際の版に置き換えます。sync-reviews は現行の閲覧可能なノートを照合し、所有者と名前を補って reviewed を作成・更新します。同一内容が複数ある場合は owner と note も指定します。1〜512件、入力と出力はそれぞれ最大256 KiBです。重複、版違い、見えないノートが一つでもあれば全体を断ります。成功時の出力を設定の管理手順で採用します。元のファイルに直接リダイレクトするとシェルが中身を消すため出力先は別名にしてください。
 

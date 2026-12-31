@@ -70,6 +70,18 @@
         "derived_from"
       ],
       "properties": {
+        "knowledge_reads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["owner", "note", "sha256"],
+            "properties": {
+              "owner": {"type": "string"},
+              "note": {"type": "string"},
+              "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+            }
+          }
+        },
         "written": {
           "type": "array"
         },

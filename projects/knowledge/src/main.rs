@@ -260,6 +260,8 @@ Commands:
   graph <policy.json>
   graph-html <policy.json>   (self-contained HTML on stdout)
   recommend-input | recommend-stream <policy.json>   (JSON task on stdin)
+  check-claim <policy.json> <owner> <note> <sha256> <line>  (one claim on stdin; review hints only)
+  review-excerpt <policy.json> <owner> <note> <sha256> <as-of> <type> <source-id>   (approved excerpt only; original on stdin; updated policy on stdout)
   sync-reviews <policy.json>   (dated verified revisions on stdin; updated JSON on stdout)
   refresh <policy.json>   (queue stale or changed revisions)
   compare-notes <policy.json> <left.md> <right.md>   (queue a curator comparison)
