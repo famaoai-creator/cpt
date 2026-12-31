@@ -1,0 +1,23 @@
+[package]
+name = "cpt-tick"
+version = "0.1.0"
+edition = "2021"
+description = "Bundled periodic tick for cpt extensions: runs the registered extension ticks (notify, resume) in order from one loop entry and shows how long ago each last succeeded"
+publish = false
+
+[lib]
+name = "cpt_tick"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cpt-tick"
+path = "src/main.rs"
+
+[dependencies]
+cpt-client = { path = "../../crates/cpt-client" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+cpt-client = { path = "../../crates/cpt-client" }
+jsonschema = { version = "=0.67.0", default-features = false }
+tempfile = "3"

@@ -51,6 +51,10 @@ cpt-resume check-settings
 
 検証や再現用に `--now <unix>` で現在時刻を明示指定できます。
 
+## 定期実行
+
+`tick` が回らなければ、条件が揃っても続きは起動しません。通知判定など他の tick と合わせて回す場合は、束ね（[cpt-tick](../tick/README.md)）に登録して `cpt loop` への登録を1件にし、止まったことに `cpt-tick status` で気づける形を推奨します（間隔の目安は5分）。単独で登録する場合は `cpt loop` に `cpt-resume tick --cpt {cpt}` を登録するか、OS タイマーから定期実行してください。
+
 ## Console パネル
 
 `<config>/ext/console.toml` に登録すると、`cpt.panel/1`（`cpt-console` の `View::Table` 互換形式）で全区画の待ち状況を優先順（保留・失敗・起動中・待ち・完了・取消）に表示し、画面から **今すぐ実行（`tick:*`）・再試行（`retry:<c>:<id>`）・取消（`cancel:<c>:<id>`）** を操作できます。
