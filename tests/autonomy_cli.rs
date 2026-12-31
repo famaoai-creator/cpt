@@ -366,7 +366,7 @@ fn a_failed_turn_says_what_the_agent_said_and_what_fixes_it() {
     assert!(!ok);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     let e = v["turns"][0]["error"].as_str().unwrap();
-    assert!(e.contains("Not logged in") && e.contains("/login") && e.contains("cpt run"), "{e}");
+    assert!(e.contains("Not logged in") && e.contains("/login") && e.contains("cpt run --llm claude -- auth login"), "{e}");
 }
 
 /// `cpt` in `dir` by a program, with `input` on standard input.

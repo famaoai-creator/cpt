@@ -200,6 +200,7 @@ cpt run ──▶ running ──SessionEnd──▶ ended
 
 - `cpt run` が開始（LLM の名前とプロセス ID）を記録し、Claude Code の `SessionEnd` フックが終了を記録します（`/clear` は終了ではありません）。
 - クラッシュ、強制終了、電源断で終了の記録がないものは、次の `cpt run` か `cpt sessions` のときに aborted と記録します。プロセス ID とその開始時刻の両方が合うものだけを、まだ動いているとみなします。開始時刻を読めなかったとき（`ps` の失敗など）は、動いているとみなし、aborted にはしません。
+- サインインのコマンド（`cpt run -- auth login`、`cpt run --llm cursor -- login` など、アダプターが `account_commands` で示すもの）はセッションを始めないので、`SessionEnd` は来ません。プロセスが終わっていれば ended（理由は `an account command, not a session`）と記録し、aborted にはしません。
 - `cpt sessions [<名前>]` で一覧を見られます。
 - 同時に動かせるセッションの数は制限しません。記憶の由来はファイル単位で追うので、並行して動いても印は失われません。
 

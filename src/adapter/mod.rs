@@ -294,6 +294,10 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
     if !d.reserved_settings.iter().any(|s| s == "hooks") {
         return Err(format!("adapter '{}': hooks must be among the settings cpt owns", d.name));
     }
+    // An option or a prompt here would record a session that died as one that ended.
+    if let Some(c) = d.account_commands.iter().find(|c| !crate::name::ok(c)) {
+        return Err(format!("adapter '{}': account command {c:?} must be a subcommand's name (lowercase letters, digits, '-', '_')", d.name));
+    }
     for f in &d.memory {
         if !inside_folder(f) {
             return Err(format!("adapter '{}': memory {f:?} must be a file or folder inside the agent's folder", d.name));

@@ -117,6 +117,7 @@ impl Adapter for Cursor {
             headless: Vec::new(),
             credentials: Vec::new(),
             sign_in: true,
+            account_commands: strings(&["login", "logout", "status"]),
             usage: Vec::new(),
             // What the agent was seen to load at its start, by a probe (2026-12-10: a
             // codeword in each candidate file, the agent asked for the codewords it was given).

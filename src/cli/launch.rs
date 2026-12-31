@@ -263,6 +263,10 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if let Some(hash) = ask_task_sha256 {
                 more.insert("task_sha256".into(), json!(hash));
             }
+            // It starts no session, so no SessionEnd will come (see life::sweep).
+            if let Some(c) = extra.first().filter(|a| described.account_commands.iter().any(|c| c == *a)) {
+                more.insert("account_command".into(), json!(c));
+            }
             // What the person's (or the operator's tool's) words carry in, declared.
             let carried = cpt::mail::declared(&plan.root, &plan.compartment, &carries, &today)?;
             // The operator's gate: asked before the launch, kept in its record for the hook.

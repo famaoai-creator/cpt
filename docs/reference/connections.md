@@ -29,7 +29,7 @@
 - **OS の認証情報の置き場**（Mac のログインキーチェーン `~/Library/Keychains`、Linux の `~/.local/share/keyrings` と `kwalletd`）も閉じます。Mac のキーチェーンは、読むプログラム自身がファイルを開いてから securityd に頼む作りなので、ファイルを閉じれば、securityd に届く囲いの中でも読めません。
   - これを閉じる前は、ネットワークを開けたコンパートメントの Codex のシェルから、`security find-generic-password … -w` でキーチェーンの値が読めました。Codex の囲いは、ネットワークが開いていると `com.apple.SecurityServer` に届くためです。`security` コマンドで作られた項目は、確認なしに読めます。そこには、他のコンパートメントの Claude のサインイン（`Claude Code-credentials-<設定フォルダのパスのハッシュ>`）も含まれます。
   - 確かめたことは2つです。テスト用の項目で、閉じる前は読め、閉じた後は読めないこと（`codex sandbox`、cpt が書いた設定でネットワークを開けた状態）。それに、Claude Code と Grok の囲いがもともとキーチェーンのサービスに届かないこと。
-- 最初の起動ではサインインしていません。コンパートメントごとに一度 `/login` します（そのコンパートメントのアカウントで）。`allow` に API キーや Bedrock の LLM 定義を書いたコンパートメントは不要です。
+- 最初の起動ではサインインしていません。コンパートメントごとに一度、`cpt run --llm claude -- auth login` か、対話画面の `/login` でサインインします（そのコンパートメントのアカウントで）。Anthropic Console のアカウントなら `auth login --console` です。状態は `cpt run --llm claude -- auth status` で確かめられます（未サインインなら終了コード1。サインイン済みなら、アカウントのメールアドレスと組織名も表示します）。`allow` に API キーや Bedrock の LLM 定義を書いたコンパートメントは不要です。
 
 ### エージェントが自分で読み込む指示ファイル
 

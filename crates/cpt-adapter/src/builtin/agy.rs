@@ -308,6 +308,7 @@ impl Adapter for Agy {
             headless: strings(&["-p", "{prompt}", "--output-format", "json"]),
             credentials: Vec::new(),
             sign_in: true,
+            account_commands: Vec::new(),
             usage: vec![UsageSource { glob: ".gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl".into(), sqlite: None }],
             // What the agent was seen to load at its start, by a probe (2026-12-10: a
             // codeword in each candidate file, the agent asked for the codewords it was given).

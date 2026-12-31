@@ -146,6 +146,37 @@ fn a_launch_starts_the_agent_by_the_absolute_path_it_resolved() {
     assert!(!out.status.success() && err.contains("CPT_CLAUDE") && err.contains("relative path"), "{err}");
 }
 
+/// A sign-in starts no session, so no SessionEnd comes: it is no crash, and the first launch
+/// after it does not warn of one. A session that ends without its hook still is. What
+/// follows `--` is the agent's, `--help` too.
+#[cfg(unix)]
+#[test]
+fn a_sign_in_is_recorded_as_ended_and_a_session_without_its_end_as_aborted() {
+    let t = T::new();
+    let (agent, seen) = (t.state.join("agent.sh"), t.state.join("args"));
+    tree::program(&agent, &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", seen.display()));
+    let run = |extra: &[&str]| {
+        let out = t.command(&[&["run"], extra].concat()).env("CPT_CLAUDE", &agent).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{err}");
+        err
+    };
+    run(&["--", "auth", "login", "--help"]);
+    assert!(fs::read_to_string(&seen).unwrap().trim_end().ends_with(" auth login --help"), "the agent was asked, not cpt");
+    let after_sign_in = run(&["--", "a prompt"]);
+    assert!(!after_sign_in.contains("aborted"), "{after_sign_in}");
+    let after_crash = run(&["--", "auth", "status"]);
+    assert!(after_crash.contains("marked aborted"), "{after_crash}");
+    let listed = t.command(&["sessions"]).output().unwrap();
+    let v: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let how: Vec<&str> = v["items"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
+    assert_eq!(how, ["ended", "aborted", "ended"], "{v}");
+    assert_eq!(v["items"][0]["reason"], "an account command, not a session");
+    // cpt's own help is still cpt's, before the `--`.
+    let own = t.command(&["run", "--help"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&own.stdout).starts_with("cpt run"), "{own:?}");
+}
+
 #[test]
 fn require_operator_refuses_a_session_with_kind_people_only() {
     let t = T::new();

@@ -38,7 +38,7 @@ def check_live(note):
 
 
 # These agents sign in through CPT itself. An empty tuple opens the interactive UI.
-LOGIN_ARGS = {"agy": (), "claude": (), "grok": (), "cursor": ("--", "login"), "devin": ("--", "auth", "login")}
+LOGIN_ARGS = {"agy": (), "claude": ("--", "auth", "login"), "grok": (), "cursor": ("--", "login"), "devin": ("--", "auth", "login")}
 
 
 def check_programs(producer, agent):
@@ -78,6 +78,22 @@ def ensure_login(home, interactive):
         raise ValueError("Codex sign-in was not confirmed. Managed test stopped")
 
 
+def claude_signed_in(command, scope, env):
+    """Ask through CPT, so the program, account folder and variables are those of a launch."""
+    result = subprocess.run(
+        [*command, "--", "auth", "status"], cwd=scope, env=env, timeout=60,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    # A refusal by CPT exits 1 like a signed-out account, so the exit code alone is not enough.
+    try:
+        known = json.loads(result.stdout)["loggedIn"]
+    except (ValueError, KeyError, TypeError):
+        known = None
+    if known is not (result.returncode == 0):
+        raise ValueError("Claude login status failed. Check the CLI version with claude auth status")
+    return known
+
+
 def managed_login(state, agent, plan, interactive):
     """Use the actual adapter home from the scoped plan, including suffix-free homes."""
     env = dict(plan["env"])
@@ -92,13 +108,22 @@ def managed_login(state, agent, plan, interactive):
             raise ValueError("Codex login and launch directories differ")
         ensure_login(home, interactive)
         return None
+    if agent == "claude" and env.get("CLAUDE_CONFIG_DIR") != str(home):
+        raise ValueError("Claude login and launch directories differ")
     return LOGIN_ARGS[agent] if interactive else None
 
 
-def interactive_login(agent, state, cpt):
-    """Let the provider read directly from the local terminal, outside the test data tree."""
-    if agent != "codex" and not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
+def require_terminal():
+    if not (sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()):
         raise ValueError("Use --login-only in your local interactive terminal. Never send sign-in codes to chat.")
+
+
+def interactive_login(agent, state, cpt, interactive=True):
+    """Let the provider read directly from the local terminal, outside the test data tree.
+
+    With interactive false, only check the sign-in (Claude)."""
+    if agent not in ("codex", "claude"):
+        require_terminal()
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
         scope = base / "tree/demo"
@@ -118,6 +143,18 @@ def interactive_login(agent, state, cpt):
         extra = managed_login(state, agent, json.loads(launch.stdout), True)
         if extra is None:
             return
+        if agent == "claude":
+            if not claude_signed_in(command, scope, env):
+                if not interactive:
+                    raise ValueError("Claude test account is signed out. Add --login to sign in via browser")
+                require_terminal()
+                print("Complete the Claude sign-in in the browser to continue.", flush=True)
+                # Whatever it exits with, the account's status decides.
+                subprocess.run([*command, *extra], cwd=scope, env=env, timeout=600)
+                if not claude_signed_in(command, scope, env):
+                    raise ValueError("Claude sign-in was not confirmed. Managed test stopped")
+            print("Claude is signed in for this test directory.", flush=True)
+            return
         if agent == "agy":
             print("Google OAuth を選択してください。ブラウザに認証コードが表示されたら、"
                   "この画面の Antigravity の認証コード入力欄にだけ貼り付けてください。"
@@ -135,7 +172,7 @@ if __name__ == "__main__":
                         help="use a dedicated disposable CPT state folder")
     parser.add_argument("--agent", choices=["codex", *LOGIN_ARGS], default="codex")
     parser.add_argument("--producer", choices=["codex", *LOGIN_ARGS], help="have a separate curator session save the verified excerpt first")
-    parser.add_argument("--login", action="store_true", help="check Codex login or open the selected agent's sign-in session")
+    parser.add_argument("--login", action="store_true", help="check Codex or Claude login, or open the selected agent's sign-in session")
     args, unknown = parser.parse_known_args()
     if unknown:
         parser.error("unexpected arguments. Never pass authentication codes on the command line")
@@ -159,22 +196,28 @@ if __name__ == "__main__":
         case.managed_state = state
     else:
         case.live_check = check_live
+    working = args.agent
     try:
         check_programs(args.producer, args.agent)
-        if args.login or args.login_only:
-            for name in dict.fromkeys([args.agent, args.producer]):
-                if name:
-                    interactive_login(name, state, CPT)
+        sign_in = args.login or args.login_only
+        for name in dict.fromkeys([args.agent, args.producer]):
+            # Claude is checked even without --login: signed out, no model work starts.
+            if name and (sign_in or name == "claude"):
+                working = name
+                interactive_login(name, state, CPT, sign_in)
+        working = args.agent
         if args.login_only:
-            print("Sign-in session closed. No model task was started.")
+            print("Sign-in step finished. No model task was started.")
             raise SystemExit(0)
         case.debug()
     except (OSError, ValueError) as error:
         parser.error(str(error))
     except subprocess.TimeoutExpired:
-        parser.error(f"{args.agent} timed out. Check sign-in and connectivity")
+        parser.error(f"{working} timed out. Check sign-in and connectivity")
     except subprocess.CalledProcessError as error:
-        parser.error(f"{args.agent} scenario command failed (exit {error.returncode}). Check the CLI and test role")
+        parser.error(f"{working} scenario command failed (exit {error.returncode}). Check the CLI and test role")
+    except KeyboardInterrupt:
+        parser.exit(130, "Stopped. Run the same command to continue.\n")
     if args.managed_state:
         if args.producer:
             print(f"PASS: {args.producer} saved the exact revision for {args.agent}")

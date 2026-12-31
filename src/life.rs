@@ -833,7 +833,7 @@ pub(crate) fn wait_gone(pids: &[u32], until: Instant) {
 }
 
 /// Record as aborted every running session of `id` whose process is gone (but a talk peer
-/// whose group is left, see [`group_left`]), after tagging
+/// whose group is left, see [`group_left`]; an account command is recorded as ended), after tagging
 /// what it wrote since its last snapshot (with `state_dir`, see [`crate::diff`]). Returns
 /// their ids. Then stop the talk peers of `id` whose starter's launch has ended by the log
 /// (see [`stop_orphaned_peers`]).
@@ -858,7 +858,11 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
             if let Some(s) = state_dir {
                 crate::diff::settle_run(root, s, &r.run, id, "aborted session", true)?;
             }
-            if let Some(reason) = entry.pending_end {
+            // An account command (`cpt run -- auth login`) starts no session: that its process
+            // is gone is its end. Known from its arguments, never from hooks that did not
+            // run: a session that died before its first hook is aborted.
+            let account = entry.start["account_command"].is_string().then(|| ACCOUNT_COMMAND_ENDED.to_owned());
+            if let Some(reason) = entry.pending_end.or(account) {
                 event(root, json!({ "tool": "cpt run", "access": "session", "event": "end", "compartment": id, "run": r.run, "reason": reason }))?;
                 if let Some(state) = state_dir {
                     clear_active_launch(state, &r.run);
@@ -879,6 +883,9 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
     stop_orphaned_peers(root, id, state_dir)?;
     Ok(gone)
 }
+
+/// Why the sweep ended a launch that ran an account command of its agent.
+const ACCOUNT_COMMAND_ENDED: &str = "an account command, not a session";
 
 /// Why the sweep ended a talk peer.
 const ORPHANED_PEER: &str = "the session that started it to talk had ended; stopped by the sweep";
