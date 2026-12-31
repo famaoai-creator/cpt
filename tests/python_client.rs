@@ -255,7 +255,7 @@ fn shared() -> Vec<String> {
 #[test]
 fn every_kit_carries_and_installs_the_shared_files_its_programs_import() {
     let shared = shared();
-    assert_eq!(shared, ["cpt_client", "cpt_connector", "cpt_page"]);
+    assert_eq!(shared, ["cpt_client", "cpt_connector", "cpt_https", "cpt_page"]);
     let kits = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits");
     let mut copies = 0;
     for kit in fs::read_dir(&kits).unwrap().flatten().map(|e| e.path()).filter(|k| k.join("bin").is_dir()) {
@@ -270,8 +270,8 @@ fn every_kit_carries_and_installs_the_shared_files_its_programs_import() {
             .map(|e| fs::read_to_string(e.path()).unwrap())
             .collect();
         for name in &shared {
-            let (import, file) = (format!("from {name} import"), format!("{name}.py"));
-            let used = sources.iter().any(|s| s.lines().any(|l| l.starts_with(&import)));
+            let (from, import, file) = (format!("from {name} import"), format!("import {name}"), format!("{name}.py"));
+            let used = sources.iter().any(|s| s.lines().any(|l| l.starts_with(&from) || l.starts_with(&import)));
             assert_eq!(used, bin.join(&file).is_file(), "{}: bin/{file} is there exactly when a program imports it", kit.display());
             if used {
                 copies += 1;
@@ -406,4 +406,59 @@ fn a_definition_is_read_only_as_cpt_showed_it_and_for_its_own_compartment() {
         let (code, v, all) = load(text, c);
         assert!(code == Some(2) && v.is_null() && all.contains("cpt.error/1") && all.contains(why), "{why}: {code:?} {all}");
     }
+}
+
+/// The token goes to the host the connector named and nowhere else, and no error tells it.
+#[test]
+fn a_python_connector_s_token_follows_no_redirect_and_is_in_no_error() {
+    let script = r#"
+import email.message, io, json, sys, urllib.request, urllib.response
+import cpt_https
+asked = []
+class Net(urllib.request.BaseHandler):
+    handler_order = 100
+    def __init__(self, code, body, to=None):
+        self.code, self.body, self.to = code, body, to
+    def https_open(self, req):
+        asked.append(req.host)
+        h = email.message.Message()
+        if self.to: h["Location"] = self.to
+        r = urllib.response.addinfourl(io.BytesIO(self.body), h, req.full_url, self.code)
+        r.msg = "x"
+        return r
+out = []
+for net, host, path, token in [
+    (Net(200, b'{"a": 1}'), "api.example.com", "/x", "tok-1"),
+    (Net(302, b"", "https://evil.example/"), "api.example.com", "/x", "tok-1"),
+    (Net(307, b"", "https://evil.example/"), "api.example.com", "/x", "tok-1"),
+    (Net(200, b"tok-1 is not json"), "api.example.com", "/x", "tok-1"),
+    (Net(200, b" " * 200), "api.example.com", "/x", "tok-1"),
+    (Net(200, b"{}"), "api.example.com", "@evil.example/", "tok-1"),
+    (Net(200, b"{}"), "api.example.com@evil.example", "/", "tok-1"),
+    (Net(200, b"{}"), "api.example.com", "/x", "tok-1\n"),
+    (Net(200, b"{}"), "api.example.com", "/x", ""),
+]:
+    cpt_https._OPENER = urllib.request.build_opener(cpt_https._NoRedirect, net)
+    try: out.append(cpt_https.ask("mail", host, path, token, "MAIL_TOKEN", limit=100))
+    except ValueError as e: out.append(str(e))
+print(json.dumps({"out": out, "asked": asked}))
+"#;
+    let (code, v, all) = python(script, &[], &[]);
+    assert_eq!(code, Some(0), "{all}");
+    let bad_place = "mail service: a host name and a path from its root are needed";
+    assert_eq!(
+        v["out"],
+        json!([
+            {"a": 1},
+            "mail service answered HTTP 302",
+            "mail service answered HTTP 307",
+            "mail service answered something else than JSON",
+            "mail response exceeded 100 bytes",
+            bad_place,
+            bad_place,
+            "MAIL_TOKEN contains invalid characters",
+            "MAIL_TOKEN is not configured"
+        ])
+    );
+    assert_eq!(v["asked"], json!(vec!["api.example.com"; 5]), "{all}");
 }

@@ -23,7 +23,7 @@ class CalendarConnectorTest(unittest.TestCase):
     def test_invalid_bearer_is_rejected_without_echoing_it(self):
         self.mod.TOKEN = "private-value\n"
         with self.assertRaises(ValueError) as error:
-            self.mod.http_json("https://example.invalid/")
+            self.mod.ask("example.invalid", "/")
         self.assertNotIn("private-value", str(error.exception))
         self.assertIn("TOKEN", str(error.exception))
 
@@ -126,7 +126,7 @@ class CalendarConnectorTest(unittest.TestCase):
         old = self.mod.TRANSPORT
         self.addCleanup(setattr, self.mod, "TRANSPORT", old)
         self.mod.TRANSPORT = "google"
-        self.mod.http_json = lambda url, body=None: {"items": [], "nextPageToken": "more"}
+        self.mod.ask = lambda host, path, body=None: {"items": [], "nextPageToken": "more"}
         with self.assertRaisesRegex(ValueError, "fewer days"):
             self.free()
 
@@ -157,18 +157,46 @@ class CalendarConnectorTest(unittest.TestCase):
         self.addCleanup(setattr, self.mod, "TRANSPORT", self.mod.TRANSPORT)
         for transport in ("google", "microsoft"):
             asked = []
-            def answer(url, body=None):
+            def answer(host, path, body=None):
                 if body is None:
-                    if transport == "google" and "?" not in url:
-                        raise self.mod.Refused(404)
+                    if transport == "google" and "?" not in path:
+                        raise self.mod.cpt_https.Refused("calendar", 404)
                     return {}
-                asked.append((url, body))
+                asked.append((host + path, body))
                 return {"id": "x", "start_unix": 1, "end_unix": 2, "hangoutLink": "https://meet.google.com/abc"}
-            self.mod.TRANSPORT, self.mod.http_json = transport, answer
+            self.mod.TRANSPORT, self.mod.ask = transport, answer
             self.assertEqual(self.mod.create_event(self.new())["events"][0]["join_url"], "https://meet.google.com/abc")
             (url, body), = asked
             self.assertNotIn("attendees", body)
             self.assertIn("sendUpdates=none" if transport == "google" else "graph.microsoft.com/v1.0/me/events", url)
+
+    def test_a_provider_is_one_class_in_the_table(self):
+        made = {}
+
+        class Other:
+            def events(self, calendar_id, time_min, time_max, limit, whole=False):
+                return list(made.values())
+
+            def event(self, calendar_id, event_id):
+                return [made[event_id]] if event_id in made else []
+
+            def made(self, calendar_id, key, start, end):
+                return made.get(key)
+
+            def insert(self, calendar_id, key, title, start, end, zone, online, words):
+                made[key] = {"id": key, "title": title, "start_unix": start, "end_unix": end}
+                return made[key]
+        self.mod.PROVIDERS["other"], self.mod.TRANSPORT, self.mod.WRITE = Other(), "other", "create"
+        event = self.mod.create_event(self.new())["events"][0]
+        self.assertEqual(self.mod.create_event(self.new())["events"], [event])
+        with self.assertRaisesRegex(ValueError, "taken"):
+            self.mod.create_event(self.new(title="Another"))
+        self.assertEqual(self.mod.get_event({"event_id": event["id"]})["events"], [event])
+        self.assertEqual(self.free()[0], "2026-10-13T10:00")
+        self.assertEqual(len(made), 1)
+        self.mod.TRANSPORT = "nobody"
+        with self.assertRaisesRegex(ValueError, "fixture, google, microsoft, other"):
+            self.free()
 
     def test_join_link_comes_from_the_provider_or_a_known_host(self):
         link = self.mod.join_link

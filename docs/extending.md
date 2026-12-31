@@ -286,9 +286,10 @@ cpt ext accept                    # 人が見て受け入れる
 
 Python のプログラム（キットの `bin/` など）には、同じ約束の標準ライブラリだけのクライアント `crates/cpt-client/python/cpt_client.py` があります。`Cpt(<cpt の絶対パス>).call(args, schema)`（入力を渡すときは `send(args, request, schema)`）は、決まった環境変数（`KEPT`）だけを渡して cpt を呼び、答えの大きさに上限を設け、答えの `schema` が頼んだものでなければ断ります。任意の `timeout=<秒>` を付けると、その時間までに終わらない cpt を止め、`CptError` の kind `timeout` で返ります（既定は時間制限なし）。cpt のエラーは、標準エラーの `cpt.error/1` の行から `kind` と文言をそのまま取り、`CptError` にします（人向けの行は使いません）。終了コード1で `cpt.error/1` が無く答えがあるときは、`held = False` の答えです。プログラムの約束（終了コード 0 済んだ・1 見つけた・2 エラー、エラーは `cpt.error/1` の1行）は `fail` と `run` です。渡されたファイルは `read_text`、JSON の記録は `load_record`、`cpt def show` の答えに入った定義は `load_def` で読みます（どれも大きさに上限があり、違うものはエラーにします）。
 
-同じフォルダに、もう2つの部品があります。
+同じフォルダに、もう3つの部品があります。
 
 - `cpt_connector.py`：コネクターの MCP の入出力です。`serve(name, version, tools, call)` に、道具の宣言と、道具を呼ぶ関数を渡します。関数は `text(…)` か、失敗なら `failure(…)` を返し、知らない道具は `unknown_tool()` を投げます。それ以外の例外には答えず、コネクターが終わります。cpt は結果を不明として残します。実行したかどうか分からない呼び出しを「失敗」と答えると、頼んだ側がもう一度行いかねないためです。
+- `cpt_https.py`：トークンを付けて、サービスに JSON を尋ねます。`ask(service, host, path, token, token_name, body)` は、名前を挙げたホストだけに送ります。転送には従わず、答えの大きさに上限があり、エラーにトークンも答えの中身も出しません。
 - `cpt_page.py`：Markdown を1つの HTML にします。`load_design`（`cpt.design/1` の色・書体・固定したロゴの照合）、`markdown`、`page` があります。何も読み込まないページを作ります。`cpt_client.py` が要ります。
 
 キットは使うファイルの写しを `bin/` に持ち、`programs` に挙げて一緒に入れます。写しが同じ内容であることは `tests/python_client.rs` が確かめます。
