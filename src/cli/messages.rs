@@ -301,9 +301,10 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
                 }
                 None => None,
             };
-            // Its answer is recorded under ledger.toml: told when that file changed since it
-            // was accepted, as cpt decisions decide tells.
-            if cpt::queue::get(&state, id).is_ok_and(|q| q.decides.is_some()) {
+            // An answer recorded under ledger.toml, or a decision whose effect runs what the
+            // operator's files declare: told when they changed since they were accepted, as
+            // cpt decisions decide tells.
+            if cpt::queue::get(&state, id).is_ok_and(|q| q.decides.is_some() || q.kind == cpt::queue::Kind::Decide) {
                 crate::extensions_ok(cwd, env_session)?;
             }
             let by = cpt::work::actor(true, None);
@@ -320,6 +321,7 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
             Ok(ExitCode::SUCCESS)
         }
         ["post"] => {
+            crate::extensions_ok(cwd, env_session)?;
             cpt::queue::sync(&root, &state, now)?;
             print_json("cpt.queue-post/1", &json!({ "items": cpt::queue::post(&root, &state, &config, &cpt::autonomy::load(&config)?)? }));
             Ok(ExitCode::SUCCESS)

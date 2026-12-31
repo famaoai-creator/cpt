@@ -100,6 +100,16 @@ impl T {
         T { _t: t, base, root, config, state }
     }
 
+    /// The person looked at what the operator's files hold now and accepted them.
+    fn accept_files(&self) {
+        cpt::ext::accept(Some(&self.root), &self.config, &self.state, "person:test").unwrap();
+    }
+
+    /// The operator's files as the person at a terminal uses them.
+    fn accepted(&self) -> cpt::ext::Accepted {
+        cpt::ext::require(Some(&self.root), &self.config, &self.state, true).unwrap()
+    }
+
     fn policy(&self, rules: &str) {
         fs::write(self.config.join("autonomy.toml"), format!("owner = \"P\"\n{rules}")).unwrap();
     }
@@ -323,6 +333,7 @@ fn a_cedar_pack_reads_the_state_of_the_matter_a_write_is_asked_in() {
          forbid (principal, action == Cpt::Action::\"act\", resource) when { context has matter && context.matter.state == \"draft\" };\n",
     )
     .unwrap();
+    t.accept_files();
     t.policy("packs = [\"writes\"]\n[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
     fs::write(t.root.join("b/inbox/asks/one.md"), "please file it").unwrap();
     let (ok, _, all) = t.cpt(&["matter", "tick"]);
@@ -370,6 +381,7 @@ impl T {
     /// The process the label pins becomes `text` (whichever it pinned before).
     fn use_process(&self, text: &str) {
         fs::write(self.config.join("processes/file-issue.toml"), text).unwrap();
+        self.accept_files();
         let label = fs::read_to_string(self.root.join("b/.label.toml")).unwrap();
         let pin = format!("sha256 = \"{}\"", cpt::audit::sha256_hex(text.as_bytes()));
         let label: String = label.lines().map(|l| if l.starts_with("sha256 = ") { format!("{pin}\n") } else { format!("{l}\n") }).collect();
@@ -741,6 +753,7 @@ fn a_write_that_spends_needs_a_rule_with_a_limit_and_an_amount_that_can_be_read(
     let before = fs::read_to_string(&connections).unwrap();
     let spend = "spend = { merge = { amount = \"total\", currency = \"currency\", to = \"items.payee\" } }\n";
     fs::write(&connections, format!("{before}{spend}")).unwrap();
+    t.accept_files();
     let wide = "[[rule]]\ndecision = \"act\"\nirreversible = true\nmode = \"live\"\n";
     t.policy(wide);
     let (ok, v, all) = pay(bill(300));
@@ -776,6 +789,7 @@ fn a_write_that_spends_needs_a_rule_with_a_limit_and_an_amount_that_can_be_read(
     // What the declaration may not say.
     let bad = |from: &str, to: &str| {
         fs::write(&connections, format!("{before}{}", spend.replace(from, to))).unwrap();
+        t.accept_files();
         let (ok, _, all) = pay(bill(1));
         assert!(!ok && all.contains("spend"), "{to}: {all}");
     };
@@ -805,6 +819,7 @@ fn a_write_only_one_extension_asks_for_is_made_for_no_one_else() {
     let before = fs::read_to_string(&connections).unwrap();
     let declared = "asked_by = { merge = \"ledger\" }\n";
     fs::write(&connections, format!("{before}{declared}")).unwrap();
+    t.accept_files();
     t.policy("[[rule]]\ndecision = \"act\"\nirreversible = true\nmode = \"live\"\n");
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
 
@@ -848,6 +863,7 @@ fn a_write_only_one_extension_asks_for_is_made_for_no_one_else() {
 
     for bad in ["{ search = \"ledger\" }", "{ \"mer*\" = \"ledger\" }", "{ other = \"ledger\" }", "{ merge = \"Not a name\" }", "[\"merge\"]"] {
         fs::write(&connections, format!("{before}asked_by = {bad}\n")).unwrap();
+        t.accept_files();
         let (ok, _, all) = ask(&[]);
         assert!(!ok && all.contains("asked_by"), "{bad}: {all}");
     }
@@ -880,6 +896,7 @@ fn a_matters_message_is_its_send_action_and_its_delivery_moves_the_matter() {
     let py = cpt::platform::Facts::host().find("python3").unwrap();
     fs::write(t.config.join("channels.toml"), format!("[backend.chan]\ncommand = [{:?}, {:?}]\n", py.display().to_string(), prog.display().to_string()))
         .unwrap();
+    t.accept_files();
     let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
     fs::write(t.root.join("b/.label.toml"), format!("{label}[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\", \"elsewhere\"]\n"))
         .unwrap();
@@ -914,6 +931,7 @@ fn a_cedar_pack_reads_the_matter_of_a_message_as_it_is_when_the_sending_is_decid
     let py = cpt::platform::Facts::host().find("python3").unwrap();
     fs::write(t.config.join("channels.toml"), format!("[backend.chan]\ncommand = [{:?}, {:?}]\n", py.display().to_string(), prog.display().to_string()))
         .unwrap();
+    t.accept_files();
     let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
     fs::write(t.root.join("b/.label.toml"), format!("{label}[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\"]\n")).unwrap();
     fs::create_dir_all(t.config.join("controls")).unwrap();
@@ -923,6 +941,7 @@ fn a_cedar_pack_reads_the_matter_of_a_message_as_it_is_when_the_sending_is_decid
          forbid (principal, action == Cpt::Action::\"send\", resource) when { context has matter && !context.matter.visited.contains(\"approved\") };\n",
     )
     .unwrap();
+    t.accept_files();
     t.policy("packs = [\"sends\"]\n[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"hook\"]\nmode = \"live\"\n");
     t.opened();
     let c = cpt::CompartmentId::new("company-b").unwrap();
@@ -938,7 +957,7 @@ fn a_cedar_pack_reads_the_matter_of_a_message_as_it_is_when_the_sending_is_decid
     // Approved: the same envelope is judged by the matter as it is now, and goes. It was
     // written in draft, so it is not the approved state's send.
     let b = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|x| x.id == c).unwrap();
-    cpt::matter::person_move(&t.root, &t.config, &t.state, &b, "m1", "approved", "", "person:t").unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &b, "m1", "approved", "", "person:t", &t.accepted()).unwrap();
     let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
     assert!(ok, "{all}");
     assert!(sent(&early.id), "{all}");
@@ -1001,6 +1020,7 @@ fn a_matter_whose_item_was_flagged_writes_nothing_at_once_and_a_pack_may_keep_it
     t.launch("r1", Some(m["work"].as_str().unwrap()));
     fs::create_dir_all(t.config.join("controls")).unwrap();
     fs::write(t.config.join("controls/inputs.cedar"), "@id(\"no-injected\")\nforbid (principal, action == Cpt::Action::\"act\", resource) when { context has flags && context.flags.contains(\"injection\") };\n").unwrap();
+    t.accept_files();
     t.policy("packs = [\"inputs\"]\n[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
     let a = t.call("r1", "create_issue", json!({ "title": "x" }));
     assert!(text(&a).contains("a filter flagged it (injection)"), "{a}");
@@ -1055,6 +1075,7 @@ fn an_operators_filter_program_holds_what_it_finds_and_a_failing_one_holds_too()
         ),
     )
     .unwrap();
+    t.accept_files();
     let doc = t.base.join("doc.txt");
     fs::write(&doc, "CONFIDENTIAL: the price").unwrap();
     let (ok, v, all) = t.cpt(&["filter", "check", "company-b", doc.to_str().unwrap(), "--stage", "act"]);
@@ -1079,6 +1100,7 @@ fn a_rule_that_wants_its_keys_record_stays_in_the_shadow_asking_them_until_they_
         format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nkind = \"score\"\npass_at = 0.8\n", judge.display()),
     )
     .unwrap();
+    t.accept_files();
     t.policy(
         "[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nkeys = [\"judge:risk\"]\nkey_record = { settled = 1, agreement = 1.0 }\n",
     );
@@ -1114,6 +1136,7 @@ fn a_rule_that_wants_its_keys_record_stays_in_the_shadow_asking_them_until_they_
         format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha2}\"\nkind = \"score\"\npass_at = 0.8\n", judge2.display()),
     )
     .unwrap();
+    t.accept_files();
     let (ok, _, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"c\"}"]);
     assert!(ok, "{all}");
     let state = t.state.clone();
@@ -1135,6 +1158,7 @@ fn a_keyed_act_rule_decides_at_the_matter_tick_and_a_key_that_says_no_leaves_the
             format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nkind = \"score\"\npass_at = 0.8\n", judge.display()),
         )
         .unwrap();
+        t.accept_files();
     };
     let judged = || cpt::audit::read(&t.root, None, None).unwrap().into_iter().filter(|l| l["access"] == "judgment").count();
     judges("judge-yes", "echo '{\"value\": 0.9, \"reason\": \"routine\"}'");
@@ -1191,6 +1215,7 @@ fn a_programs_delivery_gives_the_keys_what_is_on_record_about_the_matter_and_a_p
         format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nkind = \"score\"\npass_at = 0.8\n", judge.display()),
     )
     .unwrap();
+    t.accept_files();
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nkeys = [\"judge:risk\"]\n");
     let request = |title: &str| {
         let (ok, v, all) =
@@ -1279,6 +1304,7 @@ fn a_states_do_is_asked_again_after_its_first_request_failed_before_recording() 
         ),
     )
     .unwrap();
+    t.accept_files();
     let (ok, v, _) = t.cpt(&["matter", "tick"]);
     assert!(!ok && v["items"][0]["errors"][0]["error"].as_str().is_some_and(|e| e.contains("not among its declared effects")), "{v}");
     let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
@@ -1295,6 +1321,7 @@ fn a_states_do_is_asked_again_after_its_first_request_failed_before_recording() 
         ),
     )
     .unwrap();
+    t.accept_files();
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n");
     assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
     let (ok, _, all) = t.cpt(&["matter", "tick"]);
@@ -1388,7 +1415,7 @@ fn a_write_asked_in_an_earlier_stay_of_a_state_is_not_made_in_a_later_one() {
     assert!(text(&a).contains("Not done yet"), "{a}");
     let c = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|c| c.id.as_str() == "company-b").unwrap();
     for to in ["review", "draft"] {
-        cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", to, "", "person:test").unwrap();
+        cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", to, "", "person:test", &t.accepted()).unwrap();
     }
     // Asked again in this stay; a rule then delivers what waits.
     let a = t.call("r1", "create_issue", json!({ "title": "second" }));
@@ -1409,7 +1436,7 @@ fn a_write_its_matter_left_behind_takes_nothing_from_the_rules_daily() {
     t.launch("r1", Some(&w));
     t.call("r1", "create_issue", json!({ "title": "first" }));
     let c = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|c| c.id.as_str() == "company-b").unwrap();
-    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "review", "", "person:test").unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "review", "", "person:test", &t.accepted()).unwrap();
     t.launch("r2", None);
     t.call("r2", "create_issue", json!({ "title": "second" }));
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\ndaily = 1\n");
@@ -1437,7 +1464,7 @@ fn a_waiting_write_is_closed_by_cpt_when_its_matter_ends_and_the_queue_asks_no_m
     assert!(text(&t.call("r1", "create_issue", json!({ "title": "x" }))).contains("Not done yet"));
     assert_eq!(open_acts(&t, 1), 1);
     let c = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|c| c.id.as_str() == "company-b").unwrap();
-    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "done", "", "person:test").unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "done", "", "person:test", &t.accepted()).unwrap();
     let (ok, _, all) = t.cpt(&["matter", "tick"]);
     assert!(ok, "{all}");
     let a = t.acts().remove(0);
@@ -1504,12 +1531,12 @@ fn a_waiting_write_is_closed_when_its_matter_leaves_its_state_and_stays_closed_w
     t.launch("r1", Some(&w));
     assert!(text(&t.call("r1", "create_issue", json!({ "title": "first" }))).contains("Not done yet"));
     let c = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|c| c.id.as_str() == "company-b").unwrap();
-    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "review", "", "person:test").unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "review", "", "person:test", &t.accepted()).unwrap();
     let (ok, _, all) = t.cpt(&["matter", "tick"]);
     assert!(ok, "{all}");
     let first = t.acts().remove(0);
     assert_eq!((first["status"].as_str(), first["closed"].as_str()), (Some("closed"), Some("matter m1 left state draft for review")), "{first}");
-    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "draft", "", "person:test").unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "draft", "", "person:test", &t.accepted()).unwrap();
     assert!(text(&t.call("r1", "create_issue", json!({ "title": "second" }))).contains("Not done yet"));
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
     let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
@@ -1651,6 +1678,7 @@ fn a_states_failed_do_is_asked_again_only_after_an_unhold_that_came_after_its_an
         ),
     )
     .unwrap();
+    t.accept_files();
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
     let merges = || t.seen().iter().filter(|s| s["tool"] == "merge").count();
     // A hold put and lifted while the merge is being made is not one after its answer.
@@ -1716,12 +1744,14 @@ fn a_hold_for_an_error_that_has_ended_is_lifted_by_cpt_and_no_other_hold_is() {
     tree::program(&script, &format!("#!/bin/sh\ncat {}\n", t.base.join("bin/base.json").display()));
     let sha = cpt::runtime::sha256_file(&script).unwrap();
     fs::write(t.config.join("sources.toml"), format!("[source.gh]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nevery = \"0s\"\n", script.display())).unwrap();
+    t.accept_files();
     let base = |state: &str| {
         fs::write(t.base.join("bin/base.json"), format!("{{\"facts\":[{{\"name\":\"base.checks\",\"value\":{{\"state\":\"{state}\"}}}}]}}")).unwrap()
     };
     base("failed");
     let connection = fs::read_to_string(t.config.join("connections.toml")).unwrap();
     fs::write(t.config.join("connections.toml"), connection.replace("\"merge\" = \"irreversible\"", "\"merge\" = \"reversible\"")).unwrap();
+    t.accept_files();
     let w = t.opened();
     t.launch("r1", Some(&w));
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
@@ -1804,6 +1834,7 @@ fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() 
         ),
     )
     .unwrap();
+    t.accept_files();
     fs::create_dir_all(t.root.join("b/inbox/issues")).unwrap();
     fs::write(t.root.join("b/inbox/issues/one.md"), "please fix it").unwrap();
     let tick = || {
@@ -1859,6 +1890,7 @@ impl T {
             ),
         )
         .unwrap();
+        self.accept_files();
     }
 
     /// `crash.py`: the stand-in connector, which ends at a tools/call once it has seen it.
@@ -2144,6 +2176,7 @@ impl T {
             ),
         )
         .unwrap();
+        self.accept_files();
         let started = std::time::Instant::now();
         let (_, v, all) = self.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", &json!({ "title": title }).to_string()]);
         assert_eq!(v["done"], true, "{url}: {all}");

@@ -235,8 +235,28 @@ fn configuration_and_holds_invalidate_references() {
     let path = t.config.join("connections.toml");
     let config = fs::read_to_string(&path).unwrap();
     fs::write(&path, config.replace("external_session=true", "")).unwrap();
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     c.send("act_request", in_session("change", &r), false);
     c.send("connector_read", req("view"), false);
+    assert_eq!(fs::read_to_string(t.base.join("seen")).unwrap(), "view\nview\n");
+}
+
+#[test]
+fn a_client_reaches_a_connector_only_as_the_person_accepted_it() {
+    let t = fixture();
+    live(&t);
+    let mut c = Client::start(&t, "client");
+    let r = c.call("connector_read", req("view"));
+    let path = t.config.join("connections.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{config}# changed\n")).unwrap();
+    for (method, args) in [("connector_read", in_session("view", &r)), ("act_request", in_session("change", &r)), ("act_request", req("change"))] {
+        let refused = c.send(method, args, false).to_string();
+        assert!(!refused.contains("connections.toml"), "the client is not told what the operator changed: {refused}");
+    }
+    assert_eq!(fs::read_to_string(t.base.join("seen")).unwrap(), "view\n", "nothing more was called");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    c.call("connector_read", in_session("view", &r));
     assert_eq!(fs::read_to_string(t.base.join("seen")).unwrap(), "view\nview\n");
 }
 

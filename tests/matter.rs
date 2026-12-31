@@ -111,6 +111,11 @@ impl T {
         (o.status.success(), v, format!("{out}{}", String::from_utf8_lossy(&o.stderr)))
     }
 
+    /// The person looked at what the operator's files hold now and accepted them.
+    fn accept_files(&self) {
+        cpt::ext::accept(Some(&self.root), &self.config, &self.state, "person:test").unwrap();
+    }
+
     fn tick(&self) -> Value {
         let (_, v, all) = self.cpt(&["matter", "tick"], None);
         assert!(v.is_array() || v.is_object(), "{all}");
@@ -236,6 +241,7 @@ fn an_asserted_fact_only_ends_a_matter_and_the_pin_and_sessions_hold() {
     assert!(!ok && all.contains("not for a session"), "{all}");
     // A declaration changed since the label pinned it is not followed.
     fs::write(t.config.join("processes/fix-issue.toml"), PROCESS.replace("max_visits = 2", "max_visits = 9")).unwrap();
+    t.accept_files();
     t.issue("5");
     let v = t.tick();
     assert!(v["items"][0]["error"].as_str().unwrap().contains("changed since the label pinned it"), "{v}");
@@ -269,6 +275,7 @@ fn a_source_with_hosts_observes_through_the_door() {
         format!("[source.gh]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nhosts = [\"127.0.0.1\"]\nevery = \"0s\"\n", script.display()),
     )
     .unwrap();
+    t.accept_files();
     t.issue("6");
     t.tick();
     t.accept("m1");
@@ -313,6 +320,7 @@ fn a_ledger_decision_that_stands_moves_a_matter_and_a_withdrawn_one_does_not() {
     use cpt::ledger::{self, Actor, Decide, Policy};
     let t = T::new();
     fs::write(t.config.join("processes/approval.toml"), APPROVAL).unwrap();
+    t.accept_files();
     fs::write(
         t.root.join("b/.label.toml"),
         format!(
@@ -362,6 +370,7 @@ fn a_decision_moves_a_matter_only_when_the_one_named_decided_it_and_it_is_confir
     let t = T::new();
     let text = APPROVAL.replace("decision = \"req/I-0001\"", "decision = \"req/I-0001\", by = \"member:sales/*\", confirmed = true");
     fs::write(t.config.join("processes/approval.toml"), &text).unwrap();
+    t.accept_files();
     fs::write(
         t.root.join("b/.label.toml"),
         format!(
@@ -413,6 +422,7 @@ fn a_decision_edge_may_ask_for_evidence_cpt_read_itself() {
     let t = T::new();
     let text = APPROVAL.replace("decision = \"req/I-0001\"", "decision = \"req/I-0001\", by = \"member:sales/*\", evidence_from = \"mail\"");
     fs::write(t.config.join("processes/approval.toml"), &text).unwrap();
+    t.accept_files();
     fs::write(
         t.root.join("b/.label.toml"),
         format!(
@@ -481,6 +491,7 @@ fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_diff
     assert_ne!(cand, PROCESS);
     let file = t.config.join("processes/fix-issue-v2.toml");
     fs::write(&file, &cand).unwrap();
+    t.accept_files();
     let (ok, v, all) = t.cpt(&["process", "replay", file.to_str().unwrap(), "--compartment", "company-b"], None);
     assert!(!ok && v["same"] == false, "{all}");
     let m = &v["matters"][0];
@@ -525,6 +536,7 @@ cause = { fact = "ci.status", is = { status = "success" } }
 fn an_event_pushed_into_a_sources_intake_is_read_at_once_and_its_facts_are_received() {
     let t = T::new();
     fs::write(t.config.join("processes/wait-ci.toml"), PUSHED).unwrap();
+    t.accept_files();
     let script = t.base.join("bin/ci-events");
     tree::program(
         &script,
@@ -537,6 +549,7 @@ fn an_event_pushed_into_a_sources_intake_is_read_at_once_and_its_facts_are_recei
         format!("[source.ci]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nevery = \"1h\"\nevents = \"ci\"\n", script.display()),
     )
     .unwrap();
+    t.accept_files();
     fs::create_dir_all(t.root.join("b/inbox/ci")).unwrap();
     fs::write(
         t.root.join("b/.label.toml"),
@@ -591,6 +604,7 @@ fn slots_let_a_few_matters_in_at_once_and_the_rest_wait_to_open() {
         .replace("[state.implement]\nwork = \"fix\"", "[state.implement]\nwork = \"fix\"\nexclusive = \"tree\"\nslots = 2")
         .replace("[fact.\"gh.checks\"]", "[state.wait_ci]\nexclusive = \"tree\"\nslots = 2\n\n[fact.\"gh.checks\"]");
     fs::write(t.config.join("processes/fix-issue.toml"), &p).unwrap();
+    t.accept_files();
     t.label(&cpt::audit::sha256_hex(p.as_bytes()));
     for n in ["1", "2", "3"] {
         t.issue(n);
@@ -614,6 +628,7 @@ fn slots_let_a_few_matters_in_at_once_and_the_rest_wait_to_open() {
     // A key's states say the same slots; slots needs a key.
     for bad in [p.replacen("slots = 2", "slots = 3", 1), p.replacen("exclusive = \"tree\"\nslots = 2", "slots = 2", 1), p.replace("slots = 2", "slots = 0")] {
         fs::write(t.config.join("processes/fix-issue.toml"), &bad).unwrap();
+        t.accept_files();
         let (ok, _, all) = t.cpt(&["process", "check", &t.config.join("processes/fix-issue.toml").to_string_lossy()], None);
         assert!(!ok && all.contains("slots"), "{all}");
     }
@@ -628,6 +643,7 @@ fn a_matter_that_comes_back_goes_before_a_new_item_and_is_shown_waiting_for_a_pl
     let t = T::new();
     let p = PROCESS.replace("[state.implement]\nwork = \"fix\"", "[state.implement]\nwork = \"fix\"\nexclusive = \"tree\"");
     fs::write(t.config.join("processes/fix-issue.toml"), &p).unwrap();
+    t.accept_files();
     t.label(&cpt::audit::sha256_hex(p.as_bytes()));
     t.issue("1");
     t.tick();

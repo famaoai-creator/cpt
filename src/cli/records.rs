@@ -289,7 +289,20 @@ pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                     return Err(format!("what the sessions used could not be recorded first, so nothing is deleted: {e}").into());
                 }
             }
-            let d = cpt::dispose::dispose(&root, config_dir().as_deref(), id, &today, &by)?;
+            // What has ended is deleted whatever waits for the person: only the backup workers of
+            // files not accepted are not run, and their part is left to the next disposal.
+            let files = config_dir().zip(state_dir());
+            let checked = match &files {
+                Some((config, state)) => match files_accepted(Some(&root), config, state, env_session.as_deref()) {
+                    Ok(accepted) => Some((config.as_path(), accepted)),
+                    Err(e) => {
+                        cpt::diag::warn("agreement.dispose", format!("no backup worker is asked: {e}"));
+                        None
+                    }
+                },
+                None => None,
+            };
+            let d = cpt::dispose::dispose(&root, checked.as_ref().map(|(c, a)| (*c, a)), id, &today, &by)?;
             print_json("cpt.disposed/1", &serde_json::to_value(&d).map_err(|e| e.to_string())?);
             Ok(if d.kept.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }

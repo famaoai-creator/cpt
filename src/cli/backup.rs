@@ -20,7 +20,8 @@ pub(crate) fn backup_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
         ["pack", c, to] => {
             let c = cpt::CompartmentId::new(c)?;
             let root = root_of(None, cwd)?;
-            let p = backup_pack(&root, &c, to, Some(env_session))?;
+            let accepted = files_accepted(Some(&root), &config_folder()?, &state_folder()?, env_session)?;
+            let p = backup_pack(&root, &c, to, Some(env_session), &accepted)?;
             print_json("cpt.backup-pack/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
             if !p.refused.is_empty() {
                 cpt::diag::warn("backup.refused", format!("{} file(s) stayed out: see refused", p.refused.len()));
@@ -41,7 +42,8 @@ pub(crate) fn backup_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
         }
         ["audit", to] => {
             let root = root_of(None, cwd)?;
-            let r = backup_audit(&root, to, Some(env_session))?;
+            let accepted = files_accepted(Some(&root), &config_folder()?, &state_folder()?, env_session)?;
+            let r = backup_audit(&root, to, Some(env_session), &accepted)?;
             print_json("cpt.backup-audit/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
             Ok(ExitCode::SUCCESS)
         }
@@ -58,7 +60,13 @@ fn rules_want_owner_consent() -> Result<bool, CptError> {
 /// Make a generation of `c` at its place `to`: decided by the person or a `backup` rule.
 /// `env_session`: `None` for cpt itself (the tick), where only a rule decides, and a claim
 /// counts only if no pack wants the owner's consent.
-pub(crate) fn backup_pack(root: &Path, c: &cpt::CompartmentId, to: &str, env_session: Option<Option<&str>>) -> Result<cpt::backup::Packed, CptError> {
+pub(crate) fn backup_pack(
+    root: &Path,
+    c: &cpt::CompartmentId,
+    to: &str,
+    env_session: Option<Option<&str>>,
+    accepted: &cpt::ext::Accepted,
+) -> Result<cpt::backup::Packed, CptError> {
     let config = config_folder()?;
     let today = cpt::clock::today(root)?;
     let claims = env_session.is_some() || !rules_want_owner_consent()?;
@@ -85,12 +93,18 @@ pub(crate) fn backup_pack(root: &Path, c: &cpt::CompartmentId, to: &str, env_ses
         Some(s) => person_or_rule("cpt backup pack", &a, s, root, None)?.0,
         None => by_rule("cpt backup pack", &a, root, None)?,
     };
-    cpt::backup::pack(root, &plan, &by)
+    cpt::backup::pack(root, &plan, &by, accepted)
 }
 
 /// Copy the audit log to the operator's place `to` (`<config>/backup.toml`): decided by the
-/// person or a `backup` rule for the whole tree (`compartment = "*"`).
-pub(crate) fn backup_audit(root: &Path, to: &str, env_session: Option<Option<&str>>) -> Result<cpt::backup::AuditCopied, CptError> {
+/// person or a `backup` rule for the whole tree (`compartment = "*"`). `_accepted`: the file
+/// that says where the log goes was checked.
+pub(crate) fn backup_audit(
+    root: &Path,
+    to: &str,
+    env_session: Option<Option<&str>>,
+    _accepted: &cpt::ext::Accepted,
+) -> Result<cpt::backup::AuditCopied, CptError> {
     let config = config_folder()?;
     let places = cpt::backup::audit_places(&config)?;
     let place = places.get(to).ok_or_else(|| {
@@ -112,7 +126,7 @@ pub(crate) fn backup_audit(root: &Path, to: &str, env_session: Option<Option<&st
 /// The tick's backups: each place whose `every` has passed since its last generation, where
 /// a backup rule covers its compartment, and each audit place once a day, where a backup rule
 /// covers the whole tree. Only rules decide; without a rule nothing is tried.
-pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64) -> Result<Vec<serde_json::Value>, CptError> {
+pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64, accepted: &cpt::ext::Accepted) -> Result<Vec<serde_json::Value>, CptError> {
     let mut done = Vec::new();
     let covered = |c: &str| policy.rules.iter().any(|r| r.covers("backup") && (r.rule.compartment == "*" || r.rule.compartment == c));
     for (c, dir) in cpt::run::compartments(root)? {
@@ -138,7 +152,7 @@ pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64
             if last.is_some_and(|t| now - t < every) {
                 continue;
             }
-            match backup_pack(root, &c, to, None) {
+            match backup_pack(root, &c, to, None, accepted) {
                 Ok(p) => done.push(json!({ "decision": "backup", "compartment": c, "to": to, "id": p.id, "refused": p.refused.len(), "removed": p.removed })),
                 Err(e) => done.push(json!({ "decision": "backup", "compartment": c, "to": to, "not_done": e.to_string() })),
             }
@@ -159,7 +173,7 @@ pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64
         if last.is_some_and(|t| now - t < 86_400) {
             continue;
         }
-        match backup_audit(root, to, None) {
+        match backup_audit(root, to, None, accepted) {
             Ok(r) => done.push(json!({ "decision": "backup", "audit": to, "lines": r.lines, "copied": r.copied.len() })),
             Err(e) => done.push(json!({ "decision": "backup", "audit": to, "not_done": e.to_string() })),
         }

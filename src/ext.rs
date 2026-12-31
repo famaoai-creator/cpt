@@ -620,12 +620,28 @@ pub fn accept_under(
     Ok(now)
 }
 
+/// The operator's files were compared with what the person accepted, and what runs now may use
+/// them. Only [`require`] makes one. What starts a program those files declare (a worker, a
+/// matter's source, a connector cpt calls itself) takes one, so a new command that reaches it
+/// without the check does not compile.
+#[derive(Debug)]
+pub struct Accepted {
+    pending: Option<Standing>,
+}
+
+impl Accepted {
+    /// What still waits for the person's accept: only when the person themselves goes on.
+    pub fn pending(&self) -> Option<&Standing> {
+        self.pending.as_ref()
+    }
+}
+
 /// Whether what runs now may use the operator's files: always for the person at a
 /// terminal; otherwise only as accepted.
-pub fn require(root: Option<&Path>, config: &Path, state: &Path, person: bool) -> Result<Option<Standing>, crate::CptError> {
+pub fn require(root: Option<&Path>, config: &Path, state: &Path, person: bool) -> Result<Accepted, crate::CptError> {
     let s = standing(root, config, state)?;
     if s.accepted {
-        return Ok(None);
+        return Ok(Accepted { pending: None });
     }
     let what: Vec<String> = s
         .added
@@ -635,7 +651,7 @@ pub fn require(root: Option<&Path>, config: &Path, state: &Path, person: bool) -
         .chain(s.removed.iter().map(|x| format!("{x} (removed)")))
         .collect();
     if person {
-        return Ok(Some(s));
+        return Ok(Accepted { pending: Some(s) });
     }
     Err(crate::CptError::refused(format!(
         "the operator's files changed since the person accepted them ({}): nothing runs on its own until the person looks and runs cpt ext accept",

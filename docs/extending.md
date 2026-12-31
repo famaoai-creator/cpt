@@ -210,7 +210,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 
 - **固定の確認**　`cpt ext check` は不一致や読み込み失敗をエラーにし、任意の未設定（`not pinned`）と未対応（`unsupported`）を区別して知らせます。コマンドの固定は先頭のプログラムが対象です。スクリプトはシバンを付けて直接実行してください。受け入れ済みの拡張の許可がプログラムを名前だけで書いているときは、`warnings` に書き直す絶対パスを出します（終了コードは変えません）。
 - **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は <!-- governed -->`connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml`、`kits-local/`、`loops.toml`、`kit-indexes.toml`、`proof-solvers.toml`、`generation-extensions/`、`updates.toml`<!-- /governed --> です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
-  - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
+  - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。ワーカー、案件の源、cpt が自分で呼ぶコネクターは、どのコマンドから動かすときも確かめます。`cpt agreement dispose` だけは、ワーカーを動かさずに続けます。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。
 - **拡張の許可（`<config>/ext/<名前>.toml`）は、AI が案を書き、人が一語で決められます（`cpt ext propose`）。** 例えば会議の録音の許可（`media.toml` の `grants`）を、セッションが自分のコンパートメントのために書き、人は `cpt queue` で apply か reject を答えます。apply するまで、何も有効になりません。

@@ -386,9 +386,20 @@ impl Drop for Scratch {
     }
 }
 
-/// Run a source for a matter, in cpt's box, and record what it answers.
+/// Run a source for a matter, in cpt's box, and record what it answers. `_accepted`: the file
+/// that declares the source was checked.
 #[allow(clippy::too_many_arguments)]
-fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, id: &str, src: &Source, wanted: &[String]) -> Result<usize, String> {
+fn pull(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    m: &Matter,
+    id: &str,
+    src: &Source,
+    wanted: &[String],
+    _accepted: &crate::ext::Accepted,
+) -> Result<usize, String> {
     let program = PathBuf::from(&src.command[0]);
     let actual = crate::runtime::sha256_file(&program).map_err(|e| format!("source '{id}': {e}"))?;
     if !actual.eq_ignore_ascii_case(&src.sha256) {
@@ -860,50 +871,77 @@ fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str
 
 /// What entering a state does besides its work: the write it declares (`do`), asked for
 /// by cpt through the same decision as any write (inline under a live rule, else waiting).
-fn on_enter(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Process, m: &Matter) -> Result<Option<Value>, String> {
+fn on_enter(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    p: &Process,
+    m: &Matter,
+    accepted: &crate::ext::Accepted,
+) -> Result<Option<Value>, String> {
     let Some(s) = p.state.get(&m.state) else { return Ok(None) };
     let Some(tool) = s.on_enter.as_deref() else { return Ok(None) };
     if do_already_asked(root, state, c, m, tool, false)? {
         return Ok(None);
     }
     let a = s.action(tool).ok_or("do names no action")?;
-    ask_write(root, config, state, c, m, a).map(Some)
+    ask_write(root, config, state, c, m, a, accepted).map(Some)
 }
 
 /// What a matter's end does: the process's `end` write, asked for once by cpt through the
 /// same decision as any write (keyed to the matter's last stay, as a `do` is to its stay).
 /// One that answered an error is asked again once the hold it caused is lifted.
-fn on_end(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Process, m: &Matter) -> Result<Option<Value>, String> {
+fn on_end(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    p: &Process,
+    m: &Matter,
+    accepted: &crate::ext::Accepted,
+) -> Result<Option<Value>, String> {
     let Some(a) = p.end.as_ref().filter(|_| m.status != Status::Active) else { return Ok(None) };
     if do_already_asked(root, state, c, m, &a.tool, true)? {
         return Ok(None);
     }
-    ask_write(root, config, state, c, m, a).map(Some)
+    ask_write(root, config, state, c, m, a, accepted).map(Some)
 }
 
 /// Ask for a write cpt makes itself for matter `m` (`do`, `end`), its arguments filled.
-fn ask_write(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, a: &crate::process::Action) -> Result<Value, String> {
+fn ask_write(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    m: &Matter,
+    a: &crate::process::Action,
+    accepted: &crate::ext::Accepted,
+) -> Result<Value, String> {
     let tool = a.tool.as_str();
     let args = crate::process::args_filled(&a.args, &m.vars)?;
     let (conn, t) = tool.split_once(':').ok_or("an action is <connection>:<tool>")?;
     let effect = crate::act::declared(config, conn, t)?;
     let derived_from = crate::origin::of_path(root, &c.dir.join(&m.item)).unwrap_or_default();
-    let v = crate::act::request_now(crate::act::Request {
-        root,
-        config,
-        state,
-        compartment: &c.id,
-        run: None,
-        connection: conn,
-        tool: t,
-        args: &args,
-        effect,
-        matter: Some(&m.id),
-        derived_from,
-        by: &format!("matter:{}", m.id),
-        ext: None,
-        now: crate::clock::now_unix(),
-    })?;
+    let v = crate::act::request_now(
+        crate::act::Request {
+            root,
+            config,
+            state,
+            compartment: &c.id,
+            run: None,
+            connection: conn,
+            tool: t,
+            args: &args,
+            effect,
+            matter: Some(&m.id),
+            derived_from,
+            by: &format!("matter:{}", m.id),
+            ext: None,
+            now: crate::clock::now_unix(),
+        },
+        accepted,
+    )?;
     Ok(v)
 }
 
@@ -1002,8 +1040,9 @@ fn pull_logged(
     sid: &str,
     src: &Source,
     wanted: &[String],
+    accepted: &crate::ext::Accepted,
 ) -> Result<Result<usize, String>, String> {
-    let r = pull(root, config, state, c, m, sid, src, wanted);
+    let r = pull(root, config, state, c, m, sid, src, wanted, accepted);
     audit::append(
         root,
         &json!({ "tool": "cpt matter", "access": "matter-source", "allowed": r.is_ok(), "compartment": c.id.as_str(),
@@ -1030,6 +1069,7 @@ fn lift_ended(
     pulled: &mut BTreeMap<String, i64>,
     now: i64,
     seen: &mut Folded,
+    accepted: &crate::ext::Accepted,
 ) -> Result<(), String> {
     let m = seen.one(root, &c.id, id)?.ok_or("a matter left the log")?;
     let Some(l) = p.state.get(&m.state).and_then(|s| s.lift.as_ref()) else { return Ok(()) };
@@ -1044,7 +1084,7 @@ fn lift_ended(
         return Ok(());
     }
     let before = m.facts.iter().map(|f| f.seq).max().unwrap_or(0);
-    pull_logged(root, config, state, c, &m, &sid, &src, std::slice::from_ref(&l.fact))??;
+    pull_logged(root, config, state, c, &m, &sid, &src, std::slice::from_ref(&l.fact), accepted)??;
     let m = seen.one(root, &c.id, id)?.ok_or("a matter left the log")?;
     if m.facts.iter().any(|f| f.seq > before && f.name == l.fact && cpt_work::matter::matches(&m, &l.is, &f.value)) {
         let is = serde_json::to_string(&l.is).unwrap_or_default();
@@ -1055,7 +1095,7 @@ fn lift_ended(
 
 /// One pass over every compartment's matters: open matters for new items, ask sources,
 /// pass edges whose causes are recorded, hold what overstays. What it did, as JSON.
-pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value, String> {
+pub fn tick(root: &Path, config: &Path, state: &Path, now: i64, accepted: &crate::ext::Accepted) -> Result<Value, String> {
     let mut out = Vec::new();
     for (dir, e) in crate::intake::broken_labels(root) {
         out.push(json!({ "compartment": dir, "label_error": e, "error": "a label that parses" }));
@@ -1063,7 +1103,7 @@ pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value,
     let srcs = sources(config);
     for c in crate::intake::compartments(root)? {
         for name in c.label.process.keys() {
-            let r = tick_one(root, config, state, &c, name, srcs.as_ref().map_err(Clone::clone), now);
+            let r = tick_one(root, config, state, &c, name, srcs.as_ref().map_err(Clone::clone), now, accepted);
             out.push(match r {
                 Ok(v) => v,
                 Err(e) => json!({ "compartment": c.id.as_str(), "process": name, "error": e }),
@@ -1073,6 +1113,7 @@ pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value,
     Ok(json!(out))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tick_one(
     root: &Path,
     config: &Path,
@@ -1081,6 +1122,7 @@ fn tick_one(
     name: &str,
     srcs: Result<&BTreeMap<String, Source>, String>,
     now: i64,
+    accepted: &crate::ext::Accepted,
 ) -> Result<Value, String> {
     let (p, sha) = declaration(config, c, name)?;
     if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("process:{}/{name}", c.id)])? {
@@ -1118,7 +1160,7 @@ fn tick_one(
         if let Err(e) = enter(root, c, &p, &m, None) {
             errors.push(json!({ "matter": id, "error": e }));
         }
-        match on_enter(root, config, state, c, &p, &m) {
+        match on_enter(root, config, state, c, &p, &m, accepted) {
             Ok(Some(v)) => did.push(json!({ "matter": id, "do": v })),
             Ok(None) => {}
             Err(e) => {
@@ -1136,7 +1178,7 @@ fn tick_one(
         if let Some(h) = crate::autonomy::held(state, &scopes(&c.id, name, &id))? {
             // A hold cpt put for an error that has ended since is lifted (the state's `lift`);
             // the matter goes on at the next tick.
-            if let Err(e) = lift_ended(root, config, state, c, &p, &id, &h, srcs.clone(), &mut pulled, now, &mut seen) {
+            if let Err(e) = lift_ended(root, config, state, c, &p, &id, &h, srcs.clone(), &mut pulled, now, &mut seen, accepted) {
                 errors.push(json!({ "matter": id, "error": e }));
             }
             continue;
@@ -1154,7 +1196,7 @@ fn tick_one(
             errors.push(json!({ "matter": id, "error": reason }));
             continue;
         }
-        match on_enter(root, config, state, c, &p, &m) {
+        match on_enter(root, config, state, c, &p, &m, accepted) {
             Ok(Some(v)) => did.push(json!({ "matter": id, "do": v })),
             Ok(None) => {}
             Err(e) => {
@@ -1186,7 +1228,7 @@ fn tick_one(
             if !due(c, &src, &mut pulled, format!("{id}/{sid}"), now)? {
                 continue;
             }
-            if let Err(e) = pull_logged(root, config, state, c, &m, &sid, &src, &wanted)? {
+            if let Err(e) = pull_logged(root, config, state, c, &m, &sid, &src, &wanted, accepted)? {
                 errors.push(json!({ "matter": id, "source": sid, "error": e }));
             }
         }
@@ -1247,7 +1289,7 @@ fn tick_one(
                 errors.push(json!({ "matter": id, "error": err }));
                 break;
             }
-            match on_enter(root, config, state, c, &p, &m) {
+            match on_enter(root, config, state, c, &p, &m, accepted) {
                 Ok(Some(v)) => did.push(json!({ "matter": id, "do": v })),
                 Ok(None) => {}
                 Err(err) => {
@@ -1272,7 +1314,7 @@ fn tick_one(
                 errors.push(json!({ "matter": m.id, "error": reason }));
                 continue;
             }
-            match on_end(root, config, state, c, &p, &m) {
+            match on_end(root, config, state, c, &p, &m, accepted) {
                 Ok(Some(v)) => did.push(json!({ "matter": m.id, "end": v })),
                 Ok(None) => {}
                 Err(e) => {
@@ -1292,7 +1334,17 @@ fn tick_one(
 
 /// A person moves a matter along an edge declared for a person.
 #[allow(clippy::too_many_arguments)]
-pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Compartment, matter: &str, to: &str, reason: &str, by: &str) -> Result<(), crate::CptError> {
+pub fn person_move(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    matter: &str,
+    to: &str,
+    reason: &str,
+    by: &str,
+    accepted: &crate::ext::Accepted,
+) -> Result<(), crate::CptError> {
     let _l = lock(state, &c.id)?;
     let ms = load(root, &c.id)?;
     let m = ms.get(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {}", c.id)))?;
@@ -1314,7 +1366,7 @@ pub fn person_move(root: &Path, config: &Path, state: &Path, c: &Compartment, ma
     )?;
     let m = load(root, &c.id)?.remove(matter).ok_or("a matter left the log")?;
     enter(root, c, &p, &m, e.note.as_deref())?;
-    on_enter(root, config, state, c, &p, &m)?;
+    on_enter(root, config, state, c, &p, &m, accepted)?;
     Ok(())
 }
 

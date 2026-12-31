@@ -354,7 +354,9 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         if no_run || compartment.is_some() {
             return serde_json::Value::Null;
         }
-        autonomy_tick(&root).unwrap_or_else(|e| json!({ "error": e.message }))
+        // Checked again: the sources and agents of this round ran since its start.
+        let tick = || autonomy_tick(&root, &cpt::ext::require(Some(&root), &config_folder()?, &state, person(env_session))?);
+        tick().unwrap_or_else(|e| json!({ "error": e.message }))
     };
     match words.as_slice() {
         ["status"] | [] => print_json("cpt.intake-status/1", &json!(cpt::intake::status(&root, &state, now)?)),
@@ -399,7 +401,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             cpt::interrupt::listen();
             loop {
                 let gate = match &config {
-                    Some(c) => cpt::ext::require(Some(&root), c, &state, at_terminal).map_err(|e| e.to_string()),
+                    Some(c) => cpt::ext::require(Some(&root), c, &state, at_terminal).map(|a| a.pending().cloned()).map_err(|e| e.to_string()),
                     None => Ok(None),
                 };
                 if let Ok(standing) = &gate {
@@ -761,7 +763,7 @@ fn terminal_watch_warns_again_on_a_new_edit_or_after_acceptance() {
     let mut warned = None;
     let mut notice = || {
         let s = cpt::ext::require(None, &config, &state, true).unwrap();
-        watch_notice(&mut warned, s.as_ref()).is_some()
+        watch_notice(&mut warned, s.pending()).is_some()
     };
     fs::write(&file, "# baseline").unwrap();
     assert!(!notice());

@@ -527,16 +527,17 @@ pub struct Packed {
 /// Make the generation `p` plans, in its place, record it, and remove what the place's
 /// `keep` no longer keeps. Holds the compartment's label lock (as a close and a disposal
 /// do): the agreements' terms are read again under it, so a generation never holds an
-/// agreement that has ended, and a disposal after it reaches it.
-pub fn pack(root: &Path, p: &Plan, by: &str) -> Result<Packed, crate::CptError> {
+/// agreement that has ended, and a disposal after it reaches it. `accepted`: `backup.toml`,
+/// which declares the worker that carries it on, was checked.
+pub fn pack(root: &Path, p: &Plan, by: &str, accepted: &crate::ext::Accepted) -> Result<Packed, crate::CptError> {
     let _lock = crate::label::lock(root, p.compartment.as_str())?;
-    pack_held(root, p, by, false)
+    pack_held(root, p, by, false, accepted)
 }
 
 /// [`pack`], with the label lock already held by the caller. `for_restore`: a restore
 /// backing up what it replaces, whatever the compartment's status; it removes no older
 /// generation (the one being restored among them): the next backup does.
-pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool) -> Result<Packed, crate::CptError> {
+pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool, accepted: &crate::ext::Accepted) -> Result<Packed, crate::CptError> {
     crate::work::publication::ready(root, &p.compartment)?;
     let dir = crate::life::folder_of(root, &p.compartment)?;
     let label = crate::life::read_label(&dir)?;
@@ -605,7 +606,7 @@ pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool) -> R
             &json!({ "tool": "cpt backup", "access": "backup", "event": "backup-put", "allowed": true, "compartment": p.compartment,
                      "to": p.to, "id": id, "put": name, "parts": parts, "by": by }),
         )?;
-        let r = crate::put::put(name, w, p.compartment.as_str(), &id, &fin, &manifest_sha256, &parts);
+        let r = crate::put::put(name, w, p.compartment.as_str(), &id, &fin, &manifest_sha256, &parts, accepted);
         crate::audit::append(
             root,
             &json!({ "tool": "cpt backup", "access": "backup", "event": "backup-put-done", "allowed": r.is_ok(), "compartment": p.compartment,
@@ -789,11 +790,17 @@ pub struct PartsRemoved {
 
 /// Remove agreement `agreement`'s part from every generation of compartment `c` (its
 /// disposal reaching the backups), each recorded before it goes; then from what workers
-/// were handed (the operator's workers in `config`), each recorded once the worker confirms.
+/// were handed (the operator's workers in `workers_of`, checked), each recorded once the worker confirms.
 /// A generation whose place is not there now (a disk not mounted), or whose worker does not
 /// confirm, is not reached and is tried again by the next disposal. Under the label lock,
 /// as a backup is made.
-pub fn remove_part(root: &Path, config: Option<&Path>, c: &CompartmentId, agreement: &str, by: &str) -> Result<PartsRemoved, String> {
+pub fn remove_part(
+    root: &Path,
+    workers_of: Option<(&Path, &crate::ext::Accepted)>,
+    c: &CompartmentId,
+    agreement: &str,
+    by: &str,
+) -> Result<PartsRemoved, String> {
     let _lock = crate::label::lock(root, c.as_str())?;
     let mut out = PartsRemoved::default();
     for (gen, path, dir) in holding(root, c, agreement)? {
@@ -817,14 +824,13 @@ pub fn remove_part(root: &Path, config: Option<&Path>, c: &CompartmentId, agreem
     if held.is_empty() {
         return Ok(out);
     }
-    let known = match config {
-        Some(config) => workers(config),
-        None => Err("no operator's folder to find its worker in".to_owned()),
-    };
+    let known = workers_of
+        .ok_or_else(|| "its worker is not used now: there is no operator's folder, or its files wait for cpt ext accept".to_owned())
+        .and_then(|(config, accepted)| Ok((workers(config)?, accepted)));
     for h in held {
-        let r = known.as_ref().map_err(String::clone).and_then(|ws| {
+        let r = known.as_ref().map_err(String::clone).and_then(|(ws, accepted)| {
             let w = ws.get(&h.put).ok_or_else(|| format!("the operator declares no [put.{}] now", h.put))?;
-            crate::put::remove(&h.put, w, c.as_str(), &h.id, Some(&crate::put::PartRef { dir: h.dir.clone(), agreement: Some(agreement.to_owned()) }))
+            crate::put::remove(&h.put, w, c.as_str(), &h.id, Some(&crate::put::PartRef { dir: h.dir.clone(), agreement: Some(agreement.to_owned()) }), accepted)
         });
         match r {
             Ok(()) => {

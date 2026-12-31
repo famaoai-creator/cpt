@@ -696,13 +696,16 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
                 crate::autonomy::person_decided(state, &["act"], &subject, "withdraw", by)?;
                 return Ok(json!({ "act": aid, "withdrawn": true }));
             }
+            // Rules answer sessions' questions only, so a decision's answer is the person's own, who
+            // goes on: at the terminal, or on a channel a poll read once it was checked itself.
+            let accepted = crate::ext::require(Some(root), config, state, true)?;
             // One its matter left behind is closed: there is nothing left to decide.
             let e = crate::act::load(root, &q.compartment, aid)?;
             if let Some(why) = crate::act::close_if_left(root, state, &e, now)? {
                 return Err(crate::CptError::refused(format!("action {aid} is not made: {why} (it is closed)")));
             }
             crate::autonomy::person_decided(state, &["act"], &subject, e.effect.word(), by)?;
-            let answer = crate::act::deliver(root, config, state, &q.compartment, aid, by, now);
+            let answer = crate::act::deliver(root, config, state, &q.compartment, aid, by, now, &accepted);
             Ok(json!({ "act": aid, "outcome": crate::act::outcome_of(&answer), "error": answer.as_ref().err() }))
         }
         "filter" => {

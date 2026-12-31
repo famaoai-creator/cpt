@@ -129,7 +129,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
         }
         ["tick", dir @ ..] if dir.len() <= 1 => {
             let root = root_of(dir.first().copied(), cwd)?;
-            print_json("cpt.autonomy-tick/1", &autonomy_tick(&root)?);
+            print_json("cpt.autonomy-tick/1", &autonomy_tick(&root, &files_accepted(Some(&root), &config, &state, env_session)?)?);
         }
         ["propose"] => {
             // Rules for the person's policy, which waits for their apply or reject in the queue.
@@ -276,7 +276,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
 /// agreements left, prune sealed log segments past a rule's keep_days, tell of and close
 /// compartments past their until. Only rules decide
 /// here, even when a person runs it.
-pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> {
+pub(crate) fn autonomy_tick(root: &Path, accepted: &cpt::ext::Accepted) -> Result<serde_json::Value, CptError> {
     let config = config_folder()?;
     let state = state_folder()?;
     let policy = cpt::autonomy::load(&config)?;
@@ -301,7 +301,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
             match by_rule("dispose", &a, root, None) {
                 Ok(by) => {
                     cpt::usage::settle(root, &config, &state, None).map_err(|e| format!("usage could not be recorded first, so nothing is deleted: {e}"))?;
-                    let d = cpt::dispose::dispose(root, Some(&config), &ag.id, &today, &by)?;
+                    let d = cpt::dispose::dispose(root, Some((&config, accepted)), &ag.id, &today, &by)?;
                     done.push(json!({ "decision": "dispose", "agreement": ag.id, "by": by, "result": d }));
                 }
                 Err(e) => done.push(json!({ "decision": "dispose", "agreement": ag.id, "not_done": e.to_string() })),
@@ -389,15 +389,15 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
     })?;
     // Backups whose every has passed, by backup rules (after the closes: a closed one is not
     // backed up again).
-    match backups_tick(root, &policy, cpt::clock::now_unix()) {
+    match backups_tick(root, &policy, cpt::clock::now_unix(), accepted) {
         Ok(b) => done.extend(b),
         Err(e) => done.push(json!({ "decision": "backup", "error": e.to_string() })),
     }
     let flows = flows_tick(root, &config, &state, &policy)?;
     // The keys' records, where rules read them (key_record, context.keys_weakest).
     cpt::judgment::refresh(root, &state)?;
-    let acts = acts_tick(root, &config, &state)?;
-    let matters = cpt::matter::tick(root, &config, &state, cpt::clock::now_unix())?;
+    let acts = acts_tick(root, &config, &state, accepted)?;
+    let matters = cpt::matter::tick(root, &config, &state, cpt::clock::now_unix(), accepted)?;
     // Deliveries left waiting (a hold since lifted, a rule written later) that a live
     // review_delivered rule takes now: as `cpt work review --auto` would, without anyone running it.
     match cpt::handoff::review_delivered_by_rules(root, &state, &policy) {

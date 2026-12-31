@@ -560,8 +560,9 @@ fn put(dir: &Path, target: &Path, bytes: &[u8], overwrite: bool) -> Result<bool,
 
 /// Restore what `p` plans, decided by `by`. Under the label lock of the compartment it goes
 /// into, the plan is made again and must be the same; no session may run there. `config`:
-/// the operator's folder, for the secrets' names of what `--replace` backs up first.
-pub fn restore(root: &Path, folders: crate::backup::Folders, p: &Plan, by: &str) -> Result<Restored, crate::CptError> {
+/// the operator's folder, for the secrets' names of what `--replace` backs up first; that
+/// backup may go through the operator's worker, so `--replace` needs their files `accepted`.
+pub fn restore(root: &Path, folders: crate::backup::Folders, p: &Plan, by: &str, accepted: Option<&crate::ext::Accepted>) -> Result<Restored, crate::CptError> {
     let mode = match p.mode {
         "as" => Mode::As(p.into.clone()),
         "missing" => Mode::Missing,
@@ -605,8 +606,10 @@ pub fn restore(root: &Path, folders: crate::backup::Folders, p: &Plan, by: &str)
             crate::life::new_compartment(parent, n, by)?;
         }
         Mode::Replace => {
+            let accepted = accepted
+                .ok_or_else(|| crate::CptError::refused("--replace backs up first, with the operator's files as accepted: check them (cpt ext status)"))?;
             let before = crate::backup::plan_before_restore(root, folders, &p.compartment, &p.to, &today)?;
-            out.before = Some(crate::backup::pack_held(root, &before, by, true)?.id);
+            out.before = Some(crate::backup::pack_held(root, &before, by, true, accepted)?.id);
         }
         Mode::Missing => {}
     }

@@ -832,11 +832,18 @@ pub struct Launcher {
     pub state: Option<PathBuf>,
     /// Set for a member started by a directing session.
     pub delegated_by: Option<String>,
+    /// The person at a terminal runs this: they go on while the operator's files wait for
+    /// their accept (see [`crate::ext::require`]).
+    pub person: bool,
 }
 
 impl crate::handoff::Agent for Launcher {
     fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext_ref: &str) -> crate::work::Handed {
         self.ask_tracked(dir, role, resume, task, ext_ref).0
+    }
+
+    fn act(&self, root: &Path, state: &Path, c: &crate::intake::Compartment, matter: &str, tool: &str, args: &Value) -> Result<Value, String> {
+        crate::handoff::own_write(root, state, c, matter, tool, args, self.person)
     }
 }
 

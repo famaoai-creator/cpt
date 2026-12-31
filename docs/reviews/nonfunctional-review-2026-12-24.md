@@ -547,6 +547,6 @@ OPS-3 と同じ根です。拒否の文言は「audit log unavailable, so the ca
 ### 対応の中で見つかったこと
 
 - **依存の脆弱性**: 足した検査は、修正版のある脆弱性を 4 件報告します（`serde_json` 1.0.154 の 3 件、`libsqlite3-sys` 0.30.1 の 1 件）。`Cargo.lock` は変えていません。
-- **`governed` に入っていない可能性のあるコマンド**: 運用者のファイルが指すプログラムを、拡張の受け入れを確かめずに動かす経路があり得ます（`act deliver`、`matter tick`、`backup pack`、`kit fetch`、`cpt mcp` など）。コードを読んだだけの手がかりで、確かめていません。権限の変更になるので直していません。
+- **`governed` に入っていない可能性のあるコマンド**: 運用者のファイルが指すプログラムを、拡張の受け入れを確かめずに動かす経路があり得ます（`act deliver`、`matter tick`、`backup pack`、`kit fetch`、`cpt mcp` など）。コードを読んだだけの手がかりで、確かめていません。権限の変更になるので直していません。（2026-12-31 追記：`kit search` で再現し、直しました。[変更](../changes/declared-programs-need-accepted-files.md)）
 - **tick の走査**: フォルダが 20,000 あると、`cpt autonomy tick` はデバッグビルドで約 28 秒かかります。1 回の tick がツリーを何度も走査するためです。
 - **`CPT_LOG` はセッションに渡りません**: セッションの中の hook とブリッジは、まだ詳細を出せません。渡すとセッションの環境が変わるので、判断が要ります。

@@ -23,7 +23,7 @@ fn id(s: &str) -> CompartmentId {
 /// Plan and restore generation `g` by `mode`, as the person.
 fn run(t: &T, g: &str, mode: Mode) -> Result<restore::Restored, CptError> {
     let p = restore::plan(&t.root, t.folders(), g, &mode, &day(0))?;
-    restore::restore(&t.root, t.folders(), &p, "person:me")
+    restore::restore(&t.root, t.folders(), &p, "person:me", Some(&t.accepted()))
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn a_closed_compartment_opens_again_only_by_replace() {
     assert!(e.to_string().contains("only a person does") && e.to_string().contains("--replace"), "{e}");
     let p = restore::plan(&t.root, t.folders(), &g, &Mode::Replace, &day(0)).unwrap();
     assert!(p.reopens);
-    let r = restore::restore(&t.root, t.folders(), &p, "person:me").unwrap();
+    let r = restore::restore(&t.root, t.folders(), &p, "person:me", Some(&t.accepted())).unwrap();
     assert!(r.reopened && r.before.is_some(), "{r:?}");
     assert_eq!(fs::read_to_string(t.root.join("a/work/draft.md")).unwrap(), "a draft");
     let l = Label::parse(&fs::read_to_string(t.root.join("a/.label.toml")).unwrap()).unwrap();
@@ -179,7 +179,7 @@ fn restoring_a_label_past_its_until_leaves_it_past_it() {
     assert_eq!(p.until.as_deref(), Some(until.as_str()));
     assert_ne!(p.phase, expiry::Phase::Open, "the clock does not go back");
     assert_eq!(serde_json::to_value(&p).unwrap()["phase"], "ended", "the plan names the phase in lowercase");
-    let r = restore::restore(&t.root, t.folders(), &p, "person:me").unwrap();
+    let r = restore::restore(&t.root, t.folders(), &p, "person:me", Some(&t.accepted())).unwrap();
     assert_eq!(serde_json::to_value(&r).unwrap()["phase"], "ended", "so does what it did");
     assert!(clock::today(&t.root).unwrap() >= today);
 }
@@ -211,7 +211,7 @@ fn a_move_to_a_new_tree_takes_the_audit_log_then_the_compartment_with_its_origin
     assert!(e.to_string().contains("--as company-a"), "{e}");
     let p = restore::plan(&new, t.folders(), &g, &Mode::As(T::a()), &day(0)).unwrap();
     assert!(p.refused.is_empty(), "{:?}", p.refused);
-    let r = restore::restore(&new, t.folders(), &p, "person:me").unwrap();
+    let r = restore::restore(&new, t.folders(), &p, "person:me", Some(&t.accepted())).unwrap();
     assert!(r.placed.contains(&"work/answer.md".to_owned()));
     let answer = new.join("company-a/work/answer.md");
     assert_eq!(fs::read_to_string(&answer).unwrap(), "built on B's price");
@@ -272,7 +272,7 @@ fn a_conversation_under_an_agreement_goes_back_tagged_as_it_was() {
     let p = restore::plan(&t.root, t.folders(), &g, &Mode::Missing, &day(0)).unwrap();
     let x = p.place.iter().find(|x| x.path == "projects/-work-a/conv-1234abcd.jsonl").expect("it goes back");
     assert_eq!((x.agreement.as_deref(), x.agent.as_deref(), x.how), (Some(NDA), Some("claude"), How::New));
-    restore::restore(&t.root, t.folders(), &p, "person:me").unwrap();
+    restore::restore(&t.root, t.folders(), &p, "person:me", Some(&t.accepted())).unwrap();
     assert!(conv.is_file());
     let tags = origin::of_path(&t.root, &conv).unwrap();
     assert!(tags.iter().any(|s| s.agreement == NDA), "{tags:?}");
