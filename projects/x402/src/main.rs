@@ -5,6 +5,7 @@
 //! ```text
 //! cpt-x402 serve --offers <file> --out <dir>     the connector (MCP on stdio); the wallet's key in CPT_X402_KEY
 //! cpt-x402 quote --offers <file> <offer>         what a payment request for the offer would say now; pays nothing
+//! cpt-x402 address                               the account of the key in CPT_X402_KEY, to put tokens in
 //! ```
 mod evm;
 mod offers;
@@ -18,7 +19,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cpt-x402 serve --offers <file> --out <dir> | cpt-x402 quote --offers <file> <offer>";
+const USAGE: &str = "usage: cpt-x402 serve --offers <file> --out <dir> | cpt-x402 quote --offers <file> <offer> | cpt-x402 address";
 
 fn tools() -> Vec<Value> {
     let item = json!({ "type": "object", "additionalProperties": false, "required": ["payee", "bill", "amount"],
@@ -36,14 +37,32 @@ fn tools() -> Vec<Value> {
     })]
 }
 
+fn key() -> Result<evm::Key, String> {
+    let key = std::env::var("CPT_X402_KEY").map_err(|_| "no wallet key (CPT_X402_KEY, from the compartment's secret box)")?;
+    evm::Key::parse(key.trim()).ok_or_else(|| "CPT_X402_KEY is not a private key (32 bytes of hex)".into())
+}
+
+/// Prints an answer, or the reason there is none.
+fn say(said: Result<String, String>) -> ExitCode {
+    match said {
+        Ok(v) => {
+            println!("{v}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("cpt-x402: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// Its settings are read once. While they are wrong, every call says so and pays nothing.
 fn buyer(offers: &str, out: &str) -> Result<Buyer, String> {
     let out = PathBuf::from(out);
     if !out.is_absolute() {
         return Err("--out is an absolute path".into());
     }
-    let key = std::env::var("CPT_X402_KEY").map_err(|_| "no wallet key (CPT_X402_KEY, from the compartment's secret box)")?;
-    let key = evm::Key::parse(key.trim()).ok_or("CPT_X402_KEY is not a private key (32 bytes of hex)")?;
+    let key = key()?;
     Ok(Buyer { offers: Offers::load(Path::new(offers))?, key, out })
 }
 
@@ -62,18 +81,10 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["quote", "--offers", file, offer] => {
-            let said = Offers::load(Path::new(file)).and_then(|all| pay::quote(all.named(offer).ok_or("no_such_offer")?).map_err(str::to_owned));
-            match said {
-                Ok(v) => {
-                    println!("{v}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("cpt-x402: {e}");
-                    ExitCode::from(1)
-                }
-            }
+            let offers = Offers::load(Path::new(file));
+            say(offers.and_then(|all| Ok(pay::quote(all.named(offer).ok_or("no_such_offer")?)?.to_string())))
         }
+        ["address"] => say(key().map(|k| k.address().to_string())),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
