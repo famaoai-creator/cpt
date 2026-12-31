@@ -8,7 +8,8 @@ import json
 from pathlib import Path
 import sys
 
-from cpt_client import Cpt, run
+sys.dont_write_bytecode = True
+from cpt_client import Cpt, run  # noqa: E402
 
 SCHEMA = "cpt.deliverable-render/1"
 TARGETS = {"pptx", "docx", "xlsx", "pdf"}

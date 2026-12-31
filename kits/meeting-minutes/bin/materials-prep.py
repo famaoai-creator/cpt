@@ -47,6 +47,7 @@ import re
 import sys
 
 # cpt's conventions and the one way to call it (cpt_client.py, next to this one).
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpt_client import Cpt, CptError, fail, run  # noqa: E402
 

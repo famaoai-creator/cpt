@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "report-writing"
-version = 2
+version = 3
 description = "Report writing: a brief dropped in inbox/briefs/ (what the document is for, who reads it, the facts and the sources it cites in inbox/sources/) opens one report Work; the writer drafts a structured Markdown document from the brief and sources only, citing a source for every number and claim, the checker reviews it against the compartment's report style, report-lint checks what a program can decide, and render-report turns the accepted document into self-contained HTML with the compartment's design. The person's review rounds (inbox/reviews/) rework the same report Work."
 # Go to common/knowledge/skills/<name>: every compartment's sessions get them.
 skills = ["skills/report-writer", "skills/report-check"]

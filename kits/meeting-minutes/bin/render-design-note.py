@@ -8,8 +8,9 @@ import json
 from pathlib import Path
 import sys
 
-from brand import load_brand
-from cpt_client import run
+sys.dont_write_bytecode = True
+from brand import load_brand  # noqa: E402
+from cpt_client import run  # noqa: E402
 
 
 def code(text):

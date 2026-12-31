@@ -475,10 +475,9 @@ fn old_installed_kit_keeps_its_source_and_still_refuses_a_collision() {
     t.labels(&[("a", ""), ("common", "")]);
     let dir = t.config.join("kits/deliverable-factory");
     fs::create_dir_all(&dir).unwrap();
-    let old = fs::read_to_string(repo().join("kits/deliverable-factory/kit.toml"))
-        .unwrap()
-        .replace("version = 3", "version = 1")
-        .replace("deliverable-briefs", "briefs");
+    let now = fs::read_to_string(repo().join("kits/deliverable-factory/kit.toml")).unwrap();
+    let version = now.lines().find(|l| l.starts_with("version = ")).unwrap();
+    let old = now.replacen(version, "version = 1", 1).replace("deliverable-briefs", "briefs");
     fs::write(dir.join("kit.toml"), old).unwrap();
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     let (_, p, e) = cpt_do(&t, true, &["提案書を作って"]);

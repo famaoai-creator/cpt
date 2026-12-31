@@ -25,7 +25,8 @@ import os
 import re
 import sys
 
-from cpt_client import Cpt, CptError, run
+sys.dont_write_bytecode = True
+from cpt_client import Cpt, CptError, run  # noqa: E402
 
 SCHEMA = "cpt.correction-flags/1"
 EXT = "knowledge-factory"
