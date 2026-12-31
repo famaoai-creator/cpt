@@ -41,7 +41,9 @@ class Payment(unittest.TestCase):
                         'args = ["bridge", "--tax-payment", "--mailbox", ' + json.dumps(str(mailbox)) + ']\n'
                         'effects = { "bridge_tax_payment" = "irreversible" }\n')
             env = {k: v for k, v in os.environ.items() if not k.startswith("CPT_")}
-            env.update(CPT_CONFIG_DIR=str(config), CPT_STATE_DIR=str(base / "state"))
+            # Even a credential-free connector opens the secret store. Use only
+            # the temporary tree on every platform, including headless Linux.
+            env.update(CPT_CONFIG_DIR=str(config), CPT_STATE_DIR=str(base / "state"), CPT_SECRET_BACKEND="file")
             bill = dict(agency="00000", number="00000000001", category="000")
             quote = dict(document_sha256="a"*64, tax_yen=12000, fee_yen=123, total_yen=12123)
 
