@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "action-tracker"
-version = 1
+version = 2
 description = "Action tracking: actions-ledger (outside sessions) reads the compartment's accepted minutes (宿題 table, 未決事項 list) into a ledger by the compartment's cpt.action-policy definition, never deleting an item and closing one only by the policy's rule or a person's mark; before the next meeting of a series it puts one follow-up bundle (overdue, due soon, open, 期限不明, open questions, closed since the last follow-up) in inbox/followups/, which opens one follow-up Work; the writer drafts the pre-meeting brief from the bundle alone and the checker reviews it. Pairs with meeting-minutes but does not need it installed."
 # Go to common/knowledge/skills/<name>: every compartment's sessions get them.
 skills = ["skills/followup-writer", "skills/followup-check"]

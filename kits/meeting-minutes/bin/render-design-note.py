@@ -2,12 +2,13 @@
 """Export a cpt.design/1 definition as a DESIGN.md reference note."""
 
 import argparse
+import hashlib
 import html
 import json
 from pathlib import Path
 import sys
 
-from brand import digest, load_brand
+from brand import load_brand
 from cpt_client import run
 
 
@@ -64,7 +65,7 @@ def main(argv):
     data = ("\n".join(note) + "\n").encode()
     args.out.write_bytes(data)
     print(json.dumps({"schema": "cpt.design-note/1", "out": str(args.out),
-                      "sha256": digest(data), **brand.report()}, ensure_ascii=False))
+                      "sha256": hashlib.sha256(data).hexdigest(), **brand.report()}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

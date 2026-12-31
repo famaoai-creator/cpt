@@ -7,14 +7,11 @@ calling cpt) are cpt_client's (cpt_client.py, next to this one: a copy of
 crates/cpt-client/python/cpt_client.py).
 """
 
-import json
 import re
 
-from cpt_client import fail
+from cpt_client import fail, load_def
 
 PLAN = "cpt.digest-plan/1"
-# The most of a definition read: cpt def show's JSON carries the text and the content.
-MAX_DEF = 1024 * 1024
 # The most a bundle may be: cpt intake put places at most 256 KiB; leave room for the header.
 MAX_BUNDLE = 240 * 1024
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
@@ -30,21 +27,6 @@ DIGESTS = "digests"
 ITEM_HEAD = re.compile(r"^## \[item: ([a-z0-9][a-z0-9_-]{0,62})/([^\]\s/]+)\]\s*$")
 FIELD = re.compile(r"^- ([a-z0-9_]+): (.*)$")
 FENCE = re.compile(r"^(~{4,})(?:text)?\s*$")
-
-
-def read_text(path, limit, what):
-    """The text of file `path` (UTF-8, at most `limit` bytes); else an error naming `what`."""
-    try:
-        with open(path, "rb") as f:
-            raw = f.read(limit + 1)
-    except OSError as e:
-        fail(f"{path}: {e}")
-    if len(raw) > limit:
-        fail(f"{path}: {what} is at most {limit // 1024} KiB")
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError as e:
-        fail(f"{path}: {what} is not UTF-8 ({e.reason} at byte {e.start})")
 
 
 def _int(content, key, default, low, high):
@@ -65,19 +47,7 @@ def load_plan(path, compartment=None):
     """The checked plan in file `path`, which holds `cpt def show <c> cpt.digest-plan/1 <name>`'s
     answer (cpt.def-show/1). The definition's TOML file itself is refused: a program uses only
     what cpt checked and shows."""
-    how = f" (cpt def show <c> {PLAN} <name> > file)"
-    text = read_text(path, MAX_DEF, f"a {PLAN} definition")
-    try:
-        shown = json.loads(text)
-    except json.JSONDecodeError as e:
-        fail(f"{path}: not JSON ({e}); expected cpt def show's answer{how}")
-    if not isinstance(shown, dict) or shown.get("schema") != "cpt.def-show/1":
-        fail(f"{path}: expected cpt def show's answer{how}")
-    if compartment is not None and shown.get("compartment") != compartment:
-        fail(f"{path}: the plan is compartment {shown.get('compartment')!r}'s, not {compartment!r}")
-    c = shown.get("content")
-    if not isinstance(c, dict) or c.get("schema") != PLAN:
-        fail(f"{path}: expected a {PLAN} definition{how}")
+    c = load_def(path, PLAN, compartment)
     name = c.get("name")
     if not isinstance(name, str) or not IDENTIFIER.fullmatch(name):
         fail("the plan's name: lowercase letters, digits, '-' and '_', at most 63")

@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "business-plan"
-version = 1
+version = 2
 description = "Business planning for a business of one: notes dropped in inbox/plans open one planning Work; the writer drafts the plan (who buys, what, how they hear of it, this month's actions, how it is paid for) and its assumptions, each with a reason and whether it is known or guessed; forecast.py, outside sessions, does every sum: monthly cash, the month it is lowest, what is short with and without a loan, break-even. Applying for a loan or publishing anything stays with the person."
 skills = ["skills/plan-writer", "skills/plan-check"]
 programs = ["bin/cpt_client.py", "bin/forecast.py"]

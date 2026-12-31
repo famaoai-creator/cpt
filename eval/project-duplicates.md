@@ -10,7 +10,7 @@
 | Box と Browser（1組） | MCP の入出力。エラーや上限の契約を照合してから切り出す |
 | Desk と Playground、Companion と Ops（各1組） | 表示・設定の短い一致。プロジェクト固有の文言や設定の意味を確認する |
 
-配布する Python クライアントには [正本](../crates/cpt-client/python/cpt_client.py) があり、[境界テスト](../tests/boundaries.rs)でバイト一致を検査します。
+配布する Python の部品には [正本](../crates/cpt-client/python/) があり、[境界テスト](../tests/boundaries.rs)でバイト一致を検査します。
 
 ## 一覧の比較
 

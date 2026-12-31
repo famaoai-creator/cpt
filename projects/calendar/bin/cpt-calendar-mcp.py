@@ -29,9 +29,13 @@ try:
 except ImportError:  # Python before 3.9 is not supported by the connector's environments.
     ZoneInfo = None
 
+# The MCP side (cpt_connector.py), next to this one. No bytecode is written beside it.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cpt_connector import failure, serve, text, unknown_tool  # noqa: E402
+
 MAX_BODY = 1024 * 1024
 MAX_EVENTS = 100
-MAX_MESSAGE = 1024 * 1024
 SCHEMA = "cpt.calendar-events/1"
 TRANSPORT = os.environ.get("CALENDAR_TRANSPORT", "fixture")
 FIXTURE = os.environ.get("CALENDAR_FIXTURE", "")
@@ -53,16 +57,6 @@ class Refused(ValueError):
     def __init__(self, code):
         super().__init__(f"calendar service answered HTTP {code}")
         self.code = code
-
-def send(msg):
-    sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
-
-def result(rid, value):
-    send({"jsonrpc": "2.0", "id": rid, "result": value})
-
-def error(rid, code, message):
-    send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
 
 def clean_text(value, field, limit=1000, required=False):
     if value is None:
@@ -599,67 +593,20 @@ def advertised_tools():
 
 TOOLS = advertised_tools()
 
-def call(rid, params):
-    name = params.get("name") if isinstance(params, dict) else None
+def call(name, arguments):
     enabled = {tool["name"] for tool in advertised_tools()}
-    tool = TOOL_HANDLERS.get(name) if isinstance(name, str) and name in enabled else None
+    tool = TOOL_HANDLERS.get(name) if name in enabled else None
     if tool is None:
-        error(rid, -32602, "unknown tool")
-        return
+        raise unknown_tool()
     try:
-        value = tool(params.get("arguments") or {})
-        text = f"{len(value['slots'])} free time(s)" if "slots" in value else f"{len(value['events'])} event(s)"
-        result(rid, {"content": [{"type": "text", "text": text}], "structuredContent": value, "isError": False})
+        value = tool(arguments)
+        said = f"{len(value['slots'])} free time(s)" if "slots" in value else f"{len(value['events'])} event(s)"
+        return text(said, value)
     except Exception as exc:
-        message = " ".join(str(exc).split())[:500]
-        result(rid, {"content": [{"type": "text", "text": message}], "structuredContent": {"status": "error", "error": message}, "isError": True})
-
-def handle(msg):
-    rid = msg.get("id")
-    if rid is None:
-        return
-    method = msg.get("method")
-    if method == "initialize":
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        version = params.get("protocolVersion") if isinstance(params.get("protocolVersion"), str) and len(params.get("protocolVersion")) < 100 else "2024-11-05"
-        result(rid, {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "cpt-calendar", "version": "1"}})
-    elif method == "ping":
-        result(rid, {})
-    elif method == "tools/list":
-        result(rid, {"tools": advertised_tools()})
-    elif method == "tools/call":
-        call(rid, msg.get("params") if isinstance(msg.get("params"), dict) else {})
-    elif rid is not None:
-        error(rid, -32601, "method not found")
-
-def messages():
-    """Bounded newline JSON messages; an overlong line is skipped, not held in memory."""
-    while True:
-        line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
-        if not line:
-            return
-        if len(line) > MAX_MESSAGE:
-            while line and not line.endswith(b"\n"):
-                line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
-                if len(line) > MAX_MESSAGE:
-                    continue
-            continue
-        try:
-            yield json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            continue
-
+        return failure(exc)
 
 def main():
-    for msg in messages():
-        if isinstance(msg, dict):
-            try:
-                handle(msg)
-            except BrokenPipeError:
-                return
-            except Exception as exc:
-                if msg.get("id") is not None:
-                    error(msg.get("id"), -32603, " ".join(str(exc).split())[:500])
+    serve("cpt-calendar", "1", TOOLS, call)
 
 if __name__ == "__main__":
     main()

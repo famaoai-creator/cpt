@@ -55,6 +55,8 @@ Google-shaped `start.dateTime` / `end.dateTime`, Microsoft-shaped `start.dateTim
 
 ## cpt connection example
 
+The connector loads `cpt_connector.py` from its own folder. If you run a copy of `cpt-calendar-mcp.py` elsewhere, copy both files.
+
 ```toml
 [calendar]
 kind = "connector"

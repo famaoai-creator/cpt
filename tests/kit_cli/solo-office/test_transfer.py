@@ -11,6 +11,7 @@ import threading
 import time
 import tomllib
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 BIN = Path(os.environ["CPT_TEST_BIN"]).parent if "CPT_TEST_BIN" in os.environ else ROOT / "target" / "debug"
@@ -145,6 +146,13 @@ class Transfer(unittest.TestCase):
         [t.join() for t in callers]
         self.assertEqual(sorted(s[0] for s in said), ["error", "ok"], said)
         self.assertEqual(self.run_of(ref)["state"], "written")
+
+    def test_a_failure_nobody_foresaw_is_never_answered_as_not_made(self):
+        """cpt-payment reads an error as "not started" and may pay again: only Bad is one."""
+        with mock.patch.object(transfer, "execute", side_effect=transfer.Bad("expired")):
+            self.assertIs(transfer.call("/books", "execute", {})["isError"], True)
+        with mock.patch.object(transfer, "execute", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            transfer.call("/books", "execute", {})
 
     def test_without_a_rule_the_act_waits_and_a_cancelled_run_is_not_made_by_a_late_yes(self):
         self.bills(("さくらイラスト", "7", 55000, HANA))

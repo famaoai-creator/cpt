@@ -8,7 +8,7 @@ PowerPoint への出力はこのキットに入れていません（後の段階
 
 ## プログラムの約束
 
-`bin/` のプログラムは cpt と同じ約束で答えます。終了コードは 0 が済んだ、1 が見つけた（`report-lint` の指摘）、2 がエラー（入力が読めない、UTF-8 でない、定義の形が違う）です。思わぬ失敗も 2 のエラーで、1（見つけた）にはなりません。エラーは標準エラーに `cpt.error/1` の1行で出し、標準出力には答えの JSON だけを出します。cpt の約束は Python のクライアント `bin/cpt_client.py` に従います。これは `crates/cpt-client/python/cpt_client.py` の写しです（試験が同じ内容であることを確かめます）。キットだけの共通部分（渡されたファイルと定義の読み方、デザインの値）は `bin/reportlib.py` にあります。キットは別々に入れるので、議事録のキットの部品は読み込まず、同じ規則の小さな写しを持ちます。
+`bin/` のプログラムは cpt と同じ約束で答えます。終了コードは 0 が済んだ、1 が見つけた（`report-lint` の指摘）、2 がエラー（入力が読めない、UTF-8 でない、定義の形が違う）です。思わぬ失敗も 2 のエラーで、1（見つけた）にはなりません。エラーは標準エラーに `cpt.error/1` の1行で出し、標準出力には答えの JSON だけを出します。cpt の約束は Python のクライアント `bin/cpt_client.py` に従います。これは `crates/cpt-client/python/cpt_client.py` の写しです（試験が同じ内容であることを確かめます）。デザインと HTML のページは、同じく写しの `bin/cpt_page.py` が作ります（議事録のキットと同じ部品です）。定義の値の読み方は `bin/reportlib.py` にあります。
 
 定義は必ず cpt から渡します。プログラムの `--style`・`--design` には、`cpt def show <c> <型> <名前>` の答え（`cpt.def-show/1` の JSON）を保存したファイルを渡します。定義の TOML ファイルをそのまま渡すと、エラーで断ります（cpt が確かめて見せた内容だけを使うため）。
 
@@ -111,8 +111,9 @@ cpt def add <c> report-style.toml             # 必須：cpt.report-style/1
 | `skills/report-check/` | skill | 下書きをブリーフ・資料・書き方に照らして確かめる |
 | `bin/report-lint.py` | プログラム | 資料を書き方に照らす機械的な確認（題、節、言い回し、出典、数字、完了、日付） |
 | `bin/render-report.py` | プログラム | Markdown の資料 → 1つの HTML（デザイン、ロゴ、出典の表示・非表示） |
-| `bin/cpt_client.py` | ライブラリ | Python の `cpt_client`（`crates/cpt-client/python/cpt_client.py` の写し） |
-| `bin/reportlib.py` | ライブラリ | キットのプログラムの共通部分：渡されたファイル、`cpt def show` の定義、デザインの値とロゴ |
+| `bin/cpt_client.py` | ライブラリ | Python の `cpt_client`（`crates/cpt-client/python/cpt_client.py` の写し）：渡されたファイルと `cpt def show` の定義の読み方も |
+| `bin/cpt_page.py` | ライブラリ | `cpt_page`（`crates/cpt-client/python/cpt_page.py` の写し）：デザイン、固定したロゴの照合、Markdown から HTML へ |
+| `bin/reportlib.py` | ライブラリ | 定義の中の一覧と表の読み方 |
 | `types/*.md` | 文書 | 定義の型の中身（cpt は解釈しない） |
 | `schemas/*.json` | スキーマ | `cpt.report-style/1`、`cpt.report-lint/1`、`cpt.report-render/1` |
 | `examples/*` | 例 | 架空の `example-co` の書き方・デザイン・ブリーフ・資料・資料の下書き |

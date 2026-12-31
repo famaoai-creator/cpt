@@ -2,6 +2,7 @@
 """Render a one-slide cover with a cpt.design/1 brand."""
 
 import argparse
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -11,8 +12,9 @@ import unicodedata
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from brand import digest, line, load_brand
+from brand import load_brand
 from cpt_client import Cpt, run
+from cpt_page import one_line
 
 
 NS = {
@@ -161,7 +163,7 @@ def cover(base, brand, title, subtitle):
 
 def fitted_line(value, field, limit):
     if value:
-        line(value, field)
+        one_line(value, field)
         if sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in value) > limit:
             raise ValueError(f"{field} is too long for one line on the cover")
     return value
@@ -179,7 +181,7 @@ def main(argv):
     if not args.cpt.is_absolute():
         raise ValueError("use an absolute CPT executable path")
     brand = load_brand(args.design, args.assets)
-    title = fitted_line(line(args.title, "title"), "title", 32)
+    title = fitted_line(one_line(args.title, "title"), "title", 32)
     subtitle = fitted_line(args.subtitle, "subtitle", 58)
     fitted_line(brand.footer, "footer", 90)
     with tempfile.TemporaryDirectory(prefix="cpt-cover-") as directory:
@@ -193,7 +195,7 @@ def main(argv):
         data = cover(base, brand, title, subtitle)
     args.out.write_bytes(data)
     result = {"schema": "cpt.minutes-cover/1", "out": str(args.out),
-              "sha256": digest(data), "slides": 1, **brand.report()}
+              "sha256": hashlib.sha256(data).hexdigest(), "slides": 1, **brand.report()}
     print(json.dumps(result, ensure_ascii=False))
 
 

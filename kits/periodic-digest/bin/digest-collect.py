@@ -38,8 +38,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cpt_client import Cpt, CptError, FOUND, fail, run  # noqa: E402
-from digestlib import DIGESTS, MAX_BUNDLE, item_key, load_plan, parse_bundle, read_text  # noqa: E402
+from cpt_client import Cpt, CptError, FOUND, fail, run, read_text  # noqa: E402
+from digestlib import DIGESTS, MAX_BUNDLE, item_key, load_plan, parse_bundle  # noqa: E402
 
 try:
     import fcntl

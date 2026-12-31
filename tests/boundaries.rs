@@ -222,7 +222,6 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
     python(&root.join("adapters"), &mut files);
     python(&root.join("projects"), &mut files);
     assert!(!files.is_empty(), "no Python found under kits/ or adapters/");
-    let canonical = fs::read(root.join("crates/cpt-client/python/cpt_client.py")).unwrap();
     let names = cpt_env_names();
     let banned = [".cpt/", "audit.jsonl", "index.db", "queue.json", "tree-stores", ".local/state/cpt", ".config/cpt", ".cpt-root.toml", ".label.toml"];
     let mut found = Vec::new();
@@ -232,9 +231,10 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
             continue;
         }
         let bytes = fs::read(f).unwrap();
-        // The client's copies are the client (tests/python_client.rs keeps them equal).
-        if f.file_name().is_some_and(|n| n == "cpt_client.py") {
-            assert_eq!(bytes, canonical, "{rel}: a cpt_client.py that is not the client's copy");
+        // A copy of the Python client's files is that file, wherever it lies.
+        let canonical = root.join("crates/cpt-client/python").join(f.file_name().unwrap());
+        if canonical.is_file() {
+            assert!(bytes == fs::read(&canonical).unwrap(), "{rel}: not a copy of {}: copy it over", canonical.display());
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);

@@ -17,7 +17,8 @@ The same contract as the Rust crate `cpt_client` (crates/cpt-client/src/lib.rs):
 And the conventions of a program that runs beside cpt (a kit's `bin/`): exit 0 done, 1 found
 something (findings, warnings), 2 an error; an error is one `cpt.error/1` line on stderr
 (`fail`) and stdout carries only the answer; `run(main)` turns anything unexpected into such
-an error, never a traceback.
+an error, never a traceback. The files it is given are read by `read_text`, `load_record`
+(a JSON record of a schema) and `load_def` (a definition, as `cpt def show` prints it).
 
 The canonical file is crates/cpt-client/python/cpt_client.py. A kit carries a copy in its
 bin/ (installed with its programs); tests/python_client.rs checks every copy is this file.
@@ -32,7 +33,7 @@ import sys
 import threading
 import time
 
-__all__ = ["Cpt", "Answer", "CptError", "KEPT", "kept_env", "DONE", "FOUND", "ERROR", "KINDS", "fail", "run"]
+__all__ = ["Cpt", "Answer", "CptError", "KEPT", "kept_env", "DONE", "FOUND", "ERROR", "KINDS", "fail", "run", "read_text", "load_record", "load_def"]
 
 # Exit codes of a program, as cpt's own.
 DONE = 0
@@ -55,6 +56,11 @@ KEPT = _BASICS + _FOLDERS + _SESSION_VARS
 # The most of an answer read by default, and of cpt's diagnostics.
 MAX_ANSWER = 16 << 20
 MAX_DIAGNOSTICS = 64 * 1024
+
+# The most of a record a program reads from a file by default, and of a definition: cpt def
+# show's JSON carries the definition's text (at most 256 KiB) and its content.
+MAX_RECORD = 4 * 1024 * 1024
+MAX_DEF = 1024 * 1024
 
 
 class CptError(Exception):
@@ -272,6 +278,48 @@ def fail(message, kind="error"):
     sys.stderr.write(json.dumps({"schema": "cpt.error/1", "kind": kind, "error": str(message)}, ensure_ascii=False) + "\n")
     sys.stderr.flush()
     sys.exit(ERROR)
+
+
+def read_text(path, limit, what):
+    """The text of file `path` (UTF-8, at most `limit` bytes); else an error naming `what`."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(limit + 1)
+    except OSError as e:
+        fail(f"{path}: {e}")
+    if len(raw) > limit:
+        fail(f"{path}: {what} is at most {limit // 1024} KiB")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        fail(f"{path}: {what} is not UTF-8 ({e.reason} at byte {e.start})")
+
+
+def load_record(path, want, limit=MAX_RECORD, hint=""):
+    """The JSON object in file `path` whose `schema` is `want`; else an error (`hint` says
+    where such a record comes from)."""
+    text = read_text(path, limit, f"a {want} record")
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        fail(f"{path}: not JSON ({e}); expected a {want} record{hint}")
+    if not isinstance(doc, dict) or doc.get("schema") != want:
+        fail(f"{path}: expected a {want} record{hint}")
+    return doc
+
+
+def load_def(path, want, compartment=None):
+    """The content of the definition of type `want` (e.g. cpt.minutes-format/1) in file
+    `path`, which holds `cpt def show`'s answer (cpt.def-show/1), of `compartment` where
+    given. The definition's TOML file is not read directly: a program uses what cpt checked."""
+    how = f" (cpt def show <c> {want} <name> > file)"
+    shown = load_record(path, "cpt.def-show/1", MAX_DEF, how)
+    if compartment is not None and shown.get("compartment") != compartment:
+        fail(f"{path}: the definition is compartment {shown.get('compartment')!r}'s, not {compartment!r}'s")
+    content = shown.get("content")
+    if not isinstance(content, dict) or content.get("schema") != want:
+        fail(f"{path}: expected a {want} definition{how}")
+    return content
 
 
 def run(main, *args):

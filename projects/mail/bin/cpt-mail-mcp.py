@@ -22,9 +22,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# The MCP side (cpt_connector.py), next to this one. No bytecode is written beside it.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cpt_connector import failure, serve, text, unknown_tool  # noqa: E402
+
 MAX_BODY = 2 * 1024 * 1024
 MAX_MESSAGES = 50
-MAX_MESSAGE = 1024 * 1024
 LIST_SCHEMA = "cpt.mail-message-list/1"
 MESSAGE_SCHEMA = "cpt.mail-message/1"
 DRAFT_SCHEMA = "cpt.mail-draft/1"
@@ -39,16 +43,6 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 OPENER = urllib.request.build_opener(NoRedirect)
-
-def send(msg):
-    sys.stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
-
-def result(rid, value):
-    send({"jsonrpc": "2.0", "id": rid, "result": value})
-
-def error(rid, code, message):
-    send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
 
 def clean_text(value, field, limit=1000, required=False, multiline=False):
     if value is None:
@@ -336,67 +330,20 @@ TOOLS = [
     {"name": "create_draft", "description": "Create a draft only; never sends it. Requires explicit connector effect approval in cpt.", "inputSchema": {"type": "object", "properties": {"to": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "maxItems": 20}]}, "subject": {"type": "string"}, "text": {"type": "string"}, "thread_id": {"type": "string"}}, "required": ["to", "subject", "text"]}},
 ]
 
-def call(rid, params):
-    name = params.get("name") if isinstance(params, dict) else None
-    tool = {"search_messages": search_messages, "get_message": get_message, "create_draft": create_draft}.get(name if isinstance(name, str) else "")
+def call(name, arguments):
+    tool = {"search_messages": search_messages, "get_message": get_message, "create_draft": create_draft}.get(name)
     if tool is None:
-        error(rid, -32602, "unknown tool")
-        return
+        raise unknown_tool()
     try:
-        value = tool(params.get("arguments") or {})
+        value = tool(arguments)
         count = len(value.get("messages", [])) if isinstance(value, dict) else 0
-        text = "draft created" if value.get("schema") == DRAFT_SCHEMA else f"{count or 1} message(s)"
-        result(rid, {"content": [{"type": "text", "text": text}], "structuredContent": value, "isError": False})
+        said = "draft created" if value.get("schema") == DRAFT_SCHEMA else f"{count or 1} message(s)"
+        return text(said, value)
     except Exception as exc:
-        message = " ".join(str(exc).split())[:500]
-        result(rid, {"content": [{"type": "text", "text": message}], "structuredContent": {"status": "error", "error": message}, "isError": True})
-
-def handle(msg):
-    rid = msg.get("id")
-    if rid is None:
-        return
-    method = msg.get("method")
-    if method == "initialize":
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        version = params.get("protocolVersion") if isinstance(params.get("protocolVersion"), str) and len(params.get("protocolVersion")) < 100 else "2024-11-05"
-        result(rid, {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": {"name": "cpt-mail", "version": "1"}})
-    elif method == "ping":
-        result(rid, {})
-    elif method == "tools/list":
-        result(rid, {"tools": TOOLS})
-    elif method == "tools/call":
-        call(rid, msg.get("params") if isinstance(msg.get("params"), dict) else {})
-    elif rid is not None:
-        error(rid, -32601, "method not found")
-
-def messages():
-    """Bounded newline JSON messages; an overlong line is skipped, not held in memory."""
-    while True:
-        line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
-        if not line:
-            return
-        if len(line) > MAX_MESSAGE:
-            while line and not line.endswith(b"\n"):
-                line = sys.stdin.buffer.readline(MAX_MESSAGE + 1)
-                if len(line) > MAX_MESSAGE:
-                    continue
-            continue
-        try:
-            yield json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            continue
-
+        return failure(exc)
 
 def main():
-    for msg in messages():
-        if isinstance(msg, dict):
-            try:
-                handle(msg)
-            except BrokenPipeError:
-                return
-            except Exception as exc:
-                if msg.get("id") is not None:
-                    error(msg.get("id"), -32603, " ".join(str(exc).split())[:500])
+    serve("cpt-mail", "1", TOOLS, call)
 
 if __name__ == "__main__":
     main()

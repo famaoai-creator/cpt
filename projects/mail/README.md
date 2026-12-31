@@ -31,6 +31,8 @@ The connector does not implement OAuth renewal and does not execute token comman
 
 ## cpt connection example
 
+The connector loads `cpt_connector.py` from its own folder. If you run a copy of `cpt-mail-mcp.py` elsewhere, copy both files.
+
 ```toml
 [mail]
 kind = "connector"

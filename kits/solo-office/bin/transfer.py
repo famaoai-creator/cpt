@@ -15,10 +15,10 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cpt_connector import serve, text, unknown_tool  # noqa: E402
 from officelib import Bad, Ledger, day, locked, save, sha256, zengin  # noqa: E402
 
 METHOD = "cpt.payment-method/1"
-MAX_LINE = 1024 * 1024
 KINDS = {"普通": "1", "当座": "2"}
 MINE = {"bank_code": 4, "branch_code": 3, "number": 7, "client_code": 10}
 
@@ -106,38 +106,23 @@ TOOL = {"name": "execute", "description": "Irreversible. Make the bank transfer 
         "inputSchema": {"type": "object", "properties": {"reference": {"type": "string"}, "items": {"type": "array"}, "expires": {"type": "integer"}}, "required": ["reference", "items", "expires"]}}
 
 
-def answer(books, msg):
-    method, params = msg.get("method"), msg.get("params") if isinstance(msg.get("params"), dict) else {}
-    if method == "initialize":
-        return {"result": {"protocolVersion": params.get("protocolVersion") or "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "solo-office-transfer", "version": "1"}}}
-    if method == "ping":
-        return {"result": {}}
-    if method == "tools/list":
-        return {"result": {"tools": [TOOL]}}
-    if method != "tools/call" or params.get("name") != "execute":
-        return {"error": {"code": -32601, "message": "no such method or tool"}}
-    said = lambda text, **more: {"result": {"content": [{"type": "text", "text": text}], **more}}  # noqa: E731
+def call(books, name, arguments):
+    """A run refused made nothing, and is answered so. Anything else that goes wrong is not
+    answered: cpt-payment reads an error as "not started", and a file may have been made."""
+    if name != "execute":
+        raise unknown_tool()
     try:
-        return said(json.dumps(execute(books, params.get("arguments") if isinstance(params.get("arguments"), dict) else {})))
+        return text(json.dumps(execute(books, arguments)))
     except Bad as e:
-        return said(str(e), isError=True)
+        return text(str(e), failed=True)
 
 
 def main(argv):
     if len(argv) != 2 or not os.path.isabs(argv[1]) or not os.path.isdir(argv[1]):
         sys.stderr.write("usage: transfer.py /abs/office-books   (a connector: cpt starts it)\n")
         return 2
-    while True:
-        text = sys.stdin.buffer.readline(MAX_LINE + 1)
-        if not text or len(text) > MAX_LINE:
-            return 0
-        try:
-            msg = json.loads(text)
-        except ValueError:
-            continue
-        if isinstance(msg, dict) and msg.get("id") is not None:
-            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], **answer(argv[1], msg)}) + "\n")
-            sys.stdout.flush()
+    serve("solo-office-transfer", "1", [TOOL], lambda name, arguments: call(argv[1], name, arguments))
+    return 0
 
 
 if __name__ == "__main__":

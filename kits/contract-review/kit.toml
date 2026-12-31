@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "contract-review"
-version = 1
+version = 2
 description = "Contract review: a contract dropped in inbox/contracts opens one review Work; the reviewer maps clauses to the compartment's contract playbook, identifies required and prohibited terms, separates facts from judgment, and writes issues, questions and redline guidance; deterministic contract-lint checks structure and disclosure controls. Legal judgment and external response remain with a qualified human."
 skills = ["skills/contract-reviewer", "skills/contract-check"]
 programs = ["bin/cpt_client.py", "bin/contract-lint.py"]
