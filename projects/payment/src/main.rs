@@ -46,6 +46,7 @@ enum Do {
     Prepare(Go),
     Execute(Go),
     Check { id: String, version: i64 },
+    NotPaid { id: String, version: i64, payment: Request, unpaid_confirmed: bool, reason: String },
     Settle { id: String, version: i64, payment: Request, evidence: Evidence, receipt_sha256: String },
 }
 
@@ -88,7 +89,7 @@ fn show(p: &Payment, version: i64, now: i64) -> Value {
     let r = &p.request;
     // `null`: money may have moved. Never read as "not paid".
     let submitted = if matches!(p.state, State::Planned | State::Prepared | State::Cancelled) { json!(false) } else { Value::Null };
-    let mut out = json!({ "schema": RESULT, "id": r.id(), "version": version, "state": p.word(now), "submitted": submitted,
+    let mut out = json!({ "schema": RESULT, "id": p.id, "version": version, "state": p.word(now), "submitted": submitted,
         "currency": r.currency(), "fee": r.fee(), "total": r.total(), "not_before_unix": r.not_before(), "expires_unix": r.expires() });
     if let Some(a) = p.attempt() {
         out["attempt"] = json!(a);
@@ -96,6 +97,9 @@ fn show(p: &Payment, version: i64, now: i64) -> Value {
     }
     if let State::Settled { evidence, .. } = &p.state {
         out["evidence"] = json!(evidence);
+    }
+    if let Some(looked) = &p.not_paid {
+        out["not_paid"] = json!(looked);
     }
     out
 }
@@ -105,7 +109,7 @@ fn learn(ledger: &Ledger, p: Payment, version: i64, outcome: Outcome) -> Result<
     let next = match outcome {
         Outcome::NotStarted(_) => p.not_started()?,
         Outcome::Reported => p.reported(),
-        Outcome::Pending | Outcome::Unknown => return Ok((p, version)),
+        Outcome::Pending | Outcome::Ended | Outcome::Unknown => return Ok((p, version)),
     };
     let version = ledger.save(&next, version)?;
     Ok((next, version))
@@ -131,7 +135,7 @@ fn call(asked: &method::Asked) -> Value {
         Outcome::Pending => ("pending", None),
         Outcome::NotStarted(why) => ("not_started", why.clone()),
         Outcome::Reported => ("reported", None),
-        Outcome::Unknown => ("asked", None),
+        Outcome::Ended | Outcome::Unknown => ("asked", None),
     };
     json!({ "act": asked.act, "status": status, "reason": reason })
 }
@@ -173,6 +177,7 @@ fn execute(cpt: &Cpt, scope: &str, ledger: &Ledger, go: Go) -> Result<Value> {
     let p = match asked.outcome {
         Outcome::NotStarted(_) => p.not_started()?,
         Outcome::Reported => p.reported(),
+        Outcome::Ended => p.ended(cpt_client::now_unix()),
         Outcome::Pending | Outcome::Unknown => p,
     };
     // Were it not stored, the claim stands, and `check` finds the call by its attempt.
@@ -221,7 +226,7 @@ fn run() -> Result<Value> {
     allowed(&cpt, scope)?;
 
     let asked = match &input.action {
-        Do::Plan { payment } | Do::Settle { payment, .. } => Some(payment),
+        Do::Plan { payment } | Do::Settle { payment, .. } | Do::NotPaid { payment, .. } => Some(payment),
         Do::Prepare(go) | Do::Execute(go) => Some(&go.payment),
         _ => None,
     };
@@ -242,9 +247,10 @@ fn run() -> Result<Value> {
         Do::Read {} => unreachable!("answered above"),
         Do::Plan { payment } => {
             let methods = Methods::load(&cpt)?;
-            let p = Payment::plan(payment, now)?;
+            let id = uuid4("").map_err(|_| Fail::new("no_random"))?.replace('-', "");
+            let p = Payment::plan(format!("p-{id}"), payment, now)?;
             let version = ledger.add(&p)?;
-            let (occurrence, definition) = p.request.schedule();
+            let (occurrence, definition) = p.request.schedule(&p.id);
             let mut out = show(&p, version, now);
             out["occurrence"] = json!(occurrence);
             out["definition"] = json!(definition);
@@ -255,7 +261,7 @@ fn run() -> Result<Value> {
             let (p, version) = ledger.load(&id)?;
             let mut out = show(&p, version, now);
             if p.state == State::Planned {
-                let (occurrence, definition) = p.request.schedule();
+                let (occurrence, definition) = p.request.schedule(&p.id);
                 out["occurrence"] = json!(occurrence);
                 out["definition"] = json!(definition);
             }
@@ -263,11 +269,18 @@ fn run() -> Result<Value> {
         }
         Do::Cancel { id, version } => {
             let p = ledger.load(&id)?.0.cancel()?;
-            Ok(show(&p, ledger.save(&p, version)?, now))
+            Ok(show(&p, ledger.release(&p, version)?, now))
         }
         Do::Prepare(go) => prepare(&cpt, scope, &ledger, go),
         Do::Execute(go) => execute(&cpt, scope, &ledger, go),
         Do::Check { id, version } => check(&cpt, scope, &ledger, &id, version),
+        Do::NotPaid { id, version, payment, unpaid_confirmed, reason } => {
+            if !unpaid_confirmed {
+                return Err(Fail::new("review_required"));
+            }
+            let p = ledger.load(&id)?.0.found_not_paid(&payment, reason, now)?;
+            Ok(show(&p, ledger.save(&p, version)?, now))
+        }
         Do::Settle { id, version, payment, evidence, receipt_sha256 } => {
             let p = ledger.load(&id)?.0.settle(&payment, evidence, receipt_sha256, now)?;
             Ok(show(&p, ledger.save(&p, version)?, now))
@@ -279,6 +292,9 @@ fn main() {
     match run() {
         Ok(v) => println!("{v}"),
         Err(Fail(error, detail)) => {
+            // As every program beside cpt says an error: `cpt_client` of either language reads it.
+            let message = detail.as_ref().map_or(error.to_owned(), |d| format!("{error}: {d}"));
+            eprintln!("{}", cpt_client::Error { kind: "refused".into(), message }.to_json());
             // Not "nothing was paid": see `cpt-payment` status for that.
             println!("{}", json!({ "schema": RESULT, "error": error, "detail": detail, "submitted": null }));
             std::process::exit(2);

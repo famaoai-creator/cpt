@@ -378,9 +378,13 @@ class Ledger:
                 self.bills[b["bill"]]["batch"] = e["id"]
         elif k == "pay-state":
             self.batches[d["batch"]]["state"] = d["state"]
+            if d["state"] == "approved":
+                self.batches[d["batch"]]["from"] = d["from"]
             if d["state"] == "cancelled":
                 for b in self.batches[d["batch"]]["bills"]:
                     self.bills[b["bill"]]["batch"] = None
+        elif k == "pay-payment":  # its payment in cpt-payment, or that this was settled there
+            self.batches[d["batch"]].update({x: d[x] for x in ("payment", "settled") if x in d})
         elif k == "bank":
             self.rows[d["row"]] = {**d, "id": e["id"], "date": e["date"], "legs": e["entries"][1:]}
         elif k == "match":
@@ -861,7 +865,7 @@ class Taker:
 
 
 STATE = {"sent": "返事待ち", "ordered": "受注済み", "lost": "失注", "quoted": "見積済み", "open": "対応中",
-         "asked": "承認待ち", "written": "振込データ作成済み", "done": "支払い済み", "cancelled": "取り消し"}
+         "asked": "承認待ち", "approved": "承認済み", "written": "振込データ作成済み", "done": "支払い済み", "cancelled": "取り消し"}
 
 
 # ---------------------------------------------------------------- the bank's text

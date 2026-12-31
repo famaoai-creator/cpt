@@ -193,7 +193,9 @@ max_items = 3
         document, payment, planned = self.tax("00000000001")
         self.assertEqual(planned.get("state"), "planned", planned)
         self.assertEqual(sorted(planned["methods"]), ["fregi", "site", "tab"])
-        self.assertEqual(pay("plan", payment=payment)["error"], "already_registered")
+        # A lost answer is found again: the refusal names the payment that has the bill.
+        held = pay("plan", payment=payment)
+        self.assertEqual((held["error"], held["detail"]), ("already_registered", planned["id"]))
         self.assertEqual(pay("status", id="p-" + "0" * 32)["error"], "not_registered")
         # The person's reading of the slip has to be the request, whichever part differs.
         for other in (self.slip("00000000002"), self.slip("00000000001", "c"), self.slip("00000000001", yen=12001)):
@@ -238,7 +240,19 @@ max_items = 3
         _, payment, planned = self.tax("00000000003")
         self.assertEqual(pay("cancel", id=planned["id"], version=1)["state"], "cancelled")
         self.assertIn("error", pay("execute", **self.go(planned, payment, "site")))
-        self.assertEqual(pay("plan", payment=payment)["error"], "already_registered")
+        # Cancelled, the bill is free: for a new payment, never for the old one.
+        again = pay("plan", payment=payment)
+        self.assertEqual(again["state"], "planned", again)
+        self.assertNotEqual(again["id"], planned["id"])
+        self.assertIn("error", pay("execute", **self.go(planned, payment, "site")))
+        # Shown where to pay, the person did not: said with a reason, it may be tried again.
+        shown = pay("execute", **self.go(again, payment, "site"))
+        looked = dict(id=again["id"], version=shown["version"], payment=payment, unpaid_confirmed=True, reason="the history shows nothing")
+        self.assertEqual(pay("not_paid", **dict(looked, unpaid_confirmed=False))["error"], "review_required")
+        self.assertIn("error", pay("cancel", id=again["id"], version=shown["version"]))
+        back = pay("not_paid", **looked)
+        self.assertEqual((back["state"], back["submitted"], back["not_paid"]["attempt"]), ("planned", False, shown["attempt"]["id"]), back)
+        self.assertIn("open_manually", pay("execute", **dict(self.go(again, payment, "site"), version=back["version"])))
 
     def test_opening_the_site_waits_for_a_decision(self):
         _, payment, planned = self.tax("000000000012")
@@ -312,6 +326,9 @@ max_items = 3
         checked = self.pay("check", id=go["id"], version=current["version"])
         self.assertEqual((checked["version"], checked["submitted"]), (current["version"], None), "a click is no payment")
         self.assertIn("error", self.pay("execute", **dict(go, version=current["version"])))
+        # The page was pressed a moment ago: it is too early to say that nothing was paid.
+        self.assertEqual(self.pay("not_paid", id=go["id"], version=current["version"], payment=go["payment"], unpaid_confirmed=True,
+                                  reason="too early")["error"], "submission_still_possible_check_history")
         self.assertEqual(self.steps(), [])
 
     def test_another_kind_of_method_pays_other_bills(self):

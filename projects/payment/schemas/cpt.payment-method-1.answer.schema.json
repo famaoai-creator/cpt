@@ -11,6 +11,10 @@
     "state": {
       "type": "string",
       "description": "reported: the method was told that it is paid. Any other: not known."
+    },
+    "ended": {
+      "type": "boolean",
+      "description": "With unknown: the method does nothing more for this attempt (a file was made, a person was shown). Without it, something may still happen until expires."
     }
   }
 }

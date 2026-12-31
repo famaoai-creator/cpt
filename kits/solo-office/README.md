@@ -32,6 +32,43 @@ calendar = "calendar"    # 任意：空き時間と予定（projects/calendar）
 scopes = ["studio"]
 ```
 
+### 任意：支払いの共通の台帳を通す
+
+同じ区画でほかの支払い手段も使うなら、振込データも [cpt-payment](../../projects/payment/README.md) を通して作れます。台帳にある同じ請求の支払いとは、同時に走りません。書かなければ、`pay file` が直接作ります。
+
+`office.toml` の先頭に、`cpt-payment` の絶対パスを足します。
+
+```toml
+payment = "/abs/bin/cpt-payment"
+# payment_method = "transfer"   # ext/payment.toml の手段の名前。既定は transfer
+```
+
+コネクタを `connections.toml` に、手段を `ext/payment.toml` に書き、`.label.toml` の `connections` に `pay-transfer` を足してから `cpt ext accept` します。
+
+```toml
+# connections.toml
+[pay-transfer]
+kind = "connector"
+command = "/abs/bin/python3"
+args = ["<config>/kits/solo-office/bin/transfer.py", "/abs/office-books"]
+effects = { execute = "irreversible" }
+
+# ext/payment.toml
+[cpt]
+scopes = ["studio"]
+
+[methods.transfer]
+connection = "pay-transfer"
+schemes = ["zengin"]
+currencies = ["JPY"]
+max_items = 100
+```
+
+- 支払いの承認は、これまでと同じく本人だけです。コネクタは、帳簿で承認済みの支払いと、請求・口座・合計が全部同じときだけ作ります。
+- `pay file` のたびに `cpt act` の判断が別に入ります。続けて尋ねられるのを避けるなら、`autonomy.toml` で `pay-transfer` の `execute` だけを `irreversible = true` の規則に任せます。任せても、本人の承認が無い支払いは作れません。
+- 判断待ちになったら、120秒以内に答えます。過ぎたら、もう一度 `pay file` を動かします。
+- `bank` か `match` で全部の払いが付くと、台帳も `settled` になります。そのあとに `undo` しても、台帳は `settled` のままです。その請求は cpt-payment からは払い直せません。
+
 よく使うので、シェルの設定（`~/.zshrc` など）に別名を1行足します。以下の `office` はこれです。cpt のセッションの外で動かします。
 
 ```sh

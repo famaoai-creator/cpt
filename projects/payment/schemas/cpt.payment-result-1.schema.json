@@ -199,6 +199,23 @@
           ]
         }
       }
+    },
+    "not_paid": {
+      "type": "object",
+      "description": "The last attempt someone looked into and found not paid.",
+      "required": [
+        "attempt",
+        "reason"
+      ],
+      "properties": {
+        "attempt": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 300
+        }
+      }
     }
   },
   "oneOf": [

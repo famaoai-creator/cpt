@@ -93,6 +93,8 @@ pub enum Outcome {
     /// The method was never called, or says that it started nothing.
     NotStarted(Option<String>),
     Reported,
+    /// Not known whether it paid, but the method does nothing more for this attempt.
+    Ended,
     /// Anything else. Never a reason to call again.
     Unknown,
 }
@@ -128,10 +130,19 @@ pub fn ask(cpt: &Cpt, scope: &str, connection: &str, tool: &str, args: &Value) -
     let outcome = match (act.is_some(), v["done"].as_bool(), v["outcome"].as_str()) {
         (true, Some(false), _) => Outcome::Pending,
         (true, Some(true), Some("error")) => Outcome::NotStarted(Some(said.to_owned()).filter(|s| name::ok(s))),
-        (true, Some(true), Some("ok")) if serde_json::from_str::<Value>(said).is_ok_and(|v| v["state"] == "reported") => Outcome::Reported,
+        (true, Some(true), Some("ok")) => read_answer(said),
         _ => Outcome::Unknown,
     };
     Asked { act, outcome }
+}
+
+fn read_answer(said: &str) -> Outcome {
+    let v: Value = serde_json::from_str(said).unwrap_or_default();
+    match (v["state"].as_str(), v["ended"].as_bool()) {
+        (Some("reported"), _) => Outcome::Reported,
+        (Some("unknown"), Some(true)) => Outcome::Ended,
+        _ => Outcome::Unknown,
+    }
 }
 
 fn of_scope(act: &str, scope: &str) -> bool {
@@ -208,6 +219,15 @@ pub mod tests {
             assert!(Methods::read(&settings(m)).is_err(), "{key}");
         }
         assert!(Methods::read(&settings(json!({"guide":"https://x/","prepare":true,"schemes":[],"currencies":[]}))).is_err());
+    }
+
+    #[test]
+    fn an_answer_is_over_only_when_it_says_so() {
+        assert_eq!(read_answer(r#"{"state":"reported"}"#), Outcome::Reported);
+        assert_eq!(read_answer(r#"{"state":"unknown","ended":true}"#), Outcome::Ended);
+        for said in [r#"{"state":"unknown"}"#, r#"{"state":"other","ended":true}"#, r#"{"ended":true}"#, "paid", ""] {
+            assert_eq!(read_answer(said), Outcome::Unknown, "{said}");
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use crate::method::Method;
 use crate::request::Request;
 use crate::{Fail, Result};
-use cpt_client::{is_sha256, sha256_hex, Error, Sql, Statement, Store, StoreOutcome};
+use cpt_client::{is_sha256, name, sha256_hex, Error, Sql, Statement, Store, StoreOutcome};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -59,10 +59,24 @@ pub struct Prepared {
 #[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Payment {
+    /// The key of its row, not in the stored body. One bill may have had several payments,
+    /// each cancelled before the next.
+    #[serde(skip)]
+    pub id: String,
     pub request: Request,
     pub state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<Prepared>,
+    /// The last attempt that someone looked into and found not paid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_paid: Option<NotPaid>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct NotPaid {
+    pub attempt: String,
+    pub reason: String,
 }
 
 /// What the person checked just before a payment is prepared or made.
@@ -85,11 +99,11 @@ fn reference_hash(go: &Go) -> String {
 }
 
 impl Payment {
-    pub fn plan(request: Request, now: i64) -> Result<Payment> {
+    pub fn plan(id: String, request: Request, now: i64) -> Result<Payment> {
         if request.expires() <= now {
             return Err(Fail::new("window_is_over"));
         }
-        Ok(Payment { request, state: State::Planned, prepared: None })
+        Ok(Payment { id, request, state: State::Planned, prepared: None, not_paid: None })
     }
 
     pub fn word(&self, now: i64) -> &'static str {
@@ -105,7 +119,7 @@ impl Payment {
     }
 
     fn reviewed(&self, go: &Go, now: i64) -> Result<()> {
-        if !self.request.open(now) || go.occurrence != self.request.schedule().0 {
+        if !self.request.open(now) || go.occurrence != self.request.schedule(&self.id).0 {
             return Err(Fail::new("wrong_occurrence_or_window"));
         }
         if go.payment != self.request || !go.unpaid_confirmed || !go.service_available {
@@ -159,6 +173,27 @@ impl Payment {
         Ok(self)
     }
 
+    /// Someone looked and the money did not move. Only once the method can start nothing more.
+    pub fn found_not_paid(mut self, request: &Request, reason: String, now: i64) -> Result<Payment> {
+        let State::Running(a) = &self.state else { return Err(Fail::new("stale_or_invalid_transition")) };
+        if now < a.until {
+            return Err(Fail::new("submission_still_possible_check_history"));
+        }
+        if *request != self.request || !name::line_ok(&reason, 300) || reason.trim().is_empty() {
+            return Err(Fail::new("review_required"));
+        }
+        self.not_paid = Some(NotPaid { attempt: a.id.clone(), reason });
+        self.not_started()
+    }
+
+    /// The method said that it does nothing more for this attempt; whether it paid is not known.
+    pub fn ended(mut self, now: i64) -> Payment {
+        if let State::Running(a) = &mut self.state {
+            a.until = a.until.min(now);
+        }
+        self
+    }
+
     pub fn asked(mut self, act: String) -> Payment {
         if let State::Running(a) = &mut self.state {
             a.act = Some(act);
@@ -175,7 +210,7 @@ impl Payment {
     }
 
     pub fn cancel(mut self) -> Result<Payment> {
-        if self.state != State::Planned {
+        if !matches!(self.state, State::Planned | State::Prepared) {
             return Err(Fail::new("stale_or_invalid_transition"));
         }
         self.state = State::Cancelled;
@@ -198,8 +233,8 @@ impl Payment {
     }
 }
 
-/// The payments of one compartment. A bill belongs to one payment for good, whichever method
-/// pays it: the rows of `payment_bill` are what refuses the second.
+/// The payments of one compartment. A bill belongs to one payment, whichever method pays it:
+/// the rows of `payment_bill` are what refuses the second. Only a cancelled payment lets go.
 pub struct Ledger(Store);
 
 fn sure<T>(done: std::result::Result<StoreOutcome<T>, Error>) -> Result<T> {
@@ -220,8 +255,9 @@ impl Ledger {
     pub fn load(&self, id: &str) -> Result<(Payment, i64)> {
         let rows = sure(self.0.query_with_status(Sql::numbered("SELECT version, body FROM payment WHERE id = ?1"), &[json!(id)]))?;
         let row = rows.first().ok_or(Fail::new("not_registered"))?;
-        let payment = row["body"].as_str().and_then(|b| serde_json::from_str(b).ok());
-        Ok((payment.ok_or(Fail::new("invalid_record"))?, row["version"].as_i64().ok_or(Fail::new("invalid_record"))?))
+        let payment: Option<Payment> = row["body"].as_str().and_then(|b| serde_json::from_str(b).ok());
+        let payment = Payment { id: id.to_owned(), ..payment.ok_or(Fail::new("invalid_record"))? };
+        Ok((payment, row["version"].as_i64().ok_or(Fail::new("invalid_record"))?))
     }
 
     fn body(p: &Payment) -> Value {
@@ -230,7 +266,7 @@ impl Ledger {
 
     /// Register the payment and take all of its bills, or nothing.
     pub fn add(&self, p: &Payment) -> Result<i64> {
-        let id = p.request.id();
+        let id = &p.id;
         let mut all = vec![Statement::new(Sql::numbered("INSERT INTO payment (id, version, body) VALUES (?1, 1, ?2) ON CONFLICT DO NOTHING"))
             .param(id.clone())
             .param(Self::body(p))
@@ -246,18 +282,41 @@ impl Ledger {
         if sure(self.0.tx_with_status(&all))?.committed {
             Ok(1)
         } else {
-            Err(Fail::new("already_registered"))
+            Err(self.holder(p)?.map_or(Fail::new("already_registered"), |id| Fail::said("already_registered", &id)))
         }
+    }
+
+    /// The payment that holds one of the bills of `p`: a lost answer to `plan` is found by it.
+    fn holder(&self, p: &Payment) -> Result<Option<String>> {
+        for item in p.request.items() {
+            let rows = sure(self.0.query_with_status(Sql::numbered("SELECT payment FROM payment_bill WHERE bill = ?1"), &[json!(item.bill)]))?;
+            if let Some(id) = rows.first().and_then(|r| r["payment"].as_str()) {
+                return Ok(Some(id.to_owned()));
+            }
+        }
+        Ok(None)
     }
 
     /// Write `p` over `version` and no other.
     pub fn save(&self, p: &Payment, version: i64) -> Result<i64> {
+        self.write(p, version, vec![])
+    }
+
+    /// [`Ledger::save`] a cancelled payment and let go of its bills, or neither: an attempt
+    /// that was claimed meanwhile keeps them.
+    pub fn release(&self, p: &Payment, version: i64) -> Result<i64> {
+        let bills = Statement::new(Sql::numbered("DELETE FROM payment_bill WHERE payment = ?1")).param(p.id.clone());
+        self.write(p, version, vec![bills])
+    }
+
+    fn write(&self, p: &Payment, version: i64, more: Vec<Statement>) -> Result<i64> {
         let update = Statement::new(Sql::numbered("UPDATE payment SET version = version + 1, body = ?1 WHERE id = ?2 AND version = ?3"))
             .param(Self::body(p))
-            .param(p.request.id())
+            .param(p.id.clone())
             .param(version)
             .changed(1);
-        if sure(self.0.tx_with_status(&[update]))?.committed {
+        let all: Vec<Statement> = std::iter::once(update).chain(more).collect();
+        if sure(self.0.tx_with_status(&all))?.committed {
             Ok(version + 1)
         } else {
             Err(Fail::new("conflict_check_status"))
@@ -272,16 +331,16 @@ mod tests {
     use crate::request::tests::request;
 
     fn planned() -> Payment {
-        Payment::plan(request(), 1).unwrap()
+        Payment::plan("p-1".into(), request(), 1).unwrap()
     }
 
     fn go() -> Go {
         Go {
-            id: request().id(),
+            id: "p-1".into(),
             version: 1,
             method: "site".into(),
             reference: Some("session".into()),
-            occurrence: request().schedule().0,
+            occurrence: request().schedule("p-1").0,
             payment: request(),
             unpaid_confirmed: true,
             service_available: true,
@@ -311,7 +370,7 @@ mod tests {
         ] {
             assert!(run(bad, t).is_err());
         }
-        assert!(Payment::plan(request(), request().expires()).is_err());
+        assert!(Payment::plan("p-1".into(), request(), request().expires()).is_err());
     }
 
     #[test]
@@ -345,6 +404,16 @@ mod tests {
         assert!(back.run(&go(), &m, "y".into(), t + 1).is_ok());
         assert!(running().reported().not_started().is_err(), "what was reported paid does not go back");
         assert!(receipt(running().reported(), t).is_ok());
+
+        let looked = |p: Payment, now| p.found_not_paid(&request(), "the history shows nothing".into(), now);
+        assert!(looked(running(), t + ATTEMPT_SECS - 1).is_err(), "it may still start");
+        let again = looked(running(), t + ATTEMPT_SECS).unwrap();
+        assert_eq!((again.state.clone(), again.not_paid.clone().unwrap().attempt), (State::Prepared, "x".into()));
+        assert!(again.run(&go(), &m, "y".into(), t + ATTEMPT_SECS).is_ok());
+        assert!(running().found_not_paid(&request(), " ".into(), t + ATTEMPT_SECS).is_err());
+        assert!(looked(running().reported(), t + ATTEMPT_SECS).is_err() && looked(planned(), t).is_err());
+        assert_eq!(running().ended(t + 1).word(t + 1), "unknown", "over as soon as the method says so");
+        assert!(looked(running().ended(t + 1), t + 1).is_ok());
     }
 
     #[test]
@@ -366,7 +435,7 @@ mod tests {
     #[test]
     fn a_stored_payment_is_checked_again_when_it_is_read() {
         let mut v = json!(planned());
-        assert_eq!(serde_json::from_value::<Payment>(v.clone()).unwrap(), planned());
+        assert_eq!(Payment { id: "p-1".into(), ..serde_json::from_value(v.clone()).unwrap() }, planned());
         v["request"]["total"] = json!(1);
         assert!(serde_json::from_value::<Payment>(v).is_err());
     }

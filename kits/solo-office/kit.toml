@@ -5,7 +5,7 @@ description = "The back office of a business of one (Japan): anything dropped in
 skills = ["skills/office-clerk", "skills/office-check"]
 # Placed under <config>/kits/solo-office/. office.py and books.py run outside sessions, as the
 # person or a scheduler. bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py.
-programs = ["bin/cpt_client.py", "bin/officelib.py", "bin/view.py", "bin/office.py", "bin/books.py"]
+programs = ["bin/cpt_client.py", "bin/officelib.py", "bin/transfer.py", "bin/payments.py", "bin/view.py", "bin/office.py", "bin/books.py"]
 
 [requires]
 "cpt.solo-profile/1" = { need = "required", why = "who the business is, its terms, price list, bank account, tax methods and private share of costs" }
