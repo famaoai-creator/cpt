@@ -948,14 +948,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn key_command_is_stopped_at_its_deadline() {
-        let sh = |script: &str| key_from("/bin/sh", &["-c".to_owned(), script.to_owned()], Duration::from_millis(300));
-        assert_eq!(sh("echo ' sk-test '").unwrap(), "sk-test");
+        let sh = |script: &str, deadline| key_from("/bin/sh", &["-c".to_owned(), script.to_owned()], deadline);
+        // A command that answers gets a deadline a loaded machine cannot miss; only the one
+        // that never answers is held to the short one, so the test stays quick and steady.
+        let ample = Duration::from_secs(60);
+        assert_eq!(sh("echo ' sk-test '", ample).unwrap(), "sk-test");
         let started = std::time::Instant::now();
-        let e = sh("sleep 30").unwrap_err();
+        let e = sh("sleep 30", Duration::from_millis(300)).unwrap_err();
         assert!(e.contains("printed no key within") && e.contains("key_secret"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(10));
-        assert!(sh("echo locked >&2; exit 2").unwrap_err().contains("failed"));
-        assert!(sh("true").unwrap_err().contains("printed no key"));
+        assert!(sh("echo locked >&2; exit 2", ample).unwrap_err().contains("failed"));
+        assert!(sh("true", ample).unwrap_err().contains("printed no key"));
     }
 
     #[cfg(unix)]
