@@ -1079,6 +1079,7 @@ impl Policy {
             matter: e.matter.as_deref(),
             derived_from: origin,
             by: &format!("agent:{}", e.run),
+            ext: None,
             now: crate::clock::now_unix(),
         })?;
         Ok(match v {

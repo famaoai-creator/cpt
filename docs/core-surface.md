@@ -133,6 +133,8 @@ work           --apply --auto --artifact --ask --compartment --format --goal --j
 
 `cpt.act/1` は中核所有の envelope です。`results[].payload` の中身は拡張が所有し、中核は `payload.schema` を確認するだけで解釈しません。payload がコンパクトな JSON で 1 MiB を超えて省略されるときは、省略したこととサイズを envelope の `results[].payload_omitted` に出します。
 
+`cpt act request` の `--ext <名前>` は、受け入れ済みの登録がある拡張として頼みます。接続の `asked_by` がその道具に拡張を決めているときは必須です。書き込みの封筒と監査ログの行に `ext` が残ります。
+
 `cpt act list` の `cpt.act-list/1` は各行に `requires_settlement` を返します。結果不明のまま確認されていない書き込みや、実行者が消え確認が必要になった書き込みでは真です。確認後も `outcome` には元の結果が残ります。旧版ではこのフィールドがありません。
 
 ## 測る

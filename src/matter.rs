@@ -901,6 +901,7 @@ fn ask_write(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matt
         matter: Some(&m.id),
         derived_from,
         by: &format!("matter:{}", m.id),
+        ext: None,
         now: crate::clock::now_unix(),
     })?;
     Ok(v)

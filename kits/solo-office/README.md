@@ -52,6 +52,7 @@ kind = "connector"
 command = "/abs/bin/python3"
 args = ["<config>/kits/solo-office/bin/transfer.py", "/abs/office-books"]
 effects = { execute = "irreversible" }
+asked_by = { execute = "payment" }       # cpt-payment だけが頼める
 
 # ext/payment.toml
 [cpt]

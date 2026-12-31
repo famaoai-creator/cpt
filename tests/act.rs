@@ -787,6 +787,72 @@ fn a_write_that_spends_needs_a_rule_with_a_limit_and_an_amount_that_can_be_read(
     assert_eq!(t.seen().len(), 2);
 }
 
+#[test]
+fn a_write_only_one_extension_asks_for_is_made_for_no_one_else() {
+    let t = T::new();
+    t.launch("r1", None);
+    let ask = |more: &[&str]| t.cpt(&[&["act", "request", "company-b", "--tool", "fake:merge", "--args", "{}"], more].concat());
+    // Asked before it was declared, by a program and by a session.
+    let (_, early, _) = ask(&[]);
+    let waits = t.call("r1", "merge", json!({}));
+    assert!(waits.to_string().contains("Not done yet"), "{waits}");
+
+    fs::create_dir_all(t.config.join("ext")).unwrap();
+    for (ext, scope) in [("ledger", "company-b"), ("other", "company-b"), ("elsewhere", "company-c")] {
+        fs::write(t.config.join(format!("ext/{ext}.toml")), format!("[cpt]\nscopes = [\"{scope}\"]\n")).unwrap();
+    }
+    let connections = t.config.join("connections.toml");
+    let before = fs::read_to_string(&connections).unwrap();
+    let declared = "asked_by = { merge = \"ledger\" }\n";
+    fs::write(&connections, format!("{before}{declared}")).unwrap();
+    t.policy("[[rule]]\ndecision = \"act\"\nirreversible = true\nmode = \"live\"\n");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+
+    let only = "only the extension 'ledger' asks";
+    for more in [&[][..], &["--ext", "other"]] {
+        let (ok, _, all) = ask(more);
+        assert!(!ok && all.contains(only), "{more:?}: {all}");
+    }
+    for (more, why) in [(["--ext", "nobody"], "not registered"), (["--ext", "elsewhere"], "company-b")] {
+        let (ok, _, all) = ask(&more);
+        assert!(!ok && all.contains(why), "{more:?}: {all}");
+    }
+    let session = t.call("r1", "merge", json!({}));
+    assert!(session.to_string().contains(only), "{session}");
+    // What waited from before is decided by nobody: not the live rule, not a delivery.
+    let (_, v, all) = t.cpt(&["autonomy", "tick"]);
+    assert_eq!(v["acts"].as_array().unwrap().iter().filter(|a| a["not_done"].as_str().unwrap_or_default().contains(only)).count(), 2, "{all}");
+    let (ok, _, all) = t.cpt(&["act", "deliver", early["act"].as_str().unwrap()]);
+    assert!(!ok && all.contains(only), "{all}");
+    assert!(t.seen().is_empty());
+
+    // The extension itself is asked about as anyone is, and named in the log.
+    let (ok, v, all) = ask(&["--ext", "ledger"]);
+    assert!(ok && v["done"] == true && v["outcome"] == "ok", "{all}");
+    assert_eq!(t.seen().len(), 1);
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["event"] == "executing" && l["ext"] == "ledger"));
+    // A name in the envelope, which sessions may write, is no one's asking.
+    let (c, id) = early["act"].as_str().unwrap().split_once('/').unwrap();
+    let path = cpt::act::envelope_path(&t.root.join("b"), id);
+    let mut e: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    e["ext"] = json!("ledger");
+    fs::write(&path, e.to_string()).unwrap();
+    let (ok, _, all) = t.cpt(&["act", "deliver", &format!("{c}/{id}")]);
+    assert!(!ok && all.contains("is not what was asked"), "{all}");
+    // A registration changed since it was accepted is not that extension.
+    fs::write(t.config.join("ext/ledger.toml"), "[cpt]\nscopes = [\"*\"]\n").unwrap();
+    let (ok, _, all) = ask(&["--ext", "ledger"]);
+    assert!(!ok && all.contains("cpt ext accept"), "{all}");
+    assert_eq!(t.seen().len(), 1);
+
+    for bad in ["{ search = \"ledger\" }", "{ \"mer*\" = \"ledger\" }", "{ other = \"ledger\" }", "{ merge = \"Not a name\" }", "[\"merge\"]"] {
+        fs::write(&connections, format!("{before}asked_by = {bad}\n")).unwrap();
+        let (ok, _, all) = ask(&[]);
+        assert!(!ok && all.contains("asked_by"), "{bad}: {all}");
+    }
+}
+
 const ANNOUNCE: &str = r#"schema = "cpt.process/1"
 name = "file-issue"
 version = 3
