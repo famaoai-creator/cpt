@@ -138,8 +138,9 @@ jobs:
         run: |
           export CPT_TEST_BIN="$PWD/target/debug/cpt"
           python3 -B -m unittest discover -s tests/kit_cli/scheduled-intake -v
-          cargo build --locked -p cpt-payment -p cpt-tax-slip -p cpt-browser
+          cargo build --locked -p cpt-payment -p cpt-tax-slip -p cpt-browser -p cpt-x402
           python3 -B -m unittest discover -s tests/kit_cli/tax-payment -v
+          python3 -B -m unittest discover -s tests/kit_cli/x402 -v
           python3 -B -m unittest discover -s tests/kit_cli/solo-office -v
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             swiftc projects/tax-slip/macos/scan.swift -o target/debug/cpt-tax-slip-scan

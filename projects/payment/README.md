@@ -7,7 +7,7 @@
 | 原本を読み、請求の同一性と金額を出す | `cpt.payment-document/1` を提供する拡張（[cpt-tax-slip](../tax-slip/README.md) など） |
 | 一つの請求を、同時に二つの支払いで走らせず、結果が分かるまで再送しない | cpt-payment |
 | してよいかを決める | `cpt act`（`autonomy.toml` の規則、または人の判断） |
-| 実際に払う | `cpt.payment-method/1` を守るコネクタ（[cpt-browser の手続き](../browser/README.md)、[solo-office の総合振込](../../kits/solo-office/README.md)など） |
+| 実際に払う | `cpt.payment-method/1` を守るコネクタ（[cpt-browser の手続き](../browser/README.md)、[solo-office の総合振込](../../kits/solo-office/README.md)、[cpt-x402](../x402/README.md) など） |
 
 請求書の管理や入金の記帳は帳簿の役目です。帳簿には、ここが返す `id` だけを控えてください。
 
