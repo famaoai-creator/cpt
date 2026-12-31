@@ -59,6 +59,8 @@ pub struct Ask<'a> {
     pub actor: Option<&'a str>,
     /// act: reversible or irreversible, as the operator declared the tool.
     pub effect: Option<&'a str>,
+    /// act: what making the write spends, where the operator said how to read it.
+    pub spend: Option<crate::spend::Spend>,
     /// act: the matter the write is asked in: its process, state and the states it visited.
     pub matter: Option<(&'a str, &'a str, Vec<String>)>,
     /// act, send, share: what cpt's filters found that still counts (`injection`, `secret`, ...).
@@ -105,6 +107,9 @@ pub struct Decided {
     pub compartment: String,
     pub subject: String,
     pub what: String,
+    /// act: what it spends ([`crate::spend`]): what later decisions count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<crate::spend::Counted>,
     pub mode: Mode,
     #[serde(default)]
     pub sampled: bool,
@@ -167,6 +172,7 @@ pub struct Ready {
     pub record_keys: bool,
     pub(super) sample: f64,
     pub(super) daily: Option<u32>,
+    pub(super) spend: Option<crate::spend::Limit>,
     pub(super) scopes: Vec<String>,
     /// The agreed shadow decisions in a row a pack asks before the rule goes live.
     pub(super) agreed_min: Option<u32>,
@@ -226,6 +232,10 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         if let Some(cap) = r.daily.filter(|c| live_today >= *c) {
             return Ok(Outcome::Person { why: format!("{cap} decided today already (daily)") });
         }
+        // Two writes decided at once are counted one after the other, here.
+        if let Some(why) = r.spend.as_ref().zip(a.spend.as_ref()).and_then(|(most, s)| most.over(&l, a.compartment, s, &today)) {
+            return Ok(Outcome::Person { why });
+        }
         // The person may have disagreed with a shadow decision since (docs/formal/autonomy A1).
         if let Some(min) = r.agreed_min.filter(|m| agreed_in_a_row(&l, &r.rule) < *m) {
             (mode, why) = (Mode::Shadow, format!("{} of {min} agreed shadow decisions in a row before it goes live", agreed_in_a_row(&l, &r.rule)));
@@ -260,6 +270,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         compartment: a.compartment.into(),
         subject: a.subject.into(),
         what: a.what.into(),
+        spend: a.spend.as_ref().map(crate::spend::Spend::counted),
         mode,
         sampled,
         agreed: None,

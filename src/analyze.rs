@@ -145,6 +145,7 @@ fn assumptions(decision: &str) -> String {
          context.decided_today >= 0 && context.agreed_in_a_row >= 0 && context.keys_named >= 0 && \
          context.sample_permille >= 0 && context.sample_permille <= 1000 && \
          (context.mode == \"live\" || context.mode == \"shadow\") && \
+         (if context has spend then context.spend.amount >= 0 else true) && \
          (if context has age_days then context.age_days >= 0 else true) }};\n"
     )
 }

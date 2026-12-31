@@ -80,6 +80,7 @@ pub fn base_for(decision: &str, compartment: &str) -> Rule {
         grace_max_days: None,
         tools: vec![],
         irreversible: false,
+        spend: None,
         files: vec![],
         key_record: None,
         lead_minutes: None,
@@ -96,7 +97,7 @@ pub fn base_for(decision: &str, compartment: &str) -> Rule {
 /// question must be a decision the queue waits on, the word one of its options, and the
 /// decision one a rule can be derived from (accept, send, act, dispatch); everything else
 /// is an error that says why, made before anything is answered.
-pub fn rule_for(root: &Path, q: &crate::queue::Question, word: &str, scope: Scope) -> Result<Rule, String> {
+pub fn rule_for(root: &Path, config: &Path, q: &crate::queue::Question, word: &str, scope: Scope) -> Result<Rule, String> {
     if q.kind != crate::queue::Kind::Decide {
         return Err("--remember derives a rule from a decision (accept, send, act, dispatch), not from a question or a note".into());
     }
@@ -150,6 +151,9 @@ pub fn rule_for(root: &Path, q: &crate::queue::Question, word: &str, scope: Scop
                     "{} is irreversible: no rule is derived from it (one written by hand takes irreversible writes only with irreversible = true)",
                     e.tool
                 ));
+            }
+            if crate::act::spend_of(config, &e)?.is_some() {
+                return Err(format!("{} spends: a rule for it is written by hand, with its limits (spend = {{ ... }})", e.tool));
             }
             let mut r = base_for("act", c);
             match scope {
@@ -292,7 +296,7 @@ mod tests {
     fn a_dispatch_remembered_narrows_by_source_and_destination() {
         let root = PathBuf::new();
         let q = decide("dispatch:company-b/from-me/m-1", "dispatch", &["company-c", "keep"]);
-        let r = rule_for(&root, &q, "company-c", Scope::Task).unwrap();
+        let r = rule_for(&root, &root, &q, "company-c", Scope::Task).unwrap();
         assert_eq!(r.decision, "dispatch");
         assert_eq!(r.compartment, "company-b");
         assert_eq!(r.source.as_deref(), Some("company-b/from-me"));
@@ -300,11 +304,11 @@ mod tests {
         assert_eq!(r.mode, Mode::Live);
         assert_eq!(r.sample, 0.05);
         // Connection: the source, wherever its items go.
-        let r = rule_for(&root, &q, "company-c", Scope::Connection).unwrap();
+        let r = rule_for(&root, &root, &q, "company-c", Scope::Connection).unwrap();
         assert_eq!(r.source.as_deref(), Some("company-b/from-me"));
         assert!(r.what.is_empty());
         // Always: any dispatch of the compartment.
-        let r = rule_for(&root, &q, "company-c", Scope::Always).unwrap();
+        let r = rule_for(&root, &root, &q, "company-c", Scope::Always).unwrap();
         assert!(r.source.is_none() && r.what.is_empty());
     }
 
@@ -312,7 +316,7 @@ mod tests {
     fn keeping_an_item_is_not_a_rule() {
         let root = PathBuf::new();
         let q = decide("dispatch:company-b/from-me/m-1", "dispatch", &["company-c", "keep"]);
-        let e = rule_for(&root, &q, "keep", Scope::Task).unwrap_err();
+        let e = rule_for(&root, &root, &q, "keep", Scope::Task).unwrap_err();
         assert!(e.contains("keeping"), "{e}");
     }
 
@@ -320,13 +324,13 @@ mod tests {
     fn a_word_the_question_does_not_offer_is_not_a_rule() {
         let root = PathBuf::new();
         let q = decide("dispatch:company-b/from-me/m-1", "dispatch", &["company-c", "keep"]);
-        assert!(rule_for(&root, &q, "company-d", Scope::Task).unwrap_err().contains("not an option"));
+        assert!(rule_for(&root, &root, &q, "company-d", Scope::Task).unwrap_err().contains("not an option"));
         // Nor is anything derived from a session's question or a note.
         let mut q = decide("act:company-b:a1", "act", &["deliver"]);
         q.kind = Kind::Answer;
-        assert!(rule_for(&root, &q, "deliver", Scope::Task).unwrap_err().contains("not from a question"));
+        assert!(rule_for(&root, &root, &q, "deliver", Scope::Task).unwrap_err().contains("not from a question"));
         // Nor from a decision of another kind.
         let q = decide("filter:company-b:abc", "filter", &["pass", "keep"]);
-        assert!(rule_for(&root, &q, "pass", Scope::Always).unwrap_err().contains("filter"));
+        assert!(rule_for(&root, &root, &q, "pass", Scope::Always).unwrap_err().contains("filter"));
     }
 }

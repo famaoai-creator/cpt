@@ -80,6 +80,10 @@ pub struct Rule {
     /// act: may decide writes the operator marked irreversible too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub irreversible: bool,
+    /// act: decides writes that spend (a connector's `spend`), within these limits, and no
+    /// others; without it a rule decides none that spend (see [`crate::spend`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend: Option<crate::spend::Limit>,
     /// config: the operator's files (relative to the config folder; a trailing `/` names a
     /// folder) whose change a program wrote through `cpt config put` the rule may accept.
     /// Never the files that declare limits or grants (`crate::ext::rule_may_accept`).
@@ -264,6 +268,9 @@ pub struct Pack {
     /// The most delegated decisions per rule per day.
     #[serde(default)]
     pub daily_max: Option<u32>,
+    /// act: the most a rule may let writes spend, by currency (`spend_max.JPY = { each = 10000 }`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spend_max: BTreeMap<String, crate::spend::Most>,
     /// Hours delegated decisions may be taken in (every pack's and the rule's must hold).
     #[serde(default)]
     pub hours: Option<String>,
@@ -307,7 +314,7 @@ impl Pack {
         if !(0.0..=1.0).contains(&self.sample_min) {
             return Err("sample_min is between 0 and 1".into());
         }
-        Ok(())
+        crate::spend::check_most(&self.spend_max)
     }
 }
 

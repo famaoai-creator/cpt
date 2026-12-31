@@ -65,7 +65,7 @@ max_items = 100
 ```
 
 - 支払いの承認は、これまでと同じく本人だけです。コネクタは、帳簿で承認済みの支払いと、請求・口座・合計が全部同じときだけ作ります。
-- `pay file` のたびに `cpt act` の判断が別に入ります。続けて尋ねられるのを避けるなら、`autonomy.toml` で `pay-transfer` の `execute` だけを `irreversible = true` の規則に任せます。任せても、本人の承認が無い支払いは作れません。
+- `pay file` のたびに `cpt act` の判断が別に入ります。続けて尋ねられるのを避けるなら、`autonomy.toml` で `pay-transfer` の `execute` だけを `irreversible = true` の規則に任せます。任せても、本人の承認が無い支払いは作れません。額にも上限を付けるなら、`[pay-transfer]` に `spend` を、規則に上限を書きます（[金額を限って任せる](../../docs/reference/autonomy.md)）。
 - 判断待ちになったら、120秒以内に答えます。過ぎたら、もう一度 `pay file` を動かします。
 - `bank` か `match` で全部の払いが付くと、台帳も `settled` になります。そのあとに `undo` しても、台帳は `settled` のままです。その請求は cpt-payment からは払い直せません。
 

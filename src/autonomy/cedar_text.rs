@@ -7,6 +7,10 @@ fn cedar_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
+fn cedar_list(v: &[String]) -> String {
+    format!("[{}]", v.iter().map(|x| cedar_str(x)).collect::<Vec<_>>().join(", "))
+}
+
 fn minutes_of(h: &str) -> Option<(u32, u32)> {
     parse_hours(h).ok()
 }
@@ -20,6 +24,17 @@ pub fn binding(e: &Effective, for_analysis: bool) -> String {
         format!("context.keys_named == {}", e.rule.keys.len()),
         format!("context.sample_permille == {}", (e.rule.sample * 1000.0).round() as i64),
     ];
+    if e.covers("act") {
+        c.push(match &e.rule.spend {
+            None => "!(context has spend)".into(),
+            Some(s) => format!(
+                "(context has spend && context.spend.currency == {} && context.spend.amount <= {} && {}.containsAll(context.spend.to))",
+                cedar_str(&s.currency),
+                s.each,
+                cedar_list(&s.payees)
+            ),
+        });
+    }
     if for_analysis {
         if let Some(d) = e.rule.daily {
             c.push(format!("context.decided_today < {d}"));
@@ -47,7 +62,6 @@ pub fn as_cedar(e: &Effective) -> String {
     let r = &e.rule;
     let resource = if r.compartment == "*" { "resource".to_owned() } else { format!("resource == Cpt::Compartment::{}", cedar_str(&r.compartment)) };
     let mut c = vec![binding(e, true)];
-    let list = |v: &[String]| format!("[{}]", v.iter().map(|x| cedar_str(x)).collect::<Vec<_>>().join(", "));
     if let Some(x) = &r.recipe {
         c.push(format!("(context has recipe && context.recipe == {})", cedar_str(x)));
     }
@@ -61,10 +75,10 @@ pub fn as_cedar(e: &Effective) -> String {
         _ => {}
     }
     if !r.to.is_empty() {
-        c.push(format!("(context has to && {}.contains(context.to))", list(&r.to)));
+        c.push(format!("(context has to && {}.contains(context.to))", cedar_list(&r.to)));
     }
     if !r.from.is_empty() {
-        c.push(format!("{}.containsAll(context.owners)", list(&r.from)));
+        c.push(format!("{}.containsAll(context.owners)", cedar_list(&r.from)));
     }
     if !r.delete_data {
         c.push("!context.delete_data".into());
@@ -83,7 +97,7 @@ pub fn as_cedar(e: &Effective) -> String {
         c.push(format!("(context has age_days && context.age_days >= {k})"));
     }
     if !r.tools.is_empty() {
-        c.push(format!("(context has tool && {}.contains(context.tool))", list(&r.tools)));
+        c.push(format!("(context has tool && {}.contains(context.tool))", cedar_list(&r.tools)));
     }
     if !r.files.is_empty() {
         let one = |f: &String| match f.strip_suffix('/') {

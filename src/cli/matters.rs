@@ -250,7 +250,14 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
             out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why }));
             continue;
         }
-        let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(state, &e));
+        let spend = match cpt::act::spend_of(config, &e) {
+            Ok(s) => s,
+            Err(why) => {
+                out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why }));
+                continue;
+            }
+        };
+        let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(state, &e), spend);
         // Keys are agents: one decision at a time per compartment, whichever tick (or program)
         // asks. The other leaves the write for its next round.
         let Some(_deciding) = cpt::act::keys_lock(state, &e.compartment)? else {
@@ -647,7 +654,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             }
             let mctx = e.matter.as_deref().map(|m| cpt::act::still_asked(&root, &config, &state, &e, m)).transpose()?;
             let subject = format!("{c}:{id}");
-            let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e));
+            let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e), cpt::act::spend_of(&config, &e)?);
             // A program's delivery is a rule's decision, as at a tick: the same keys, the same task,
             // and not while a tick decides a write of this compartment.
             // The keys' task (with what is on record about the matter) is built only for them: a
@@ -766,7 +773,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             // The person, or a rule whose `what` names this very word (never one that only
             // makes writes).
             let subject = format!("{c}:{id}");
-            let mut a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e));
+            let mut a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e), None);
             a.what = *word;
             let (by, _) = person_or_rule("cpt act settle", &a, env_session, &root, None)?;
             cpt::act::settle(&root, &state, &c, &id, made, &values, reason, &by, cpt::clock::now_unix())?;

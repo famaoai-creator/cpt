@@ -105,6 +105,7 @@ pub mod secret_help;
 pub mod secret_window;
 pub mod secrets;
 pub mod skills;
+pub mod spend;
 pub mod start;
 pub mod status;
 pub mod stdio_rpc;

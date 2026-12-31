@@ -62,7 +62,13 @@ pub fn decide(p: &Policy, a: &Ask, facts: &Facts, now: i64) -> Result<Considered
                     .into(),
             ));
         }
-        return Ok(Considered::Person("no rule delegates it".into()));
+        return Ok(Considered::Person(match &a.spend {
+            None => "no rule delegates it".into(),
+            Some(s) => format!(
+                "it spends {} {}, and no act rule with a spend limit names its currency and everyone it pays (a rule without one never decides it)",
+                s.amount, s.currency
+            ),
+        }));
     };
     // Keep the first match even when a pack requires more keys. Skipping it could
     // promote a later live rule when another pack is added.
@@ -128,6 +134,9 @@ pub fn decide(p: &Policy, a: &Ask, facts: &Facts, now: i64) -> Result<Considered
     if let Some(cap) = e.rule.daily.filter(|c| live_today >= *c) {
         return Ok(Considered::Person(format!("{cap} decided today already (daily)")));
     }
+    if let Some(why) = e.rule.spend.as_ref().zip(a.spend.as_ref()).and_then(|(most, s)| most.over(l, a.compartment, s, &today)) {
+        return Ok(Considered::Person(why));
+    }
     let agreed = agreed_in_a_row(l, &e.id);
     let mut mode = e.rule.mode;
     let mut why = String::from("the rule runs in the shadow");
@@ -171,6 +180,7 @@ pub fn decide(p: &Policy, a: &Ask, facts: &Facts, now: i64) -> Result<Considered
         record_keys: e.rule.key_record.is_some(),
         sample: e.rule.sample,
         daily: e.rule.daily,
+        spend: e.rule.spend.clone(),
         scopes,
         agreed_min: e.shadow_agreed_min,
     }))
@@ -235,6 +245,9 @@ pub(super) fn decision_context(a: &Ask, e: &Effective, minute: u32, local: i64, 
     }
     if let Some(e) = a.effect {
         ctx["effect"] = json!(e);
+    }
+    if let Some(s) = &a.spend {
+        ctx["spend"] = json!(s);
     }
     if !a.flags.is_empty() {
         ctx["flags"] = json!(a.flags);
