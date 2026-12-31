@@ -125,7 +125,7 @@ fn a_failing_job_does_not_stop_the_others_and_is_recorded() {
     assert_eq!(ran["ok"], false, "{ran}");
     assert_eq!(ran["jobs"][0]["ok"], false, "{ran}");
     assert_eq!(ran["jobs"][0]["exit_code"], 3, "{ran}");
-    assert!(ran["jobs"][0]["error"].as_str().unwrap().contains("boom"), "{ran}");
+    assert!(!ran.to_string().contains("boom"));
     assert_eq!(ran["jobs"][1]["ok"], true, "{ran}");
     assert_eq!(std::fs::read_to_string(t.base.join("tree/order.txt")).unwrap(), "second\n");
 
@@ -134,6 +134,27 @@ fn a_failing_job_does_not_stop_the_others_and_is_recorded() {
     let (code, status, err) = t.tick(&["status"]);
     assert_eq!(code, Some(1), "{status}{err}");
     assert_eq!(status["jobs"][0]["stale"], true, "{status}");
+    assert!(!status.to_string().contains("boom"));
     assert_eq!(status["jobs"][0]["exit_code"], 3, "{status}");
     assert_eq!(status["jobs"][1]["stale"], false, "{status}");
+}
+
+#[test]
+fn slow_job_advances_the_next_start_and_overlaps_preserve_success() {
+    let settings = SETTINGS.replace("echo first", "sleep 1; echo first");
+    let Some(t) = Tree::new(&settings) else { return };
+    assert_eq!(t.tick(&["check-settings"]).0, Some(0));
+    std::thread::scope(|scope| {
+        let older = scope.spawn(|| t.tick(&["tick", "--now", "100"]));
+        let (code, ran, err) = t.tick(&["tick", "--now", "500"]);
+        assert_eq!(code, Some(0), "{ran}{err}");
+        assert!(ran["jobs"][1]["started_at"].as_i64().unwrap() >= 501);
+        let (code, ran, err) = older.join().unwrap();
+        assert_eq!(code, Some(0), "{ran}{err}");
+    });
+    let (code, status, err) = t.tick(&["status", "--now", "510"]);
+    assert_eq!(code, Some(0), "{status}{err}");
+    for job in status["jobs"].as_array().unwrap() {
+        assert!(job["last_ok_at"].as_i64().unwrap() >= 501);
+    }
 }

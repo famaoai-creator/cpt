@@ -209,8 +209,8 @@ pub struct Freshness {
 }
 
 pub fn freshness(record: Option<&JobRecord>, now: i64, stale_after_minutes: u64) -> Freshness {
-    let age_minutes = record.and_then(|r| r.last_ok_at).map(|at| (now - at).div_euclid(60));
-    let stale = age_minutes.is_none_or(|age| age > stale_after_minutes as i64);
+    let age_minutes = record.and_then(|r| r.last_ok_at).map(|at| now.saturating_sub(at).div_euclid(60));
+    let stale = age_minutes.is_none_or(|age| age > 0 && age as u64 > stale_after_minutes);
     Freshness { age_minutes, stale }
 }
 
@@ -274,5 +274,7 @@ mod tests {
         // last_ok_at never moves backwards.
         r.record_run(now - 7200, now - 7190, Some(0), None);
         assert_eq!(r.last_ok_at, Some(now - 590));
+        assert!(!freshness(Some(&r), i64::MAX, u64::MAX).stale);
+        assert!(!freshness(Some(&r), i64::MIN, 15).stale);
     }
 }

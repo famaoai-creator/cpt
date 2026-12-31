@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 /// A job's answer is its own business; the bundle keeps none of it. The cap
 /// only stops a job that answers without end.
 const MAX_JOB_OUTPUT: u64 = 8 << 20;
-/// Diagnostics kept for the failure record: the first bytes, one line shown.
+/// Bound diagnostics without forwarding potentially private job output.
 const MAX_JOB_DIAGNOSTICS: u64 = 64 << 10;
 
 fn usage() -> &'static str {
@@ -92,7 +92,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 
 fn find_root(named: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(r) = named {
-        return if r.join(cpt_client::layout::ROOT_FILE).is_file() { Ok(r.to_path_buf()) } else { Err(format!("--root {}: not a managed tree", r.display())) };
+        return if r.join(cpt_client::layout::ROOT_FILE).is_file() {
+            r.canonicalize().map_err(|e| e.to_string())
+        } else {
+            Err(format!("--root {}: not a managed tree", r.display()))
+        };
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     cpt_client::layout::managed_root(&cwd)
@@ -124,8 +128,7 @@ fn record_of(world: &World, job: &Job) -> Result<Option<JobRecord>, String> {
     Ok(kv.value.as_ref().map(JobRecord::from_value))
 }
 
-/// Run one job to its end within its time limit. The answer is dropped; the
-/// first line of its diagnostics is kept for the failure record.
+/// Run one job to its end within its time limit. Drop both output streams.
 fn run_job(world: &World, job: &Job, now: i64) -> (JobRecord, Value) {
     let started = Instant::now();
     let mut command = Command::new(&job.program);
@@ -137,18 +140,14 @@ fn run_job(world: &World, job: &Job, now: i64) -> (JobRecord, Value) {
     let (exit_code, error) = match cpt_client::run_bounded(&mut command, None, &limits) {
         Ok(ran) => {
             let code = ran.status.code().map(i64::from);
-            let error = (code != Some(0)).then(|| {
-                let text = String::from_utf8_lossy(&ran.stderr);
-                let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no diagnostics");
-                cpt_client::clip(&format!("{} exited {code:?}: {line}", job.name), 500)
-            });
+            let error = (code != Some(0)).then(|| format!("{} exited {}", job.name, ran.status));
             (code, error)
         }
         Err(Stopped::Spawn(e)) => (None, Some(cpt_client::clip(&format!("{} did not start: {e}", job.name), 500))),
         Err(stopped) => (None, Some(cpt_client::clip(&format!("{}: {stopped}", job.name), 500))),
     };
-    let finished_at = now + started.elapsed().as_secs() as i64;
-    let mut record = record_of(world, job).ok().flatten().unwrap_or_default();
+    let finished_at = now.saturating_add(started.elapsed().as_secs() as i64);
+    let mut record = JobRecord::default();
     record.record_run(now, finished_at, exit_code, error.clone());
     let shown = json!({
         "name": job.name,
@@ -162,15 +161,32 @@ fn run_job(world: &World, job: &Job, now: i64) -> (JobRecord, Value) {
     (record, shown)
 }
 
+// Retry only the ledger update. A conflict must never re-run the job.
+fn save_run(world: &World, job: &Job, mut record: JobRecord) -> Result<(), String> {
+    let key = format!("job/{}", job.name);
+    for _ in 0..8 {
+        let current = world.store.get(&key).map_err(|e| format!("store: {e}"))?;
+        if let Some(value) = current.value {
+            let previous = JobRecord::from_value(&value);
+            record.last_ok_at = record.last_ok_at.max(previous.last_ok_at);
+        }
+        if world.store.cas(&key, &record.to_value(), current.version).map_err(|e| format!("store: {e}"))?.is_some() {
+            return Ok(());
+        }
+    }
+    Err(format!("store: concurrent updates to {key}"))
+}
+
 fn tick(world: &World, now: i64) -> Result<ExitCode, String> {
     let mut shown = Vec::new();
     let mut all_ok = true;
+    let start = Instant::now();
     for job in &world.settings.jobs {
         // One job failing does not stop the others: a stuck notify must not
         // keep resume from dispatching, and the record says which failed.
-        let (record, job_shown) = run_job(world, job, now);
+        let (record, job_shown) = run_job(world, job, now.saturating_add(start.elapsed().as_secs() as i64));
         all_ok &= record.ok;
-        world.store.put(&format!("job/{}", job.name), &record.to_value()).map_err(|e| format!("store: {e}"))?;
+        save_run(world, job, record)?;
         shown.push(job_shown);
     }
     world.store.put("last-tick", &json!({ "at": now, "ok": all_ok })).map_err(|e| format!("store: {e}"))?;
