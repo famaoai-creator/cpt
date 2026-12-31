@@ -32,6 +32,7 @@ use cpt_services::loops::Stall;
 pub use cpt_services::loops::{Record, Watch, WATCH_EVERY, WATCH_LATE_AFTER};
 use serde::Serialize;
 use serde_json::{json, Value};
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -46,6 +47,9 @@ pub struct Loop {
     pub every: i64,
     pub stall_after: i64,
     pub timeout: i64,
+    /// Group name and position in its ordered membership.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<(String, usize)>,
     pub sha256: Option<String>,
 }
 
@@ -73,7 +77,7 @@ pub fn name_ok(name: &str) -> bool {
 /// The loops of `<config>/loops.toml` (none if there is no file).
 pub fn read(config: &Path) -> Result<Vec<Loop>, String> {
     let p = config.join(FILE);
-    let text = match fs::read_to_string(&p) {
+    let text = match cpt_client::files::read_text_at_most(&p, crate::ext::MAX_CONFIG_TEXT as u64) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {e}", p.display())),
@@ -86,18 +90,46 @@ pub fn parse(text: &str) -> Result<Vec<Loop>, String> {
     let mut out = Vec::new();
     let Some(t) = v.as_table() else { return Ok(out) };
     for k in t.keys() {
-        if k != "loop" {
+        if k != "loop" && k != "loop_group" {
             return Err(format!("unknown table {k:?}: loops are [loop.<name>]"));
         }
     }
-    let Some(loops) = t.get("loop").and_then(|l| l.as_table()) else { return Ok(out) };
+    let empty = toml::Table::new();
+    let table = |key: &str| t.get(key).map_or(Ok(&empty), |v| v.as_table().ok_or_else(|| format!("{key} must be a table")));
+    let loops = table("loop")?;
+    let mut membership = std::collections::BTreeMap::new();
+    for (name, value) in table("loop_group")? {
+        if !name_ok(name) || loops.contains_key(name) {
+            return Err(format!("invalid or conflicting loop group name {name:?}"));
+        }
+        let group = value
+            .as_table()
+            .filter(|g| g.keys().all(|k| matches!(k.as_str(), "members" | "every")))
+            .ok_or_else(|| format!("loop_group {name}: expected members and every"))?;
+        let every = crate::intake::duration(group.get("every").and_then(toml::Value::as_str).ok_or_else(|| format!("loop_group {name}: missing every"))?)?;
+        let members = group
+            .get("members")
+            .and_then(toml::Value::as_array)
+            .filter(|m| (1..=16).contains(&m.len()))
+            .ok_or_else(|| format!("loop_group {name}: expected 1 to 16 members"))?;
+        for (index, member) in members.iter().enumerate() {
+            let key = member.as_str().filter(|m| loops.contains_key(*m)).ok_or_else(|| format!("loop_group {name}: expected an existing loop name"))?;
+            if membership.insert(key, (name, index, every)).is_some() {
+                return Err(format!("loop {key} belongs to more than one group or is repeated"));
+            }
+        }
+    }
     for (name, l) in loops {
         let bad = |what: &str| format!("loop {name}: {what}");
         if !name_ok(name) {
             return Err(bad("a name is lowercase letters, digits, '-' and '_', a letter or digit first, at most 63"));
         }
         let l = l.as_table().ok_or_else(|| bad("a table"))?;
-        for k in l.keys() {
+        for (k, value) in l {
+            // A mistyped pin or timeout must never silently turn into a default.
+            if membership.contains_key(name.as_str()) && k != "args" && !value.is_str() {
+                return Err(bad(&format!("{k:?} must be a string")));
+            }
             if !["compartment", "program", "args", "every", "stall_after", "timeout", "sha256"].contains(&k.as_str()) {
                 return Err(bad(&format!("unknown key {k:?}")));
             }
@@ -118,7 +150,15 @@ pub fn parse(text: &str) -> Result<Vec<Loop>, String> {
                 .collect::<Result<_, _>>()?,
         };
         let dur = |k: &str| -> Result<Option<i64>, String> { s(k).map(crate::intake::duration).transpose().map_err(|e| bad(&format!("{k}: {e}"))) };
-        let every = dur("every")?.ok_or_else(|| bad("every (5m)"))?;
+        let (every, group) = match membership.get(name.as_str()) {
+            Some((group, index, every)) => {
+                if l.contains_key("every") && dur("every")? != Some(*every) {
+                    return Err(bad("every must match the loop group or be omitted"));
+                }
+                (*every, Some(((*group).clone(), *index)))
+            }
+            None => (dur("every")?.ok_or_else(|| bad("every (5m)"))?, None),
+        };
         if !(60..=86_400).contains(&every) {
             return Err(bad("every is 1m to 1d"));
         }
@@ -140,7 +180,15 @@ pub fn parse(text: &str) -> Result<Vec<Loop>, String> {
             None => None,
             Some(h) => Some(cpt_client::sha256_pin(h).ok_or_else(|| bad("sha256 is 64 hex digits"))?),
         };
-        out.push(Loop { name: name.clone(), compartment, program, args, every, stall_after, timeout, sha256 });
+        if group.is_some() {
+            if timeout == 0 {
+                return Err(bad("group members need a finite timeout"));
+            }
+            if !cpt_client::name::line_ok(&program.to_string_lossy(), 1024) || args.len() > 32 || args.iter().any(|a| !cpt_client::name::line_ok(a, 1024)) {
+                return Err(bad("group members take up to 32 arguments and one-line paths and arguments of up to 1024 characters"));
+            }
+        }
+        out.push(Loop { group, name: name.clone(), compartment, program, args, every, stall_after, timeout, sha256 });
     }
     Ok(out)
 }
@@ -188,6 +236,23 @@ pub fn mark_installed(state: &Path, name: &str, at: Option<i64>) -> Result<(), S
     update(state, name, |r| r.installed_at = at).map(|_| ())
 }
 
+/// Change schedule ownership and the log together under the member record lock.
+pub fn set_schedule(state: &Path, name: &str, group: Option<&str>, installed: Option<(i64, &Path)>) -> Result<(), String> {
+    update(state, name, |r| {
+        r.installed_at = installed.map(|(at, _)| at);
+        r.schedule_group = installed.and(group).map(str::to_owned);
+        r.log = installed.map(|(_, log)| log.to_path_buf());
+    })
+    .map(|_| ())
+}
+
+pub fn group_lock(state: &Path, name: &str) -> Result<Option<crate::platform::Locked>, String> {
+    if !name_ok(name) {
+        return Err("invalid group name".into());
+    }
+    lock(state, &format!("_group-{name}"))
+}
+
 /// Where the installed OS job appends its output (`crate::platform::schedule_log`), kept
 /// with the record so that the status and a stall's inform can name it (`None`: removed).
 pub fn mark_log(state: &Path, name: &str, log: Option<&Path>) -> Result<(), String> {
@@ -208,7 +273,8 @@ pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
         Stall::NeverStarted(age) => {
             let state = std::env::var_os("CPT_STATE_DIR").map(PathBuf::from).unwrap_or_default();
             let hint = crate::platform::unstarted_hint(crate::platform::Os::host(), &[&state]).map(|h| format!("; {h}")).unwrap_or_default();
-            format!("installed {} ago, never started by the OS: check its OS job (cpt loop schedule {} show){hint}", words(age), l.name)
+            let job = l.group.as_ref().map_or_else(|| format!("schedule {}", l.name), |(g, _)| format!("group {g} schedule"));
+            format!("installed {} ago, never started by the OS: check its OS job (cpt loop {job} show){hint}", words(age))
         }
         Stall::Running(age) => format!("one run has gone on for {} (stall_after {}; timeout none: it is not stopped)", words(age), words(l.stall_after)),
         Stall::SinceSuccess(age) => format!("no successful run for {} (stall_after {})", words(age), words(l.stall_after)),
@@ -280,7 +346,7 @@ pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, Str
     update(state, &l.name, |r| r.start(started))?;
     let says = crate::diag::CPT.compartment(l.compartment.as_str());
     says.debug("loop.run", format!("loop {} run {id}: starting {}", l.name, l.program.display()));
-    let outcome = launch(l, cpt);
+    let outcome = launch(l, cpt, root);
     let finished = crate::clock::now_unix();
     says.debug(
         "loop.run",
@@ -295,7 +361,7 @@ pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, Str
     Ok(json!({ "name": l.name, "id": id, "exit": r.exit, "error": r.error, "seconds": finished - started, "failures": r.failures }))
 }
 
-fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
+fn launch(l: &Loop, cpt: &Path, root: &Path) -> Result<i32, String> {
     // A pinned loop runs the copy the pin was checked on: rewriting its program
     // afterwards — or between the check and this start — changes nothing.
     let (mut command, _pinned) = match &l.sha256 {
@@ -305,7 +371,14 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
         }
         None => (std::process::Command::new(&l.program), None),
     };
-    command.args(l.argv(cpt)).stdin(std::process::Stdio::null());
+    if l.group.is_some() {
+        // One JSON response for the group. Child output may include private diagnostics.
+        command.current_dir(root).env_clear().envs(cpt_client::kept_env()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        command.args(l.argv(cpt).iter().map(|a| a.replace("{root}", &root.to_string_lossy())));
+    } else {
+        command.args(l.argv(cpt));
+    }
+    command.stdin(std::process::Stdio::null());
     crate::platform::isolate(&mut command);
     let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", l.program.display()))?;
     let deadline = (l.timeout > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64));

@@ -148,7 +148,7 @@ shadow の間の決定は誰にも届いていないので、live にすると�
 
 ### 定期実行（cpt loop への登録）
 
-`tick` は `cpt loop` に登録して回します。まとめの定時（`batch_times`）を過ぎてから次の `tick` で digest が出るので、間隔は定時に対して十分短くします（例: 5分）。
+`tick` は `cpt loop` に登録して回します。resume など他の tick と合わせて回す場合は、[ループグループ](../../docs/reference/work.md#loop-group) を使って loop 登録を1件にし、止まったことに `cpt loop group resident status` で気づける形を推奨します。以下は単独で登録する場合です。まとめの定時（`batch_times`）を過ぎてから次の `tick` で digest が出るので、間隔は定時に対して十分短くします（例: 5分）。
 
 ```toml
 # <config>/loops.toml

@@ -347,9 +347,9 @@ esac
     grantpt(&master).unwrap();
     unlockpt(&master).unwrap();
     let terminal = ptsname(&master, Vec::new()).unwrap();
-    let run = |action| {
+    let schedule = |args: &[&str]| {
         tree::cpt()
-            .args(["intake", "schedule", action])
+            .args(args)
             .stdin(fs::File::open(terminal.to_str().unwrap()).unwrap())
             .current_dir(&t.root)
             .env("HOME", &home)
@@ -359,6 +359,7 @@ esac
             .output()
             .unwrap()
     };
+    let run = |action| schedule(&["intake", "schedule", action]);
     let show = || {
         let output = run("show");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -387,6 +388,29 @@ esac
     assert!(run("remove").status.success());
     assert!(!file.exists());
     assert_eq!(show()["registration"], "absent");
+
+    t.define("exit 0", GROUP);
+    // The stub tracks one OS job. Keep the shared watch installed separately.
+    cpt::loops::mark_watch_installed(&t.state, Some(100)).unwrap();
+    let group = |action| schedule(&["loop", "group", "resident", "schedule", action]);
+    let installed = group("install");
+    assert!(installed.status.success(), "{}", String::from_utf8_lossy(&installed.stderr));
+    let x = cpt::loops::record(&t.state, "x");
+    let a = cpt::loops::record(&t.state, "a");
+    assert_eq!(x.schedule_group.as_deref(), Some("resident"));
+    assert!(x.installed_at.is_some() && x.installed_at == a.installed_at);
+    assert_eq!(x.log, a.log);
+    let by_member = schedule(&["loop", "schedule", "x", "show"]);
+    let by_group = group("show");
+    assert!(by_member.status.success() && by_group.status.success());
+    assert_eq!(by_member.stdout, by_group.stdout);
+    assert!(schedule(&["loop", "schedule", "x", "install"]).status.success());
+    assert!(!schedule(&["loop", "schedule", "x", "remove"]).status.success());
+    assert!(group("remove").status.success());
+    for name in ["x", "a"] {
+        let r = cpt::loops::record(&t.state, name);
+        assert!(r.installed_at.is_none() && r.log.is_none() && r.schedule_group.is_none());
+    }
 }
 
 #[test]
@@ -524,4 +548,93 @@ fn off_a_terminal_a_diagnostic_is_one_json_line_and_cpt_log_adds_the_debug_ones(
         assert!(d.get("run").is_none(), "no launch, no run: {d}");
     }
     assert!(of_the_run[1]["message"].as_str().unwrap().contains("exit 0 after "), "{}", of_the_run[1]);
+}
+
+const GROUP: &str = r#"
+[loop.a]
+compartment = "acme"
+program = "/bin/sh"
+args = ["-c", "echo a >> {root}/ran"]
+[loop_group.resident]
+members = ["x", "a"]
+every = "5m"
+"#;
+
+#[test]
+fn group_uses_member_records_and_respects_holds_and_overlap() {
+    let t = T::new();
+    t.define("echo x >> ran; echo private; echo private >&2", GROUP);
+    let run = ["loop", "group", "resident", "run"];
+    let status = ["loop", "group", "resident", "status"];
+    let (ok, job, err) = t.cpt(&["loop", "group", "resident", "schedule", "export"]);
+    assert!(ok, "{err}");
+    assert_eq!(job["args"], serde_json::json!(run));
+    assert_eq!(job["every_seconds"], 300);
+    assert!(!t.cpt(&["loop", "schedule", "x", "export"]).0);
+    assert!(!t.cpt(&["loop", "run", "x"]).0);
+    assert!(!t.cpt(&status).0);
+    let guard = cpt::loops::group_lock(&t.state, "resident").unwrap().unwrap();
+    assert!(t.cpt(&run).1["run"]["skipped"].is_string());
+    assert!(!t.mark().exists());
+    drop(guard);
+    let (ok, v, err) = t.cpt(&run);
+    assert!(ok && !err.contains("private"), "{err}");
+    schema::validate(&Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/cpt.loop-run-1.schema.json"), &v);
+    assert_eq!(v["run"]["members"][0]["name"], "x");
+    assert_eq!(fs::read_to_string(t.mark()).unwrap(), "x\na\n");
+    let (ok, v, err) = t.cpt(&status);
+    assert!(ok, "{v} {err}");
+    schema::validate(&Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/cpt.loops-1.schema.json"), &v);
+    assert_eq!(v["items"][1]["age_minutes"], 0);
+    cpt::autonomy::hold(&t.root, &t.state, "loop:x", "pause", "person:test").unwrap();
+    assert!(t.cpt(&run).1["run"]["members"][0]["skipped"].is_string());
+    assert_eq!(fs::read_to_string(t.mark()).unwrap(), "x\na\na\n");
+    assert_eq!(cpt::loops::record(&t.state, "x").runs, 1);
+    cpt::loops::mark_installed(&t.state, "x", Some(100)).unwrap();
+    assert!(!t.cpt(&run).0);
+    assert_eq!(lines(&t.mark()), 3);
+    cpt::loops::mark_installed(&t.state, "x", None).unwrap();
+    fs::write(t.config.join("loops.toml"), fs::read_to_string(t.config.join("loops.toml")).unwrap() + "# changed").unwrap();
+    assert!(t.cpt(&run).2.contains("cpt ext accept"));
+}
+
+#[test]
+fn group_continues_after_timeout_and_reports_failure() {
+    let t = T::new();
+    t.define("sleep 10", &format!("timeout = \"1s\"\n{GROUP}"));
+    let out = tree::cpt()
+        .args(["loop", "group", "resident", "run"])
+        .current_dir(&t.root)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["run"]["members"][0]["error"].as_str().unwrap().contains("timeout"));
+    assert_eq!(fs::read_to_string(t.mark()).unwrap(), "a\n");
+    assert!(!t.cpt(&["loop", "group", "resident", "status"]).0);
+}
+
+#[test]
+fn groups_require_unique_existing_members_and_one_interval() {
+    let text = GROUP.replace("\"x\", ", "");
+    assert_eq!(cpt::loops::parse(&text).unwrap()[0].every, 300);
+    for bad in [
+        GROUP.to_string(),
+        text.replace("[loop.a]", "[loop.a]\nsha256 = 123"),
+        text.replace("[loop.a]", "[loop.a]\ntimeout = 123"),
+        text.replace("echo a", "echo\\na"),
+        text.replace("[\"a\"]", "[]"),
+        text.replace("[\"a\"]", "[\"a\",\"a\"]"),
+        text.replace("[loop.a]", "[loop.a]\nevery = \"6m\""),
+        text.replace("[loop.a]", "[loop.a]\ntimeout = \"none\""),
+        format!("{text}\n[loop_group.other]\nmembers=[\"a\"]\nevery=\"5m\""),
+    ] {
+        assert!(cpt::loops::parse(&bad).is_err(), "{bad}");
+    }
+    let mut r = cpt::loops::Record::default();
+    r.finish(50, Ok(0));
+    r.finish(40, Ok(0));
+    assert_eq!(r.ok_at, Some(50));
 }

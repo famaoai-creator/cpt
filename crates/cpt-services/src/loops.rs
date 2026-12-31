@@ -9,6 +9,8 @@ pub struct Record {
     /// When its OS schedule was installed (stall is counted from here until it succeeds).
     #[serde(default)]
     pub installed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_group: Option<String>,
     #[serde(default)]
     pub started_at: Option<i64>,
     #[serde(default)]
@@ -72,7 +74,7 @@ impl Record {
         if self.error.is_some() {
             self.failures = self.failures.saturating_add(1);
         } else {
-            self.ok_at = Some(at);
+            self.ok_at = Some(self.ok_at.map_or(at, |old| old.max(at)));
             self.failures = 0;
         }
     }
