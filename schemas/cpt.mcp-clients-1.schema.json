@@ -40,6 +40,7 @@
           "id": { "type": "string" },
           "name": { "type": "string" },
           "aliases": { "type": "array", "items": { "type": "string" } },
+          "declared": { "type": "boolean", "description": "the operator declared it in <config>/mcp-clients.toml, not cpt" },
           "installed": { "type": "boolean" },
           "mcp_config_path": { "type": ["string", "null"] },
           "mcp_format": { "type": ["string", "null"] },

@@ -180,6 +180,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | `store` `surface` | carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他のコンパートメントの情報を運ばない |
 | `engine` `tool-runtime` `source` | compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
 | `proof-solver` | compute | Cedar の証明に使う SMT の判定を返す | 証明ソルバー | `proof-solvers.toml` の `[solvers.<name>]` | 標準入出力の対話式 SMT-LIB 2 | 運用者が設定を明示的に受け入れる。セッション外で実行し、判定はソルバーを信頼する |
+| `mcp-client` | translate | 外の AI ツールの設定の形に合わせて、cpt の MCP サーバーを登録する | 外部 MCP クライアント | `mcp-clients.toml` の `[client.<id>]` | 組み込みの一覧と同じ TOML | 受け入れたとおりの内容のときだけ使う。書く先はホーム・設定・アプリのフォルダの中だけ。動かすプログラムは書けない。grant は別に人か規則が出す |
 | `adapter` `driver` | translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI（adapter は 1、driver は 2） | sha256 必須、import なし。組み込みと突き合わせ |
 <!-- /points -->
 
@@ -209,7 +210,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 同じモジュールを別パスから使う場合も、一覧の検査では各パスのバイト列を照合します。同一検査中に限り、同じ SHA-256 と確認できたもののコンパイル結果を共有します。個別起動では指定パスを必ず検証し、異なる pin の接続と名前・接尾辞を照合します。
 
 - **固定の確認**　`cpt ext check` は不一致や読み込み失敗をエラーにし、任意の未設定（`not pinned`）と未対応（`unsupported`）を区別して知らせます。コマンドの固定は先頭のプログラムが対象です。スクリプトはシバンを付けて直接実行してください。受け入れ済みの拡張の許可がプログラムを名前だけで書いているときは、`warnings` に書き直す絶対パスを出します（終了コードは変えません）。
-- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は <!-- governed -->`connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml`、`kits-local/`、`loops.toml`、`kit-indexes.toml`、`proof-solvers.toml`、`generation-extensions/`、`updates.toml`<!-- /governed --> です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
+- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は <!-- governed -->`connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml`、`kits-local/`、`loops.toml`、`kit-indexes.toml`、`mcp-clients.toml`、`proof-solvers.toml`、`generation-extensions/`、`updates.toml`<!-- /governed --> です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。ワーカー、案件の源、cpt が自分で呼ぶコネクターは、どのコマンドから動かすときも確かめます。`cpt agreement dispose` だけは、ワーカーを動かさずに続けます。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。
@@ -304,6 +305,43 @@ retries = 2
 scopes = ["company-a", "operator"]   # 状態を置いてよい範囲：コンパートメント、operator、"*"（すべてのコンパートメント）
 surface = false                      # 人への問いを表示し、答えを運ぶ表示面か
 ```
+
+### 外部 MCP クライアントを足す（`mcp-clients.toml`）
+
+`cpt mcp grant --client`・`clients`・`install-skill`・`uninstall` が知っている AI ツールは、[組み込みの一覧](../crates/cpt-adapter/src/external_clients.toml)にあるものです。ほかのツールは、同じ形で `<config>/mcp-clients.toml` に書けば、cpt を作り直さずに使えます。
+
+```toml
+[client.newtool]
+name = "New Tool"
+bins = ["newtool"]                      # PATH で探す名前。markers・apps と合わせて、入っているかを見る
+markers = [{ home = ".newtool" }]
+skills = { home = ".newtool/skills" }   # skill を読むフォルダ（無ければ書かない）
+
+[client.newtool.mcp]
+file = { home = ".newtool/mcp.json", env = "NEWTOOL_HOME", under = "mcp.json" }
+format = "json"                         # json か toml
+key_path = ["mcpServers"]               # サーバーの一覧までのキー
+entry = { type = "stdio" }              # 項目の形。下の表
+```
+
+```sh
+cpt ext accept                          # 人が受け入れる
+cpt mcp clients                         # declared: true で並ぶ
+cpt mcp grant company-a --destination newtool --client newtool
+```
+
+- **場所**：`home`（ホーム）、`config`（`$XDG_CONFIG_HOME`、無ければ `~/.config`）、`app_data`（OS のアプリ用フォルダ）のどれか1つからの相対パスです。`env` の変数があれば、そのフォルダの中の `under` を使います。`..` や絶対パスは断ります。
+- **ほかの項目**：`aliases`（別名）、`apps`（macOS の `.app`）、`also_reads`（ほかに読む skill のフォルダ）、`mcp.alt_files`（あればそちらを使う設定ファイル）です。
+- **組み込みと同じ id で書くと、置き換えます。** 設定の場所が変わったツールに使えます。項目は引き継がないので、全部書きます。
+- **受け入れるまでは使いません。** ファイルがあって受け入れ前なら、組み込みのツールも含めてこれらのコマンドは止まります。grant を終わらせる `cpt mcp revoke` は使えます。
+- **動かすプログラムは書けません。** 登録は必ず cpt が設定ファイルに書きます。`owner_cli` は組み込みだけのものです。
+
+| `entry` の項目 | 値 | 書かなければ |
+|---|---|---|
+| `type` | 項目の `type` に書く文字列 | 書かない |
+| `command` | `string`（`command` と `args`）、`list`（`command` に全部） | `string` |
+| `env` | 変数を入れるキー。`env`、`environment` | `env` |
+| `set` | ほかに書く設定（真偽、文字列、文字列のリスト）。例 `{ disabled = false }` | 無し |
 
 ### ほかの拡張の機能を使う（`cpt ext resolve`、`cpt.ext-resolve/1`）
 

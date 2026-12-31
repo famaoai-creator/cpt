@@ -80,6 +80,7 @@ pub mod mail;
 pub mod matter;
 pub mod mcp;
 pub mod mcp_bridge;
+pub mod mcp_clients;
 pub mod mcp_find;
 pub mod memory;
 pub mod merge;

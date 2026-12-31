@@ -1,0 +1,161 @@
+# The external MCP clients cpt knows: where each keeps its MCP servers and its skills.
+# An operator adds one, or replaces one of these, in the same form in <config>/mcp-clients.toml
+# (docs/extending.md). Paths are relative to one of `home`, `config` ($XDG_CONFIG_HOME, else
+# ~/.config) and `app_data` (the OS's folder for applications); where the variable `env` is
+# set, the path is `under` the folder it names. `owner_cli` is only for the clients here.
+
+[client.amp]
+name = "Amp"
+bins = ["amp"]
+markers = [{ config = "amp" }]
+skills = { home = ".agents/skills" }
+[client.amp.mcp]
+file = { config = "amp/settings.json" }
+format = "json"
+key_path = ["amp.mcpServers"]
+
+[client.antigravity]
+name = "Google Antigravity"
+aliases = ["google-antigravity", "agy"]
+bins = ["agy"]
+markers = [{ home = ".gemini/antigravity" }, { home = ".gemini/config" }, { home = ".gemini/antigravity-cli" }]
+apps = ["Antigravity.app"]
+skills = { home = ".gemini/config/skills" }
+[client.antigravity.mcp]
+file = { home = ".gemini/config/mcp_config.json" }
+format = "json"
+key_path = ["mcpServers"]
+
+[client.claude-code]
+name = "Claude Code"
+aliases = ["claude"]
+bins = ["claude"]
+markers = [{ home = ".claude", env = "CLAUDE_CONFIG_DIR" }, { home = ".claude.json" }]
+skills = { home = ".claude/skills", env = "CLAUDE_CONFIG_DIR", under = "skills" }
+[client.claude-code.mcp]
+file = { home = ".claude.json", env = "CLAUDE_CONFIG_DIR", under = ".claude.json" }
+format = "json"
+key_path = ["mcpServers"]
+entry = { type = "stdio" }
+owner_cli = "claude"
+
+[client.cline]
+name = "Cline"
+bins = ["cline"]
+markers = [{ home = ".cline" }]
+skills = { home = ".cline/skills" }
+[client.cline.mcp]
+file = { home = ".cline/data/settings/cline_mcp_settings.json", env = "CLINE_DATA_DIR", under = "settings/cline_mcp_settings.json" }
+format = "json"
+key_path = ["mcpServers"]
+entry = { set = { disabled = false } }
+
+[client.codex]
+name = "OpenAI Codex"
+aliases = ["openai-codex"]
+bins = ["codex"]
+markers = [{ home = ".codex", env = "CODEX_HOME" }]
+apps = ["Codex.app"]
+skills = { home = ".agents/skills" }
+[client.codex.mcp]
+file = { home = ".codex/config.toml", env = "CODEX_HOME", under = "config.toml" }
+format = "toml"
+key_path = ["mcp_servers"]
+
+[client.copilot-cli]
+name = "GitHub Copilot CLI"
+aliases = ["copilot"]
+bins = ["copilot"]
+markers = [{ home = ".copilot", env = "COPILOT_HOME" }]
+skills = { home = ".agents/skills" }
+[client.copilot-cli.mcp]
+file = { home = ".copilot/mcp-config.json", env = "COPILOT_HOME", under = "mcp-config.json" }
+format = "json"
+key_path = ["mcpServers"]
+entry = { type = "local", set = { tools = ["*"] } }
+
+[client.cursor]
+name = "Cursor"
+bins = ["cursor", "cursor-agent"]
+markers = [{ home = ".cursor" }]
+apps = ["Cursor.app"]
+skills = { home = ".agents/skills" }
+also_reads = [{ home = ".claude/skills" }, { home = ".codex/skills" }]
+[client.cursor.mcp]
+file = { home = ".cursor/mcp.json" }
+format = "json"
+key_path = ["mcpServers"]
+entry = { type = "stdio" }
+
+[client.gemini-cli]
+name = "Gemini CLI"
+aliases = ["gemini"]
+bins = ["gemini"]
+markers = [{ home = ".gemini/settings.json", env = "GEMINI_CLI_HOME", under = ".gemini/settings.json" }]
+skills = { home = ".agents/skills" }
+[client.gemini-cli.mcp]
+file = { home = ".gemini/settings.json", env = "GEMINI_CLI_HOME", under = ".gemini/settings.json" }
+format = "json"
+key_path = ["mcpServers"]
+
+[client.kiro]
+name = "Kiro"
+bins = ["kiro-cli", "kiro"]
+markers = [{ home = ".kiro" }]
+apps = ["Kiro.app"]
+skills = { home = ".kiro/skills" }
+[client.kiro.mcp]
+file = { home = ".kiro/settings/mcp.json" }
+format = "json"
+key_path = ["mcpServers"]
+entry = { set = { disabled = false } }
+
+[client.opencode]
+name = "OpenCode"
+bins = ["opencode"]
+markers = [{ config = "opencode", env = "OPENCODE_CONFIG_DIR" }]
+skills = { home = ".agents/skills" }
+also_reads = [{ home = ".claude/skills" }]
+[client.opencode.mcp]
+file = { config = "opencode/opencode.json", env = "OPENCODE_CONFIG_DIR", under = "opencode.json" }
+alt_files = [{ config = "opencode/opencode.jsonc", env = "OPENCODE_CONFIG_DIR", under = "opencode.jsonc" }]
+format = "json"
+key_path = ["mcp"]
+entry = { type = "local", command = "list", env = "environment", set = { enabled = true } }
+
+[client.vscode]
+name = "VS Code (Copilot agent mode)"
+aliases = ["code", "vs-code"]
+bins = ["code"]
+markers = [{ app_data = "Code/User" }]
+apps = ["Visual Studio Code.app"]
+skills = { home = ".agents/skills" }
+also_reads = [{ home = ".claude/skills" }]
+[client.vscode.mcp]
+file = { app_data = "Code/User/mcp.json" }
+format = "json"
+key_path = ["servers"]
+entry = { type = "stdio" }
+
+[client.windsurf]
+name = "Windsurf (Devin Desktop)"
+aliases = ["devin", "devin-desktop"]
+bins = ["windsurf"]
+markers = [{ home = ".codeium/windsurf" }, { config = "devin" }]
+apps = ["Windsurf.app", "Devin.app"]
+skills = { home = ".agents/skills" }
+[client.windsurf.mcp]
+file = { config = "devin/mcp_config.json" }
+format = "json"
+key_path = ["mcpServers"]
+
+[client.zed]
+name = "Zed"
+bins = ["zed"]
+markers = [{ config = "zed" }]
+apps = ["Zed.app"]
+skills = { home = ".agents/skills" }
+[client.zed.mcp]
+file = { config = "zed/settings.json" }
+format = "json"
+key_path = ["context_servers"]

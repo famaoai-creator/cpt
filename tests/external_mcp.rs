@@ -1208,7 +1208,8 @@ fn setup_preview_is_read_only_and_install_rejects_a_concurrent_edit() {
     let t = setup_tree();
     let home = t.base.join("setup-race");
     let host = host_paths_for(home, Default::default());
-    let spec = cpt_adapter::external_clients::find_client("agy").unwrap();
+    let clients = cpt_adapter::external_clients::Clients::bundled();
+    let spec = clients.find("agy").unwrap();
     let at = Place { spec, host: &host, state: &t.state, server_name: "cpt", path_env: None };
     let dev = cpt::CompartmentId::new("dev").unwrap();
     let absent = validate_mcp_target(&at, &dev).unwrap();
@@ -1311,8 +1312,8 @@ fn batch_install_skill_dry_run_dedups_and_rejects_symlinks() {
 
     // Deterministic batch --dry-run simulation: claude-code -> cursor also_reads deduplication.
     let host = cpt::external_setup::host_paths_for(home.clone(), std::collections::BTreeMap::new());
-    let cc = cpt_adapter::external_clients::find_client("claude-code").unwrap();
-    let cur = cpt_adapter::external_clients::find_client("cursor").unwrap();
+    let clients = cpt_adapter::external_clients::Clients::bundled();
+    let (cc, cur) = (clients.find("claude-code").unwrap(), clients.find("cursor").unwrap());
     let simulated = cpt::external_setup::install_skills_batch(&[cc, cur], &host, &t.state, false, true);
     assert_eq!(simulated[0].status, "would_install");
     assert_eq!(simulated[1].status, "covered_by_shared");
@@ -1669,6 +1670,71 @@ fn renewing_ends_the_old_grant_and_keeps_what_the_person_set() {
     assert_eq!(p.ok(&GRANT_AGY)["replaced_grant"], shown["grant"]);
     let written: Value = serde_json::from_str(&fs::read_to_string(p.agy()).unwrap()).unwrap();
     assert!(written["mcpServers"]["cpt"]["env"].get("CPT_EXTERNAL_GRANT").is_none(), "{written}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_client_the_operator_declares_is_set_up_as_a_bundled_one_once_accepted() {
+    let p = Person::new();
+    let file = p.t.config.join("mcp-clients.toml");
+    let accept = || cpt::ext::accept(None, &p.t.config, &p.t.state, "test").unwrap();
+    let declare = |folder: &str| {
+        let text = format!(
+            "[client.newtool]\nname = \"New Tool\"\naliases = [\"nt\"]\nbins = [\"newtool\"]\nmarkers = [{{ home = \".newtool\" }}]\nskills = {{ home = \".newtool/skills\" }}\n\
+             [client.newtool.mcp]\nfile = {{ home = \"{folder}/mcp.json\" }}\nformat = \"json\"\nkey_path = [\"tools\", \"servers\"]\n\
+             entry = {{ type = \"stdio\", command = \"list\", env = \"environment\", set = {{ on = true, allow = [\"*\"] }} }}\n"
+        );
+        fs::write(&file, text).unwrap();
+    };
+    let grant = ["mcp", "grant", "dev", "--destination", "agy", "--client", "nt", "--install-skill"];
+    let e = p.refused(&grant);
+    assert!(e.contains("unknown client") && e.contains("mcp-clients.toml"), "{e}");
+
+    // Not accepted: neither it nor a bundled one, which it could have replaced.
+    declare(".newtool");
+    for args in [&grant[..], &GRANT_AGY, &["mcp", "clients"], &["mcp", "uninstall", "cursor"], &["mcp", "install-skill", "cursor"]] {
+        let e = p.refused(args);
+        assert!(e.contains("mcp-clients.toml") && e.contains("cpt ext accept"), "{args:?}: {e}");
+    }
+    assert!(p.live().is_empty());
+    accept();
+
+    let v = p.ok(&["mcp", "clients"]);
+    validate_schema("cpt.mcp-clients-1.schema.json", &v);
+    let declared: Vec<_> = v["clients"].as_array().unwrap().iter().filter(|c| c["declared"] == true).map(|c| &c["id"]).collect();
+    assert_eq!(declared, ["newtool"]);
+    let done = p.ok(&grant);
+    let config = p.home.join(".newtool/mcp.json");
+    let entry = || serde_json::from_str::<Value>(&fs::read_to_string(&config).unwrap()).unwrap()["tools"]["servers"]["cpt"].clone();
+    let e = entry();
+    assert_eq!((&e["type"], &e["on"], &e["allow"], &e["command"][1]), (&json!("stdio"), &json!(true), &json!(["*"]), &json!("mcp")), "{e}");
+    assert_eq!(e["environment"]["CPT_EXTERNAL_GRANT_FILE"], done["grant_file"]);
+    assert!(p.home.join(".newtool/skills/cpt/SKILL.md").is_file());
+
+    // A proposal is for the declaration as it was: one that writes elsewhere is not applied.
+    let mut propose = grant.to_vec();
+    propose.extend(["--propose", "--why", "renew"]);
+    let id = p.ok(&propose)["id"].as_str().unwrap().to_owned();
+    let q = p.ok(&["queue"]);
+    let q = q["items"].as_array().unwrap().iter().find(|x| x["subject"] == format!("proposal:{id}")).unwrap()["id"].as_str().unwrap().to_owned();
+    declare(".elsewhere");
+    accept();
+    let e = p.refused(&["queue", "answer", &q, "apply"]);
+    assert!(e.contains("changed since it was proposed"), "{e}");
+    assert!(!p.home.join(".elsewhere").exists());
+    declare(".newtool");
+    accept();
+
+    let gone = p.ok(&["mcp", "uninstall", "newtool", "--remove-skill"]);
+    assert_eq!((&gone["removed_config"], &gone["revoked_grant"]), (&json!(true), &done["grant"]));
+    assert!(entry().is_null() && p.live().is_empty() && !p.home.join(".newtool/skills/cpt").exists());
+
+    // What cpt would not read is not written through it, and is no silent return to the bundled ones.
+    let put = |text: &str| cpt::ext::check_config_text("mcp-clients.toml", text);
+    assert!(put("[client.x]\nname = \"x\"\nbins = [\"x\"]\nskills = { home = \"../x\" }\n").unwrap_err().contains("inside the folder"));
+    fs::write(&file, "[client.x]\n").unwrap();
+    accept();
+    assert!(p.refused(&["mcp", "clients"]).contains("mcp-clients.toml"));
 }
 
 #[cfg(unix)]
