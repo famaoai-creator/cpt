@@ -166,7 +166,7 @@ cpt backup audit nas              # 監査ログを <config>/backup.toml の [au
   put = "second-disk"
   ```
 
-- **`backup.toml` は運用者のファイルとして見ます。** ワーカーのプログラムを書くファイルなので、`connections.toml` などと同じく、変わると人が `cpt ext accept` するまで、ひとりでに動くもの（tick のバックアップと監査ログの写しなど）は止まります。端末の人はそのまま使えます。初めて見たときはそのまま受け入れます。
+- **`backup.toml` は運用者のファイルとして見ます。** ワーカーのプログラムを書くファイルなので、`connections.toml` などと同じく、変わると人が `cpt ext accept` するまで、ひとりでに動くもの（tick のバックアップと監査ログの写しなど）は止まります。端末の人はそのまま使えます。初めて見たときはそのまま受け入れます。受け入れ待ちの間も `cpt agreement dispose` は手元の削除を行い、ワーカーが持つ分だけを `backups.unreached` に出して、次の dispose に回します。
 
 ### 復元
 

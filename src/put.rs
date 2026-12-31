@@ -40,6 +40,7 @@ pub struct PartRef {
 
 /// `put` generation `generation` of compartment `compartment`, written at `folder`: the
 /// reference the worker gives it, if any.
+#[allow(clippy::too_many_arguments)]
 pub fn put(
     name: &str,
     w: &Worker,
@@ -48,6 +49,7 @@ pub fn put(
     folder: &Path,
     manifest_sha256: &str,
     parts: &[PartRef],
+    accepted: &crate::ext::Accepted,
 ) -> Result<Option<String>, String> {
     let a = crate::worker::call(
         "put",
@@ -56,6 +58,7 @@ pub fn put(
         SCHEMA,
         &json!({ "schema": SCHEMA, "op": "put", "place": name, "compartment": compartment, "generation": generation,
                  "folder": folder, "manifest_sha256": manifest_sha256, "parts": parts }),
+        accepted,
     )?;
     match a["ref"].as_str() {
         None => Ok(None),
@@ -65,7 +68,7 @@ pub fn put(
 }
 
 /// `remove` part `part` of generation `generation` there (the whole generation for `None`).
-pub fn remove(name: &str, w: &Worker, compartment: &str, generation: &str, part: Option<&PartRef>) -> Result<(), String> {
+pub fn remove(name: &str, w: &Worker, compartment: &str, generation: &str, part: Option<&PartRef>, accepted: &crate::ext::Accepted) -> Result<(), String> {
     crate::worker::call(
         "put",
         name,
@@ -73,6 +76,7 @@ pub fn remove(name: &str, w: &Worker, compartment: &str, generation: &str, part:
         SCHEMA,
         &json!({ "schema": SCHEMA, "op": "remove", "place": name, "compartment": compartment, "generation": generation,
                  "part": part.map(|p| &p.dir), "agreement": part.and_then(|p| p.agreement.as_ref()) }),
+        accepted,
     )
     .map(|_| ())
 }

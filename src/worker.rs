@@ -82,8 +82,8 @@ impl Drop for Scratch {
 
 /// Run worker `name` (a `{table} worker` in messages) on `req`: the answer it gave, checked
 /// for the contract `schema` and `ok`. The answer itself is returned whole; what the caller
-/// makes of it is the contract's.
-pub fn call(table: &str, name: &str, w: &Worker, schema: &str, req: &Value) -> Result<Value, String> {
+/// makes of it is the contract's. `_accepted`: the file that declares the worker was checked.
+pub fn call(table: &str, name: &str, w: &Worker, schema: &str, req: &Value, _accepted: &crate::ext::Accepted) -> Result<Value, String> {
     let (prog, args) = w.command.split_first().ok_or_else(|| format!("{table} worker '{name}': no command"))?;
     // The worker that runs is the copy the pin was checked on, not whatever the path
     // holds by the time it starts.

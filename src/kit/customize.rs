@@ -387,7 +387,7 @@ fn halfway(config: &Path, name: &str) -> Result<(), String> {
 /// wants to know (index, version, the claimed hash). `None` when the installed version is
 /// the newest the index claims of this kit, or the kit names no origin (an install from a
 /// folder carries none).
-pub fn newer_in_index(config: &Path, name: &str) -> Result<Option<Value>, String> {
+pub fn newer_in_index(config: &Path, name: &str, accepted: &crate::ext::Accepted) -> Result<Option<Value>, String> {
     let home = config.join(super::DIR).join(name);
     let origin_path = home.join(super::index::ORIGIN_FILE);
     let text = match cpt_client::files::read_text_at_most(&origin_path, 4096) {
@@ -406,7 +406,7 @@ pub fn newer_in_index(config: &Path, name: &str) -> Result<Option<Value>, String
         .filter(|i| crate::name::check("index", i).is_ok())
         .ok_or_else(|| format!("{}: an origin record names its index", origin_path.display()))?;
     let old = installed_kit(config, name)?;
-    let found = super::index::search(config, index, name)?;
+    let found = super::index::search(config, index, name, accepted)?;
     let mut best: Option<(u32, String)> = None;
     for c in found.as_array().cloned().unwrap_or_default() {
         if c["name"].as_str() != Some(name) {

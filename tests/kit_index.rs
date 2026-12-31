@@ -257,6 +257,7 @@ fn the_declaration_is_checked_when_read() {
         cpt::kit::index::CONFIG_FILE,
         &format!("[index.bad]\ncommand = [{:?}]\nsha256 = \"{sha}\"\nenv = {{ PATH = \"/evil\" }}\n", exe.display().to_string()),
     );
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     let (_, _, err) = kit(&t, &["kit", "search", "bad", "x"]);
     assert!(err.contains("PATH"), "{err}");
 }

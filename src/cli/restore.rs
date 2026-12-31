@@ -33,8 +33,12 @@ pub(crate) fn restore_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) 
     }
     let (g, mode) = parse(rest)?;
     let p = cpt::restore::plan(&root, folders, &g, &mode, &today)?;
+    let accepted = match (p.mode, &config, &state) {
+        ("replace", Some(config), Some(state)) => Some(files_accepted(Some(&root), config, state, env_session)?),
+        _ => None,
+    };
     let by = decide(&root, &p, &today, env_session)?;
-    let r = cpt::restore::restore(&root, folders, &p, &by)?;
+    let r = cpt::restore::restore(&root, folders, &p, &by, accepted.as_ref())?;
     print_json(cpt::restore::SCHEMA, &serde_json::to_value(&r).map_err(|e| e.to_string())?);
     if !r.refused.is_empty() {
         cpt::diag::warn("restore.refused", format!("{} part(s) stayed out: see refused", r.refused.len()));

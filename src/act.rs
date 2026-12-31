@@ -576,18 +576,18 @@ fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::C
 
 /// Ask for a write outside any session (a program, or cpt itself for a state's `do`) and,
 /// when it is decided at once, make it now: the same decision as a session's write.
-pub fn request_now(r: Request<'_>) -> Result<Value, String> {
-    request_via(r, None)
+pub fn request_now(r: Request<'_>, accepted: &crate::ext::Accepted) -> Result<Value, String> {
+    request_via(r, None, accepted)
 }
 
-pub(crate) fn request_via(r: Request<'_>, session: Option<&mut crate::stdio_rpc::Session>) -> Result<Value, String> {
+pub(crate) fn request_via(r: Request<'_>, session: Option<&mut crate::stdio_rpc::Session>, accepted: &crate::ext::Accepted) -> Result<Value, String> {
     let (root, config, state, c, now) = (r.root, r.config, r.state, r.compartment.clone(), r.now);
     let (conn, tool, args) = (r.connection.to_owned(), r.tool.to_owned(), r.args.clone());
     Ok(match decide_request(r, session.is_some())? {
         Verdict::Inline { act, by } => {
             let answer = match session {
                 Some(s) => invoke(s, &tool, &args),
-                None => call(root, config, &c, &conn, &tool, &args),
+                None => call(root, config, &c, &conn, &tool, &args, accepted),
             };
             if let Ok(e) = load(root, &c, &act) {
                 tell_irreversible(root, config, state, &e, &by);
@@ -807,9 +807,10 @@ pub fn read_now(
     tool: &str,
     args: &Value,
     by: &str,
+    accepted: &crate::ext::Accepted,
 ) -> Result<Value, crate::CptError> {
     let conns = crate::connect::Connections::load(config)?;
-    Read::check(&conns, root, config, state, c, connection, tool, args, by)?.make(None)
+    Read::check(&conns, root, config, state, c, connection, tool, args, by)?.make(None, accepted)
 }
 
 /// A read that may be made now: checked once, before any connector is reached, so a
@@ -878,10 +879,10 @@ impl<'a> Read<'a> {
 
     /// Make the read, through the caller's live connector when it keeps one (`session`): the
     /// answer is then returned whole, once the intake check let it in.
-    pub(crate) fn make(self, session: Option<&mut Option<crate::stdio_rpc::Session>>) -> Result<Value, crate::CptError> {
+    pub(crate) fn make(self, session: Option<&mut Option<crate::stdio_rpc::Session>>, accepted: &crate::ext::Accepted) -> Result<Value, crate::CptError> {
         let Self { conns, root, config, state, c, connection, tool, args, by, args_text } = self;
         let external = session.is_some();
-        let answer = call_via(conns, session.unwrap_or(&mut None), root, config, c, connection, tool, args);
+        let answer = call_via(conns, session.unwrap_or(&mut None), root, config, c, connection, tool, args, accepted);
         let outcome = outcome_of(&answer);
         let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
         audit::append(
@@ -934,7 +935,17 @@ impl<'a> Read<'a> {
 
 /// Deliver a deferred action: decided already (by the person, or a rule); cpt makes the
 /// call through the connector's bridge, outside any session.
-pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str, now: i64) -> Result<Value, crate::CptError> {
+#[allow(clippy::too_many_arguments)]
+pub fn deliver(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    id: &str,
+    by: &str,
+    now: i64,
+    accepted: &crate::ext::Accepted,
+) -> Result<Value, crate::CptError> {
     let e = load(root, c, id)?;
     let asked = pin(&e)?;
     if e.derived_from.iter().any(|x| &x.owner != c) {
@@ -982,7 +993,7 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     // External calls can block. Keep them outside the state transition above.
     // A person (or a rule) making a write a key did not say OK about: the person is told once.
     let _ = crate::doubtful::went_ahead(root, state, Some(config), "act", &format!("{c}:{id}"), by, now);
-    let answer = call(root, config, c, &e.connection, &e.tool, &e.args);
+    let answer = call(root, config, c, &e.connection, &e.tool, &e.args, accepted);
     tell_irreversible(root, config, state, &e, by);
     finish(root, state, c, id, &answer, now)?;
     Ok(answer?)
@@ -1200,10 +1211,12 @@ pub fn settle(
 
 /// Call `tool` of the connection, as cpt: through `cpt __mcp-bridge` (which fills the
 /// compartment's secrets in its own memory), speaking MCP over its stdio.
-pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value) -> Result<Value, String> {
-    call_via(&crate::connect::Connections::load(config)?, &mut None, root, config, c, connection, tool, args)
+fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value, accepted: &crate::ext::Accepted) -> Result<Value, String> {
+    call_via(&crate::connect::Connections::load(config)?, &mut None, root, config, c, connection, tool, args, accepted)
 }
 
+/// [`call`], through the caller's live connector (`slot`) when it keeps one. `_accepted`: the
+/// file that declares the connection was checked, so none is started that nobody accepted.
 #[allow(clippy::too_many_arguments)]
 fn call_via(
     conns: &crate::connect::Connections,
@@ -1214,6 +1227,7 @@ fn call_via(
     connection: &str,
     tool: &str,
     args: &Value,
+    _accepted: &crate::ext::Accepted,
 ) -> Result<Value, String> {
     if let Some(session) = slot {
         return invoke(session, tool, args);

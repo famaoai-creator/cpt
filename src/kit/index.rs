@@ -124,12 +124,12 @@ impl Spec {
 }
 
 /// `search` index `index` for `query`: the candidates it claims, carried for the person.
-pub fn search(config: &Path, index: &str, query: &str) -> Result<Value, String> {
+pub fn search(config: &Path, index: &str, query: &str, accepted: &crate::ext::Accepted) -> Result<Value, String> {
     if query.chars().count() > QUERY_MAX || query.chars().any(crate::name::control) {
         return Err(format!("a query is at most {QUERY_MAX} characters, without control characters (empty names everything)"));
     }
     let w = workers(config)?.remove(index).ok_or_else(|| format!("no [index.{index}] in {}", config.join(CONFIG_FILE).display()))?;
-    let a = crate::worker::call("index", index, &w, SCHEMA, &json!({ "schema": SCHEMA, "op": "search", "index": index, "query": query }))?;
+    let a = crate::worker::call("index", index, &w, SCHEMA, &json!({ "schema": SCHEMA, "op": "search", "index": index, "query": query }), accepted)?;
     if !a["candidates"].is_array() {
         return Err(format!("index worker '{index}': a search answers with its candidates, an array"));
     }
@@ -237,7 +237,7 @@ fn screen(root: &Path, config: &Path, state: &Path, dir: &Path, manifest: &Value
     }
 }
 
-pub fn fetch(root: &Path, config: &Path, state: &Path, index: &str, spec: &Spec, by: &str) -> Result<Value, String> {
+pub fn fetch(root: &Path, config: &Path, state: &Path, index: &str, spec: &Spec, by: &str, accepted: &crate::ext::Accepted) -> Result<Value, String> {
     let (name, version, expect) = (spec.name.as_str(), spec.version, spec.expect.clone());
     let w = workers(config)?.remove(index).ok_or_else(|| format!("no [index.{index}] in {}", config.join(CONFIG_FILE).display()))?;
     let base = state.join(FETCHES_DIR);
@@ -251,6 +251,7 @@ pub fn fetch(root: &Path, config: &Path, state: &Path, index: &str, spec: &Spec,
         &w,
         SCHEMA,
         &json!({ "schema": SCHEMA, "op": "fetch", "index": index, "name": name, "version": version, "sha256": expect, "folder": tmp }),
+        accepted,
     )?;
     let answered = a["sha256"].as_str().and_then(cpt_client::sha256_pin).filter(|p| Some(p.as_str()) == a["sha256"].as_str());
     if answered.is_none() {
@@ -447,7 +448,7 @@ pub struct Publishing<'a> {
     pub decided_of: Option<&'a str>,
 }
 
-pub fn publish(root: &Path, config: &Path, state: &Path, dir: &Path, p: Publishing<'_>) -> Result<Value, String> {
+pub fn publish(root: &Path, config: &Path, state: &Path, dir: &Path, p: Publishing<'_>, accepted: &crate::ext::Accepted) -> Result<Value, String> {
     let (index, by, publisher, decided_of) = (p.index, p.by, p.publisher, p.decided_of);
     // What the kit carries of another compartment's information, by the tree's record. The
     // marks live on the paths in the tree; files placed outside it carry no trace here, and
@@ -480,6 +481,7 @@ pub fn publish(root: &Path, config: &Path, state: &Path, dir: &Path, p: Publishi
         &w,
         SCHEMA,
         &json!({ "schema": SCHEMA, "op": "publish", "index": index, "name": k.name, "version": k.version, "folder": artifact, "manifest_sha256": sha }),
+        accepted,
     )?;
     crate::audit::append(
         root,

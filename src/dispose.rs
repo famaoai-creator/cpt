@@ -163,9 +163,10 @@ pub struct Disposed {
 }
 
 /// Delete what [`holdings`] lists. The agreement must have ended, and no session that took
-/// its information in may be running. `config`: the operator's folder, where the workers
-/// that were handed backups are declared.
-pub fn dispose(root: &Path, config: Option<&Path>, id: &str, today: &str, by: &str) -> Result<Disposed, String> {
+/// its information in may be running. `workers_of`: the operator's folder, where the
+/// workers that were handed backups are declared, once its files were checked. Without it
+/// everything else is deleted, and what a worker holds is left to the next disposal.
+pub fn dispose(root: &Path, workers_of: Option<(&Path, &crate::ext::Accepted)>, id: &str, today: &str, by: &str) -> Result<Disposed, String> {
     let h = holdings(root, id, today)?;
     if h.in_force {
         return Err(format!(
@@ -219,6 +220,6 @@ pub fn dispose(root: &Path, config: Option<&Path>, id: &str, today: &str, by: &s
     }
     // The backups last: the reader's generations made while it was in force. Under the
     // reader's label lock, so none is being made now (one made after sees it ended).
-    out.backups = crate::backup::remove_part(root, config, &h.reader, id, by)?;
+    out.backups = crate::backup::remove_part(root, workers_of, &h.reader, id, by)?;
     Ok(out)
 }

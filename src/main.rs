@@ -1781,7 +1781,7 @@ fn refused_arg<'a>(r: &cpt::adapter::Refusals, extra: &[&'a str], from_ask: bool
 
 /// `cpt work run` hands works to `cpt ask` launches.
 fn ask_agent() -> cpt::ask::Launcher {
-    cpt::ask::Launcher { planned_llm: None, config: config_dir(), state: state_dir(), delegated_by: None }
+    cpt::ask::Launcher { planned_llm: None, config: config_dir(), state: state_dir(), delegated_by: None, person: person(None) }
 }
 
 fn who_for<'a>(session: Option<&'a cpt::CompartmentId>, run: Option<&'a str>) -> hook::Who<'a> {
@@ -1806,8 +1806,14 @@ fn valid_ref(r: &str) -> bool {
 /// The operator's files as the person accepted them; the person at a terminal goes on, told.
 fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> {
     let (Some(config), Some(state)) = (config_dir(), state_dir()) else { return Ok(()) };
-    let root = find_root(cwd);
-    if let Some(s) = cpt::ext::require(root.as_deref(), &config, &state, person(env_session))? {
+    files_accepted(find_root(cwd).as_deref(), &config, &state, env_session).map(|_| ())
+}
+
+/// [`extensions_ok`], for a handler that goes on to run what those files declare: the proof
+/// of the check, which `cpt`'s functions that start such a program take.
+fn files_accepted(root: Option<&Path>, config: &Path, state: &Path, env_session: Option<&str>) -> Result<cpt::ext::Accepted, CptError> {
+    let accepted = cpt::ext::require(root, config, state, person(env_session))?;
+    if let Some(s) = accepted.pending() {
         let what: Vec<&String> = s.added.iter().chain(&s.changed).chain(&s.removed).collect();
         cpt::diag::warn(
             "ext.changed",
@@ -1817,7 +1823,7 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> 
             ),
         );
     }
-    Ok(())
+    Ok(accepted)
 }
 
 /// Who revokes external MCP grants, takes a client's entry out or writes its skill: the

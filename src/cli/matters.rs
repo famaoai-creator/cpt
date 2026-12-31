@@ -174,11 +174,12 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             Ok(ExitCode::SUCCESS)
         }
         ["tick"] => {
+            let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
             // The writes a live rule takes once its keys said OK are decided here too, as in
             // cpt autonomy tick (before the matters: their answers move them in this round).
             // What it did is in the audit log, and why one still waits in cpt act list and the
             // queue; a failure does not stop the tick.
-            match acts_tick(&root, &config, &state) {
+            match acts_tick(&root, &config, &state, &accepted) {
                 Ok(acts) => {
                     for a in acts.as_array().into_iter().flatten().filter(|a| a["by"].is_string()) {
                         cpt::diag::note("matter.write", format!("write {} made by {}: {}", a["act"], a["by"], a["outcome"]));
@@ -186,7 +187,7 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
                 }
                 Err(e) => cpt::diag::warn("matter.write", format!("the waiting writes were not decided: {e}")),
             }
-            let v = cpt::matter::tick(&root, &config, &state, cpt::clock::now_unix())?;
+            let v = cpt::matter::tick(&root, &config, &state, cpt::clock::now_unix(), &accepted)?;
             let failed = v.as_array().is_some_and(|a| a.iter().any(|x| x.get("error").is_some() || x["errors"].as_array().is_some_and(|e| !e.is_empty())));
             print_json("cpt.matter-tick/1", &v);
             Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
@@ -195,11 +196,13 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let (_, flags) = flags_of(rest, &["to", "reason"], "cpt matter move")?;
             let to = flags.get("to").ok_or("say where: --to <state>")?;
             let (c, id) = matter_ref(r, &root)?;
+            // The state it enters may ask for a write at once.
+            let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
             // Along an edge for a person: the person, or a move rule (what: the states).
             let subject = format!("{}:{id}", c.id);
             let a = cpt::autonomy::Ask { decision: "move", compartment: c.id.as_str(), subject: &subject, what: to, ..Default::default() };
             let (by, _) = person_or_rule("cpt matter move", &a, env_session, &root, None)?;
-            cpt::matter::person_move(&root, &config, &state, &c, &id, to, flags.get("reason").map(String::as_str).unwrap_or(""), &by)?;
+            cpt::matter::person_move(&root, &config, &state, &c, &id, to, flags.get("reason").map(String::as_str).unwrap_or(""), &by, &accepted)?;
             print_json("cpt.matter-move/1", &json!({ "matter": r, "to": to, "by": by }));
             Ok(ExitCode::SUCCESS)
         }
@@ -216,7 +219,7 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
 }
 
 /// The waiting writes a live rule decides (its keys read the action first), made now.
-pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serde_json::Value, CptError> {
+pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path, accepted: &cpt::ext::Accepted) -> Result<serde_json::Value, CptError> {
     let mut out = Vec::new();
     for (e, f) in cpt::act::pending(root, state)? {
         // A write its matter has left behind (ended, or left the state's stay that asked for
@@ -278,7 +281,7 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
         };
         match by_rule_keyed("act", &a, root, Some((&e.compartment, task))) {
             Ok(Keyed::Decided(by, _)) => {
-                let r = cpt::act::deliver(root, config, state, &e.compartment, &e.id, &by, cpt::clock::now_unix());
+                let r = cpt::act::deliver(root, config, state, &e.compartment, &e.id, &by, cpt::clock::now_unix(), accepted);
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "by": by, "outcome": cpt::act::outcome_of(&r) }));
             }
             // A key said no. Where the matter's process names where that goes, the write ends
@@ -430,7 +433,8 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             // expected to be exactly it, so what is decided on is what is applied.
             let (name, dir, decided) = match rest {
                 [name] => {
-                    let Some(c) = cpt::kit::newer_in_index(&config, name)? else {
+                    let accepted = files_accepted(Some(&root_req), &config, &state, env_session)?;
+                    let Some(c) = cpt::kit::newer_in_index(&config, name, &accepted)? else {
                         let have = cpt::kit::installed(&config, name).map(|k| k.version).unwrap_or_default();
                         print_json(
                             "cpt.kit-upgrade/1",
@@ -446,7 +450,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                         version: u32::try_from(c["version"].as_u64().unwrap_or_default()).map_err(|_| "a kit's version is a u32")?,
                         expect: c["sha256"].as_str().map(str::to_owned),
                     };
-                    let f = cpt::kit::index::fetch(&root_req, &config, &state, c["index"].as_str().unwrap_or_default(), &spec, &by)?;
+                    let f = cpt::kit::index::fetch(&root_req, &config, &state, c["index"].as_str().unwrap_or_default(), &spec, &by, &accepted)?;
                     let dir = f["path"].as_str().ok_or("a fetch answers its path")?.to_owned();
                     (name.to_string(), dir, by)
                 }
@@ -476,6 +480,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             // Filters, provenance and the decision's record are a tree's machinery, as in fetch.
             let root = root_of(None, cwd)?;
             let state = state_folder()?;
+            let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
             let k = cpt::kit::load(std::path::Path::new(dir)).map_err(CptError::from)?.0;
             // The artifact first (packed is content-addressed, so publish reuses this one):
             // the decision's context can then carry what a rule or the person looks at —
@@ -495,12 +500,13 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             };
             let (by, _) = person_or_rule("cpt kit publish", &a, env_session, &root, None)?;
             let publishing = cpt::kit::index::Publishing { index, by: &by, publisher: flags.get("publisher").map(String::as_str), decided_of: Some(sha) };
-            let v = cpt::kit::index::publish(&root, &config, &state, std::path::Path::new(dir), publishing)?;
+            let v = cpt::kit::index::publish(&root, &config, &state, std::path::Path::new(dir), publishing, &accepted)?;
             print_json("cpt.kit-publish/1", &v);
             Ok(ExitCode::SUCCESS)
         }
         ["search", index, query] => {
-            let candidates = cpt::kit::index::search(&config, index, query)?;
+            let accepted = files_accepted(find_root(cwd).as_deref(), &config, &state_folder()?, env_session)?;
+            let candidates = cpt::kit::index::search(&config, index, query, &accepted)?;
             print_json("cpt.kit-search/1", &json!({ "index": index, "query": query, "candidates": candidates }));
             Ok(ExitCode::SUCCESS)
         }
@@ -510,8 +516,9 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             // The filters that screen what comes in are a tree's machinery, as in cpt filter check.
             let root = root_of(None, cwd)?;
             let state = state_folder()?;
+            let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
             let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
-            let v = cpt::kit::index::fetch(&root, &config, &state, index, &spec, &by)?;
+            let v = cpt::kit::index::fetch(&root, &config, &state, index, &spec, &by, &accepted)?;
             print_json("cpt.kit-fetch/1", &v);
             Ok(ExitCode::SUCCESS)
         }
@@ -657,6 +664,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             Ok(ExitCode::SUCCESS)
         }
         ["deliver", r] => {
+            let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
             let (c, id) = split(r)?;
             let e = cpt::act::load(&root, &c, &id)?;
             // Held by a filter: let through first, before anyone decides the write.
@@ -686,7 +694,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 (Some(lock), Some((&c, cpt::act::key_task(&root, &state, &e)?)))
             };
             let (by, by_rule) = person_or_rule("cpt act deliver", &a, env_session, &root, keys)?;
-            let answer = cpt::act::deliver(&root, &config, &state, &c, &id, &by, cpt::clock::now_unix());
+            let answer = cpt::act::deliver(&root, &config, &state, &c, &id, &by, cpt::clock::now_unix(), &accepted);
             let outcome = cpt::act::outcome_of(&answer);
             if !by_rule {
                 told_queue(&root, &state, &format!("act:{subject}"), "deliver", &by);
@@ -696,6 +704,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         }
         ["request", rest @ ..] => {
             let (words, flags) = flags_of(rest, &["tool", "args", "matter", "ext"], "cpt act request")?;
+            let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
             let [c] = words[..] else { return Err(usage_of(&["act", "request"])) };
             let c = cpt::CompartmentId::new(c)?;
             let tool = flags.get("tool").ok_or("--tool <connection>:<tool>")?;
@@ -706,28 +715,32 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             }
             let effect = cpt::act::declared(&config, conn, t)?;
             let by = asks_as(&c, flags.get("ext"))?;
-            let v = cpt::act::request_now(cpt::act::Request {
-                root: &root,
-                config: &config,
-                state: &state,
-                compartment: &c,
-                run: None,
-                connection: conn,
-                tool: t,
-                args: &args,
-                effect,
-                matter: flags.get("matter").map(String::as_str),
-                derived_from: Default::default(),
-                by: &by,
-                ext: flags.get("ext").map(String::as_str),
-                now: cpt::clock::now_unix(),
-            })?;
+            let v = cpt::act::request_now(
+                cpt::act::Request {
+                    root: &root,
+                    config: &config,
+                    state: &state,
+                    compartment: &c,
+                    run: None,
+                    connection: conn,
+                    tool: t,
+                    args: &args,
+                    effect,
+                    matter: flags.get("matter").map(String::as_str),
+                    derived_from: Default::default(),
+                    by: &by,
+                    ext: flags.get("ext").map(String::as_str),
+                    now: cpt::clock::now_unix(),
+                },
+                &accepted,
+            )?;
             let ok = v["done"] == false || v["outcome"] == "ok";
             print_json("cpt.act-request/1", &v);
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         ["read", rest @ ..] => {
             let (words, flags) = flags_of(rest, &["tool", "args", "ext"], "cpt act read")?;
+            let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
             let [c] = words[..] else { return Err(usage_of(&["act", "read"])) };
             let c = cpt::CompartmentId::new(c)?;
             let tool = flags.get("tool").ok_or("--tool <connection>:<tool>")?;
@@ -735,7 +748,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let args: serde_json::Value = serde_json::from_str(flags.get("args").map(String::as_str).unwrap_or("{}")).map_err(|e| format!("--args: {e}"))?;
             // Only a name in the log here: the person at a terminal needs no registration.
             let by = asks_as(&c, flags.get("ext").filter(|_| !person(env_session)))?;
-            let v = cpt::act::read_now(&root, &config, &state, &c, conn, t, &args, &by)?;
+            let v = cpt::act::read_now(&root, &config, &state, &c, conn, t, &args, &by, &accepted)?;
             let ok = v["outcome"] == "ok";
             print_json("cpt.act-read/1", &v);
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
@@ -818,6 +831,8 @@ pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let config = config_folder()?;
     let state = state_folder()?;
     let (c, id) = matter_ref(r, &root)?;
+    // Before the fact is recorded: the tick below asks sources and makes writes.
+    let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
     let (who, by) = if person(env_session) {
         (cpt::matter::Recorder::Person, cpt::work::actor(true, None))
     } else {
@@ -825,7 +840,7 @@ pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     };
     let fact = cpt::matter::give_fact(&root, &config, &state, &c, &id, name, &value, who, &by)?;
     // What it lets pass, at once.
-    let tick = cpt::matter::tick(&root, &config, &state, cpt::clock::now_unix())?;
+    let tick = cpt::matter::tick(&root, &config, &state, cpt::clock::now_unix(), &accepted)?;
     print_json("cpt.fact/1", &json!({ "matter": r, "fact": fact, "by": by, "tick": tick }));
     Ok(ExitCode::SUCCESS)
 }

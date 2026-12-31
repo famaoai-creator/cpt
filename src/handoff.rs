@@ -24,34 +24,39 @@ pub trait Agent {
     /// as a recipe's `before_review` asks for it: what [`crate::act::request_now`] answers.
     /// Tests stand in for the connector here, as they do for the agent.
     fn act(&self, root: &Path, state: &Path, c: &Compartment, matter: &str, tool: &str, args: &Value) -> Result<Value, String> {
-        own_write(root, state, c, matter, tool, args)
+        own_write(root, state, c, matter, tool, args, false)
     }
 }
 
 /// A write cpt asks for itself for a matter, as for a state's `do`: the same decision (made at
-/// once under a live rule, else it waits), never a session's.
-fn own_write(root: &Path, state: &Path, c: &Compartment, matter: &str, tool: &str, args: &Value) -> Result<Value, String> {
+/// once under a live rule, else it waits), never a session's. `person`: the person at a terminal
+/// runs this, who goes on while the operator's files wait for their accept.
+pub(crate) fn own_write(root: &Path, state: &Path, c: &Compartment, matter: &str, tool: &str, args: &Value, person: bool) -> Result<Value, String> {
     let config = cpt_client::env::config_dir().ok_or("no config folder, so no connector to ask")?;
     let (conn, t) = tool.split_once(':').ok_or("an action is <connection>:<tool>")?;
+    let accepted = crate::ext::require(Some(root), &config, state, person)?;
     let effect = crate::act::declared(&config, conn, t)?;
     let item = crate::matter::load(root, &c.id)?.remove(matter).map(|m| m.item).unwrap_or_default();
     let derived_from = crate::origin::of_path(root, &c.dir.join(item)).unwrap_or_default();
-    crate::act::request_now(crate::act::Request {
-        root,
-        config: &config,
-        state,
-        compartment: &c.id,
-        run: None,
-        connection: conn,
-        tool: t,
-        args,
-        effect,
-        matter: Some(matter),
-        derived_from,
-        by: &format!("matter:{matter}"),
-        ext: None,
-        now: crate::clock::now_unix(),
-    })
+    crate::act::request_now(
+        crate::act::Request {
+            root,
+            config: &config,
+            state,
+            compartment: &c.id,
+            run: None,
+            connection: conn,
+            tool: t,
+            args,
+            effect,
+            matter: Some(matter),
+            derived_from,
+            by: &format!("matter:{matter}"),
+            ext: None,
+            now: crate::clock::now_unix(),
+        },
+        &accepted,
+    )
 }
 
 /// Who sends a delivery back when a run of its recipe's `before_review` did not pass: cpt

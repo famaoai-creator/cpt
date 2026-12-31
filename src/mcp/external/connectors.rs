@@ -131,6 +131,13 @@ impl ExternalServer {
             self.audit(l, name, "act", false, Some(msg), json!({"connection":connection,"target_tool":tool}))?;
             return Err(msg.into());
         }
+        // The client is no person at a terminal: a connector starts only as the person accepted
+        // it. Which files changed is the operator's to see (cpt ext status), not the client's.
+        let Ok(accepted) = crate::ext::require(Some(&g.root), config, &self.state_dir, false) else {
+            let msg = "the operator's files wait for the person: no connector is called until they run cpt ext accept";
+            self.audit(l, name, "act", false, Some(msg), json!({"connection":connection,"target_tool":tool}))?;
+            return Err(msg.into());
+        };
         let conns = Connections::load(config)?;
         if conns.personal.contains(connection) && !l.label.personal {
             return Err("personal connector requires a personal compartment".into());
@@ -172,7 +179,7 @@ impl ExternalServer {
                     wire: None,
                 },
             };
-            let res = checked.make(Some(&mut active.wire))?;
+            let res = checked.make(Some(&mut active.wire), &accepted)?;
             // Keep the binding until disclosure has been checked, even on a failed read.
             *slot = Some(active);
             res
@@ -197,6 +204,7 @@ impl ExternalServer {
                     now: crate::clock::now_unix(),
                 },
                 wire,
+                &accepted,
             )?
         };
         let session_bound = read || requested.is_some();

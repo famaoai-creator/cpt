@@ -45,6 +45,10 @@ impl T {
     pub fn w(&self, rel: &str, text: &str) {
         crate::support::write(&self.root, rel, text);
     }
+    /// The operator's files as the person at a terminal uses them.
+    pub fn accepted(&self) -> cpt::ext::Accepted {
+        cpt::ext::require(Some(&self.root), &self.config, &self.state, true).unwrap()
+    }
     /// The folders a plan reads: the operator's and the state.
     pub fn folders(&self) -> backup::Folders<'_> {
         backup::Folders { config: Some(&self.config), state: Some(&self.state) }
@@ -73,7 +77,7 @@ impl T {
         backup::plan(&self.root, self.folders(), &T::a(), "nas", &day(0), true)
     }
     pub fn pack(&self) -> backup::Packed {
-        backup::pack(&self.root, &self.plan().unwrap(), "person:me").unwrap()
+        backup::pack(&self.root, &self.plan().unwrap(), "person:me", &self.accepted()).unwrap()
     }
     /// A's work/answer.md, written by a session that read B's price: it carries nda-ba.
     pub fn answer_from_b(&self) {

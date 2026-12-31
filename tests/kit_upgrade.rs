@@ -172,6 +172,10 @@ fn a_rule_naming_the_kit_upgrades_it_but_a_bare_update_rule_does_not() {
     let (ok, _, err) = person(&t, &["kit", "publish", v2.to_str().unwrap(), "--to", "company"]);
     assert!(ok, "{err}");
 
+    // Installing the kit changed the operator's files: no program upgrades until the person looks.
+    let (ok, _, err) = program(&t, &["kit", "upgrade", "meeting-minutes"]);
+    assert!(!ok && err.contains("cpt ext accept"), "{err}");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     // A bare update rule: update is opt-in, so it delegates nothing.
     tree::write(&t.config, "autonomy.toml", "owner = \"P\"\n[[rule]]\ndecision = \"update\"\nmode = \"live\"\n");
     let (ok, _, err) = program(&t, &["kit", "upgrade", "meeting-minutes"]);

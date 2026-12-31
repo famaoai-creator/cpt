@@ -91,11 +91,12 @@ pub(crate) const COMMANDS: &[Command] = &[
     row("gate", Never, Held, Listed),
     row("ask", Always, Held, Listed),
     row("talk", Always, Held, Listed),
-    row("agreement", Never, Held, Listed),
+    // A disposal goes on without what the check refuses: only a backup worker is not asked.
+    row("agreement", Handler("src/cli/records.rs"), Held, Listed),
     row("stop", Never, Held, Listed),
     row("hold", Never, Held, Listed),
     row("unhold", Never, Held, Listed),
-    row("autonomy", When(|rest| matches!(rest, ["tick", ..])), Held, Listed),
+    row("autonomy", Handler("src/cli/autonomy.rs"), Held, Listed),
     row("tell", Never, Held, Listed),
     row("agent", Never, Held, Hidden),
     row("run", Always, Held, Listed),
@@ -145,10 +146,10 @@ pub(crate) const COMMANDS: &[Command] = &[
     row("agenda", Never, Held, Listed),
     row("def", Never, Held, Listed),
     row("process", Never, Held, Listed),
-    row("matter", Never, Held, Listed),
-    row("fact", Never, Held, Listed),
-    row("act", When(|rest| matches!(rest, ["read", ..])), Held, Listed),
-    row("kit", Never, Held, Listed),
+    row("matter", Handler("src/cli/matters.rs"), Held, Listed),
+    row("fact", Handler("src/cli/matters.rs"), Held, Listed),
+    row("act", Handler("src/cli/matters.rs"), Held, Listed),
+    row("kit", Handler("src/cli/matters.rs"), Held, Listed),
     row("filter", Never, Held, Listed),
     row("judgment", Never, Held, Listed),
     row("context", Never, Held, Listed),
@@ -161,8 +162,8 @@ pub(crate) const COMMANDS: &[Command] = &[
     row("llms", Never, Held, Listed),
     row("sessions", Never, Held, Listed),
     row("handover", Never, Held, Listed),
-    row("backup", Never, Held, Listed),
-    row("restore", Never, Held, Listed),
+    row("backup", Handler("src/cli/backup.rs"), Held, Listed),
+    row("restore", Handler("src/cli/restore.rs"), Held, Listed),
     row("share", Never, Held, Listed),
     // The hook answers in its agent's own form (cpt::hook).
     row("hook", Never, Own(|_| true), Listed),
@@ -263,8 +264,6 @@ mod tests {
             "intake watch --every 5",
             "loop run x",
             "loop group resident run",
-            "act read x",
-            "autonomy tick",
             "channel poll",
             "work run",
             "work review w1 --auto",
@@ -291,8 +290,9 @@ mod tests {
             "loop list",
             "act",
             "act list",
-            "act run x",
+            "act read x",
             "autonomy",
+            "autonomy tick",
             "autonomy digest",
             "channel",
             "channel poll x",
@@ -329,7 +329,11 @@ mod tests {
         for c in COMMANDS {
             if let Governed::Handler(file) = c.governed {
                 let text = std::fs::read_to_string(base.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
-                assert!(text.contains("extensions_ok(") || text.contains("ext::require("), "{file} (cpt {}) no longer checks the operator's files", c.word);
+                assert!(
+                    text.contains("extensions_ok(") || text.contains("files_accepted(") || text.contains("ext::require("),
+                    "{file} (cpt {}) no longer checks the operator's files",
+                    c.word
+                );
             }
         }
     }
