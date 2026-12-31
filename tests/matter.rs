@@ -491,6 +491,7 @@ fn a_candidate_is_replayed_over_recorded_moves_and_a_shadow_audits_where_it_diff
     assert_ne!(cand, PROCESS);
     let file = t.config.join("processes/fix-issue-v2.toml");
     fs::write(&file, &cand).unwrap();
+    t.accept_files();
     let (ok, v, all) = t.cpt(&["process", "replay", file.to_str().unwrap(), "--compartment", "company-b"], None);
     assert!(!ok && v["same"] == false, "{all}");
     let m = &v["matters"][0];
