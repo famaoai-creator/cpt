@@ -82,6 +82,8 @@ pub fn propose(root: &Path, state: &Path, config: Option<&Path>, compartment: &C
         mode,
         profile,
         hours,
+        minutes: None,
+        token_file: None,
         client: Some(client.to_owned()),
         server_name: opt("server_name")?.unwrap_or("cpt").to_owned(),
         token_storage,

@@ -104,7 +104,7 @@ label          --in
 llms           --apply --compartment
 matter         --reason
 memory         --about --file
-mcp            --client --destination --dry-run --force --hours --inline-token --install-skill --mode --profile --propose --role --server-name --token-storage --why
+mcp            --client --destination --dry-run --force --hours --inline-token --install-skill --minutes --mode --profile --propose --role --server-name --token-file --token-storage --why
 new            --personal
 queue          --all --remember
 read           --into --json --local

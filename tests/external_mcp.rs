@@ -1003,6 +1003,77 @@ fn dry_run_validates_like_live_grant_and_rejects_misused_flags() {
 
 #[cfg(unix)]
 #[test]
+fn grant_without_a_client_writes_a_named_token_file_and_short_lifetimes() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = setup_tree();
+    let console = tree::console_grant(&t.state, &t.root);
+    let run = |args: &[&str]| t.cpt("").args(args).env("CPT_CONSOLE_GRANT", &console).output().unwrap();
+
+    // A generic agent: no --client, no client config, the token in a named 0600
+    // file outside the tree, and a fifteen-minute lifetime.
+    let named = t.base.join("agent.token");
+    let named_s = named.to_string_lossy().into_owned();
+    let out = run(&["mcp", "grant", "dev", "--destination", "agy", "--mode", "tools", "--profile", "read", "--minutes", "15", "--token-file", &named_s]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let granted: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &granted);
+    assert_eq!(granted["client"], Value::Null);
+    assert_eq!(granted["token_storage"], "grant_file");
+    assert_eq!(granted["grant_file"], named_s);
+    assert_eq!(granted["token"], cpt::external_setup_plan::STORED_TOKEN);
+    assert_eq!(granted["mcp_config"]["env"]["CPT_EXTERNAL_GRANT_FILE"], named_s);
+    let token = fs::read_to_string(&named).unwrap();
+    let token = token.trim();
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(token), "a stored token is not shown");
+    assert_eq!(fs::metadata(&named).unwrap().permissions().mode() & 0o777, 0o600);
+    let grant_id = granted["grant"].as_str().unwrap();
+    let stored = cpt::external::stored(&t.state, grant_id).unwrap();
+    assert_eq!(stored.expires - stored.created, 15 * 60);
+
+    // The token works, and the renewal preview speaks in minutes.
+    let s = server(&t, token);
+    let (ok, text) = call(&s, "scope_status", json!({}));
+    assert!(ok, "{text}");
+    let scope: Value = serde_json::from_str(&text).unwrap();
+    assert!(scope["expires_in_seconds"].as_u64().unwrap() <= 15 * 60, "{scope}");
+    let renewal_args = stored.renewal(stored.expires - 60).unwrap()["preview_args"].clone();
+    assert!(renewal_args.as_array().unwrap().iter().any(|a| a == "--minutes"), "{renewal_args}");
+
+    // A wrong secret and an expired grant are refused and audited, without the secret.
+    assert!(cpt::external::verify(&t.state, &format!("{grant_id}.deadbeef")).is_err());
+    let log = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    assert!(log.contains("external-grant-refused") && log.contains("bad_secret"), "{log}");
+    assert!(!log.contains(token.split_once('.').unwrap().1), "the secret stays out of the audit log");
+
+    // The named file is never replaced, a path inside the tree is refused, and
+    // --hours with --minutes is refused; none of these issue a grant.
+    let before = cpt::external::list(&t.state).len();
+    assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--token-file", &named_s]).status.success());
+    let inside = t.root.join("dev/agent.token").to_string_lossy().into_owned();
+    let out = run(&["mcp", "grant", "dev", "--destination", "agy", "--token-file", &inside]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("outside the managed tree"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--hours", "1", "--minutes", "15"]).status.success());
+    assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--minutes", "0"]).status.success());
+    assert_eq!(cpt::external::list(&t.state).len(), before);
+
+    // --token-storage without a client stores instead of printing.
+    let out = run(&["mcp", "grant", "dev", "--destination", "agy", "--minutes", "5", "--token-storage", "grant-file"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stored_grant: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(stored_grant["token"], cpt::external_setup_plan::STORED_TOKEN);
+    assert!(Path::new(stored_grant["grant_file"].as_str().unwrap()).is_file());
+
+    // Revoke takes effect at once; revoking a grant that does not exist is audited.
+    assert!(cpt::external::revoke(Some(&t.root), &t.state, grant_id, "person:test").unwrap());
+    let (ok, _) = call(&s, "scope_status", json!({}));
+    assert!(!ok);
+    assert!(!cpt::external::revoke(Some(&t.root), &t.state, grant_id, "person:test").unwrap());
+    let log = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    assert!(log.contains("no_such_grant"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
 fn dry_run_previews_do_not_need_a_person_but_sessions_and_external_grants_do_not_run_them() {
     let t = setup_tree();
     let home = t.base.join("mock-home-preview");
