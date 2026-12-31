@@ -59,6 +59,14 @@ class Payment(unittest.TestCase):
 
             self.assertEqual(pay(op="status", card="unexpected")["error"], "invalid_request")
             self.assertEqual(call(PAY, data="x"*8193)["error"], "input_limit")
+            env["CPT_SHELF"] = str(ROOT)
+            for question in ("固定資産税の納付", "Prepare a property tax payment"):
+                preview = call(CPT, "do", "--what", question, "--json")
+                self.assertEqual(preview["stage"], "setup")
+                self.assertEqual(preview["task"]["task"], "tax-payment")
+                self.assertFalse(preview["task"]["starts_here"])
+            choices = call(CPT, "do", "--what", "固定資産税の支払い", "--json")
+            self.assertIn("tax-payment", {item["task"] for item in choices["tasks"]})
             call(CPT, "kit", "check", kit)
             call(CPT, "kit", "install", kit)
             call(CPT, "kit", "install", ROOT / "kits/scheduled-intake")
