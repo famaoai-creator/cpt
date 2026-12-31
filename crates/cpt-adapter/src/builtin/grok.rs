@@ -233,6 +233,7 @@ impl Adapter for Grok {
             // xAI's key (XAI_API_KEY): the API agent names the same prefix.
             credentials: strings(&["XAI_"]),
             sign_in: true,
+            account_commands: strings(&["login", "logout", "whoami"]),
             usage: vec![
                 UsageSource { glob: ".grok/sessions/*/*/usage.json".into(), sqlite: None },
                 UsageSource { glob: ".grok/agent-host/sessions/*/usage.json".into(), sqlite: None },

@@ -42,6 +42,7 @@
 
 ```sh
 cd ~/work/company-a
+cpt run -- auth login      # 初回だけ：このコンパートメント用の Claude Code にサインイン（確認は auth status）
 cpt run                    # = claude を company-a として起動
 cpt run --model opus       # モデルは cpt の --model で（claude 自身の --model は断られる）
 cpt run -- --verbose       # claude への追加引数は -- の後に（設定や権限を変えるものは断られる）

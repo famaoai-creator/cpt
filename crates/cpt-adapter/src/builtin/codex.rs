@@ -167,6 +167,7 @@ impl Adapter for Codex {
             headless: strings(&["exec", "--skip-git-repo-check", "{prompt}"]),
             credentials: strings(&["OPENAI_", "AZURE_OPENAI"]),
             sign_in: true,
+            account_commands: strings(&["login", "logout"]),
             usage: vec![UsageSource { glob: "sessions/**/*.jsonl".into(), sqlite: None }],
             // Its sessions' records and its prompt history; its sign-in is auth.json.
             memory: strings(&["sessions/", "history.jsonl"]),

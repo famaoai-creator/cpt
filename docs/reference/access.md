@@ -20,7 +20,8 @@ cargo install --path .                              # ~/.cargo/bin/cpt
 mkdir -p ~/work && touch ~/work/.cpt-root.toml      # ここから下が管理対象
 cd ~/work && cpt new company-a && cpt new company-b # 端末で（人、またはセッション外の live な new 規則）
 # company-a/.label.toml の allow に "claude" を足す（そのコンパートメントの Claude Code のサインイン）
-cd company-a && cpt run                             # 初回は /login（そのコンパートメントのアカウントで）
+cd company-a && cpt run -- auth login               # 初回だけ：そのコンパートメントのアカウントでサインイン
+cpt run                                             # 起動
 ```
 
 - 自動委任は任意です。`cpt autonomy init --owner "山田太郎"` を実行する前に、[ひな形で有効になる判断](autonomy.md#init)を確認します。

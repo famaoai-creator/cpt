@@ -88,6 +88,7 @@ impl Adapter for Devin {
             headless: strings(&["-p", "{prompt}"]),
             credentials: Vec::new(),
             sign_in: true,
+            account_commands: strings(&["auth"]),
             usage: vec![UsageSource { glob: "data/devin/cli/sessions.db".into(), sqlite: Some(USAGE_QUERY.into()) }],
             // Its own and, when imports are on, other tools' (cpt turns the imports off).
             // What the agent was seen to load at its start, by a probe (2026-12-10: a

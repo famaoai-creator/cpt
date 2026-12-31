@@ -184,6 +184,14 @@ fn the_arguments_of_a_headless_run_are_the_adapters() {
 #[test]
 fn the_agents_are_the_adapter_registrys() {
     use cpt::connect::{self, Connections, Kind};
+    // An adapter may name subcommands only: with an option or a prompt there, sessions that
+    // died would be recorded as ended.
+    let mut d = adapter::by_name("devin").unwrap().describe();
+    adapter::check_describe(&d, true).unwrap();
+    for bad in ["-p", "", "write it"] {
+        d.account_commands = vec![bad.into()];
+        assert!(adapter::check_describe(&d, true).unwrap_err().contains("account command"), "{bad:?}");
+    }
     let signs_in: Vec<String> = adapter::all().iter().map(|a| a.describe()).filter(|d| d.sign_in).map(|d| d.name).collect();
     assert_eq!(connect::built_in_llms(), signs_in);
     assert_eq!(signs_in, ["claude", "codex", "devin", "grok", "cursor", "agy"], "the names configurations already use");

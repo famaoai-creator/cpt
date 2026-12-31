@@ -316,6 +316,11 @@ pub struct Describe {
     /// a connection must say how it reaches its LLM (the API agent's key).
     #[serde(default)]
     pub sign_in: bool,
+    /// First arguments that manage the agent's account (`auth`, as in `claude auth login`):
+    /// the program does that and exits, no session starts, and none of its hooks run. cpt
+    /// records such a launch as ended, not aborted. Empty: every launch is a session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_commands: Vec<String>,
     /// Files the agent loads into a session by itself, without a tool call (its instructions,
     /// rules, skills, subagents, commands): a name found in any folder, or (with a `/`) a path
     /// relative to one; a folder stands for every file in it. cpt tags a session with what

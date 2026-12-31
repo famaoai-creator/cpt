@@ -732,8 +732,9 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
     let cwd = std::env::current_dir().map_err(|e| format!("no current directory: {e}"))?;
     let env_session = std::env::var("CPT_SESSION").ok();
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    // `cpt <command> --help`: its usage, on stdout, and done.
-    if a.len() >= 2 && a.iter().skip(1).any(|w| ["--help", "-h"].contains(w)) {
+    // `cpt <command> --help`: its usage, on stdout, and done. After `--` the words are
+    // another program's (`cpt run -- auth login --help`).
+    if a.iter().skip(1).take_while(|w| **w != "--").any(|w| ["--help", "-h"].contains(w)) {
         let words: Vec<&str> = a.iter().copied().take_while(|w| !w.starts_with('-')).collect();
         println!("{}", usage_text(&words).trim_start_matches("usage: "));
         return Ok(ExitCode::SUCCESS);

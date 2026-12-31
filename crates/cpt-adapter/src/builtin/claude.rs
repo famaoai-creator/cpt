@@ -208,6 +208,7 @@ impl Adapter for Claude {
             headless: strings(&["-p", "{prompt}", "--permission-mode", "acceptEdits", "--output-format", "json"]),
             credentials: strings(&["ANTHROPIC_", "AWS_", "VERTEX", "GOOGLE_APPLICATION_CREDENTIALS"]),
             sign_in: true,
+            account_commands: strings(&["auth"]),
             usage: vec![UsageSource { glob: "projects/**/*.jsonl".into(), sqlite: None }],
             // Its transcripts and its memory per project; its sign-in (.credentials.json) and
             // settings are elsewhere in the folder.
@@ -364,7 +365,9 @@ impl Adapter for Claude {
         // Only the compartment's own user settings (in its agent folder, which sessions do
         // not write) and cpt's: settings files in the project folders, which a session can
         // write, would otherwise be merged in at the next start (hooks, env, sandbox paths).
-        let mut args = vec!["--settings".into(), settings_file, "--setting-sources".into(), "user".into(), "--mcp-config".into(), mcp_file];
+        // `--mcp-config` first: it takes every word up to the next flag, so at the end it would
+        // take what the person adds (`cpt run -- auth login`) as more MCP files.
+        let mut args = vec!["--mcp-config".into(), mcp_file, "--settings".into(), settings_file, "--setting-sources".into(), "user".into()];
         // Only cpt's servers: --strict-mcp-config. It also drops the claude.ai connectors
         // (verified with Claude Code 2.1.337), so when the label keeps them it is left out
         // and cpt run refuses to start while other server definitions are there (a
@@ -443,7 +446,8 @@ impl Adapter for Claude {
     /// sign-in: the turn ends at once with an empty answer.
     fn explain_failure(&self, error: &str) -> Option<String> {
         (error.contains("Not logged in") || error.contains("/login")).then(|| {
-            "Not logged in. Start `cpt run --llm claude` in this compartment and use /login. Use the connection name for a named connection.".to_owned()
+            "Not logged in. Run `cpt run --llm claude -- auth login` in this compartment, or use /login in its session. Use the connection name for a named connection."
+                .to_owned()
         })
     }
 

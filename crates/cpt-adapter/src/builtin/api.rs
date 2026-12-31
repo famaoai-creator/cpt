@@ -79,6 +79,7 @@ impl Adapter for Api {
             headless: Vec::new(),
             credentials: strings(&["GEMINI_", "GOOGLE_API_KEY", "XAI_", "OPENROUTER_"]),
             sign_in: false,
+            account_commands: Vec::new(),
             usage: vec![UsageSource { glob: format!("{CONVERSATIONS}/*.usage.jsonl"), sqlite: None }],
             // cpt's own agent loads no instruction files.
             instructions: Vec::new(),

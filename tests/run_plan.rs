@@ -279,6 +279,26 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     fs::remove_file(root.parent().unwrap().join(".mcp.json")).unwrap();
 }
 
+/// Claude Code's `--mcp-config` takes every word up to the next flag. With the claude.ai
+/// connectors kept no strict flag follows it, and `cpt run -- auth login` read `auth` as a
+/// second MCP file instead of signing in.
+#[test]
+fn what_follows_claudes_arguments_is_never_read_as_an_mcp_file() {
+    let (_t, root) = tree();
+    let home = root.parent().unwrap().join("home");
+    let c = connect::Connections::default();
+    let cwd = root.join("b");
+    for allow in [r#""claude""#, r#""claude", "claude-ai:Gmail""#] {
+        fs::write(root.join("b/.label.toml"), format!("compartment = \"company-b\"\nallow = [{allow}]\n")).unwrap();
+        let p = run::plan(&input(&cwd, &home, &c)).unwrap();
+        let at = p.args.iter().position(|a| a == "--mcp-config").unwrap();
+        assert!(p.args[at + 1].ends_with(".mcp.json"), "{:?}", p.args);
+        assert!(p.args.get(at + 2).is_some_and(|a| a.starts_with("--")), "{allow}: {:?}", p.args);
+    }
+    let refused = cpt::adapter::by_name("claude").unwrap().describe().refusals.subcommands;
+    assert!(!refused.iter().any(|s| s == "auth"), "signing in stays allowed");
+}
+
 /// cpt decides a connector's calls (the hook, the bridge), so Claude Code's own question is
 /// not asked for the connectors this launch starts; what its role does not use is never named.
 #[test]
