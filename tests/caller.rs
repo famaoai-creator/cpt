@@ -177,6 +177,36 @@ fn a_sign_in_is_recorded_as_ended_and_a_session_without_its_end_as_aborted() {
     assert!(String::from_utf8_lossy(&own.stdout).starts_with("cpt run"), "{own:?}");
 }
 
+/// Grok Build signs in with `login`, not Claude's `auth`. The command starts no session.
+#[cfg(unix)]
+#[test]
+fn a_grok_sign_in_is_recorded_as_ended_and_a_session_without_its_end_as_aborted() {
+    let t = T::new();
+    fs::write(t.root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"grok\"]\n").unwrap();
+    let (agent, seen) = (t.state.join("grok.sh"), t.state.join("grok-args"));
+    tree::program(&agent, &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", seen.display()));
+    let run = |extra: &[&str]| {
+        let out = t.command(&[&["run", "--llm", "grok"], extra].concat()).env("CPT_GROK", &agent).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{err}");
+        err
+    };
+    run(&["--", "login", "--help"]);
+    let args = fs::read_to_string(&seen).unwrap();
+    assert!(args.trim_end().ends_with(" login --help"), "the agent was asked, not cpt: {args}");
+    let after_sign_in = run(&["--", "a prompt"]);
+    assert!(!after_sign_in.contains("aborted"), "{after_sign_in}");
+    let after_crash = run(&["--", "whoami", "--format", "json"]);
+    assert!(after_crash.contains("marked aborted"), "{after_crash}");
+    let args = fs::read_to_string(&seen).unwrap();
+    assert!(args.trim_end().ends_with(" whoami --format json"), "whoami reached Grok, not cpt: {args}");
+    let listed = t.command(&["sessions"]).output().unwrap();
+    let v: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let how: Vec<&str> = v["items"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
+    assert_eq!(how, ["ended", "aborted", "ended"], "{v}");
+    assert_eq!(v["items"][0]["reason"], "an account command, not a session");
+}
+
 #[test]
 fn require_operator_refuses_a_session_with_kind_people_only() {
     let t = T::new();

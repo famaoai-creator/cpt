@@ -291,6 +291,7 @@ impl Adapter for Grok {
             "tools:      file tools, cpt, allowed connectors; the shell is refused (Grok's sandbox cannot hold it here); subagents, memory, plugins, workflows and goals off"
                 .to_owned(),
         );
+        notes.push("sign-in:    once per compartment: cpt run --llm grok -- login; whoami exits 0 even when signed out".to_owned());
         if let Some((k, _)) = r.hook_env.iter().find(|(_, v)| v.contains('\'')) {
             return Err(format!("{k} contains a single quote"));
         }
@@ -412,7 +413,10 @@ impl Adapter for Grok {
         ["Not signed in", "Authentication required", "grok login", "/login"]
             .iter()
             .any(|w| error.contains(w))
-            .then(|| "Not signed in. Start `cpt run --llm grok` in this compartment and use /login. Use the connection name for a named connection.".to_owned())
+            .then(|| {
+                "Not signed in. Run `cpt run --llm grok -- login` in this compartment, or use /login in its session. Check with `cpt run --llm grok -- whoami`: it exits 0 even when signed out, and prints `Not logged in`. Use the connection name for a named connection."
+                    .to_owned()
+            })
     }
 
     /// What Grok 2.0.31 says when the plan is used up: "You hit your free usage limit.", "You

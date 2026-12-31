@@ -44,7 +44,7 @@ class Login(unittest.TestCase):
     def test_agent_specific_sign_in_uses_scoped_plan(self):
         with tempfile.TemporaryDirectory() as directory, patch("codex_scenario.ensure_login") as login:
             state = Path(directory).resolve()
-            for agent, command in [("claude", ("--", "auth", "login")), ("agy", ()), ("grok", ()),
+            for agent, command in [("claude", ("--", "auth", "login")), ("agy", ()), ("grok", ("--", "login")),
                                    ("devin", ("--", "auth", "login")), ("cursor", ("--", "login"))]:
                 env = {"CPT_SESSION": "demo", "CPT_AGENT_HOME": str(state / "agents/demo")}
                 if agent == "agy":
@@ -53,6 +53,17 @@ class Login(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "directories differ"):
                         managed_login(state, agent, {"agent": agent, "env": env}, True)
                     env["CLAUDE_CONFIG_DIR"] = env["CPT_AGENT_HOME"]
+                if agent == "grok":
+                    with self.assertRaisesRegex(ValueError, "directories differ"):
+                        managed_login(state, agent, {"agent": agent, "env": env}, True)
+                    env["HOME"] = env["CPT_AGENT_HOME"]
+                    with self.assertRaisesRegex(ValueError, "directories differ"):
+                        managed_login(state, agent, {"agent": agent, "env": env}, True)
+                    env["GROK_HOME"] = str(Path(env["CPT_AGENT_HOME"]) / ".grok")
+                    env["HOME"] = str(Path(env["CPT_AGENT_HOME"]) / "other")
+                    with self.assertRaisesRegex(ValueError, "directories differ"):
+                        managed_login(state, agent, {"agent": agent, "env": env}, True)
+                    env["HOME"] = env["CPT_AGENT_HOME"]
                 plan = {"agent": agent, "env": env}
                 self.assertIsNone(managed_login(state, agent, plan, False))
                 self.assertEqual(managed_login(state, agent, plan, True), command)
@@ -115,6 +126,67 @@ class Login(unittest.TestCase):
         ]:
             with self.subTest(why=why, answers=answers), self.assertRaisesRegex(ValueError, why):
                 self.claude(answers, interactive, terminal)
+
+    def grok(self, answers, interactive=True, terminal=True):
+        """Run the Grok sign-in with these (exit code, output) answers after the launch plan."""
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory).resolve()
+            home = str(state / "agents/demo")
+            plan = {"agent": "grok", "env": {
+                "CPT_SESSION": "demo", "CPT_AGENT_HOME": home, "HOME": home, "GROK_HOME": str(Path(home) / ".grok"),
+            }}
+            with (patch("sys.stdin.isatty", return_value=terminal),
+                  patch("sys.stdout.isatty", return_value=terminal),
+                  patch("sys.stderr.isatty", return_value=terminal),
+                  patch("codex_scenario.subprocess.run") as run):
+                run.side_effect = [subprocess.CompletedProcess([], code, stdout=out)
+                                   for code, out in [(0, json.dumps(plan)), *answers]]
+                try:
+                    interactive_login("grok", state, "cpt", interactive)
+                finally:
+                    self.assertEqual(run.call_count, len(answers) + 1)
+                    self.calls = run.call_args_list[1:]
+                    for call in self.calls:
+                        self.assertEqual(call.args[0][:6], ["cpt", "run", "--llm", "grok", "--role", "signin"])
+                        self.assertEqual(call.kwargs["env"]["CPT_STATE_DIR"], str(state))
+
+    def test_grok_signs_in_through_cpt_and_is_checked_again(self):
+        signed_out = '{"status": "unauthenticated", "isAuthenticated": false}'
+        signed_in = '{"status": "authenticated", "isAuthenticated": true}'
+        self.grok([(0, signed_out), (0, None), (0, signed_in)])
+        self.assertEqual([call.args[0][6:] for call in self.calls],
+                         [["--", "whoami", "--format", "json"], ["--", "login"], ["--", "whoami", "--format", "json"]])
+        self.assertFalse({"stdin", "stdout", "stderr", "input", "capture_output"} & self.calls[1].kwargs.keys())
+
+    def test_the_grok_account_status_decides_not_how_the_sign_in_exited(self):
+        signed_out = '{"status": "unauthenticated", "isAuthenticated": false}'
+        signed_in = '{"status": "authenticated", "isAuthenticated": true}'
+        self.grok([(0, signed_out), (1, None), (0, signed_in)])
+
+    def test_signed_in_grok_needs_no_browser_or_terminal(self):
+        signed_in = '{"status": "authenticated", "isAuthenticated": true}'
+        pretty = '{\n  "status": "authenticated",\n  "isAuthenticated": true\n}\n'
+        for interactive in (True, False):
+            self.grok([(0, signed_in)], interactive, terminal=False)
+        self.grok([(0, pretty)], interactive=False, terminal=False)
+
+    def test_grok_never_continues_on_an_unconfirmed_sign_in(self):
+        out = (0, '{"status": "unauthenticated", "isAuthenticated": false}')
+        signed_in = (0, '{"status": "authenticated", "isAuthenticated": true}')
+        for why, answers, interactive, terminal in [
+            ("Add --login", [out], False, True),
+            ("local interactive terminal", [out], True, False),
+            ("not confirmed", [out, (0, None), out], True, True),
+            ("not confirmed", [out, (1, None), out], True, True),
+            ("status failed", [(1, "")], True, True),
+            ("status failed", [(0, '{"status": "unauthenticated", "isAuthenticated": true}')], True, True),
+            ("status failed", [(0, '{"isAuthenticated": true}')], True, True),
+            ("status failed", [(0, "[]")], True, True),
+            ("status failed", [(0, '{"status": "authenticated", "isAuthenticated": 1}')], True, True),
+            ("status failed", [(0, '{"status": "unauthenticated", "isAuthenticated": 0}')], True, True),
+        ]:
+            with self.subTest(why=why, answers=answers), self.assertRaisesRegex(ValueError, why):
+                self.grok(answers, interactive, terminal)
 
     def test_missing_consumer_stops_before_paid_work(self):
         with patch("codex_scenario.shutil.which", return_value=None) as which:
