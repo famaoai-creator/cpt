@@ -1,6 +1,6 @@
 # 支払いを、手段から切り離す（設計案）
 
-2026-12-31。段階1は [#302](https://github.com/famaoai-creator/cpt/pull/302) で実装中です。段階2から先は、まだ何も実装していません。「例」と書いた名前と書式は、実装する pull request で決めます。今の仕様は [reference/](reference/) にあります。
+2026-12-31。段階1は [#302](https://github.com/famaoai-creator/cpt/pull/302) で実装しました。使い方は [projects/payment](../projects/payment/README.md) にあります。段階2から先は、まだ何も実装していません。「例」と書いた名前と書式は、実装する pull request で決めます。今の仕様は [reference/](reference/) にあります。
 
 都税のカード納付（[#302](https://github.com/famaoai-creator/cpt/pull/302)）と、`solo-office` の振込データを、同じ形で扱えるようにします。あとから Stripe などの支払い手段を足しても、台帳と規則を変えずに済むことを目指します。
 
@@ -215,7 +215,7 @@ spend = { currency = "JPY", each = 50000, day = 50000, month = 200000, payees = 
 
 **段階3までは、支払いの `execute` を人が決めます。** `act` の `execute` に当たる規則を書かないことを、手順と `doctor` の警告で示します。
 
-台帳のキーと状態の名前は、使い始めると変えるのに移行が要ります。そのため #302 は、マージする前に同じブランチで段階1の形に直します。
+台帳のキーと状態の名前は、使い始めると変えるのに移行が要ります。そのため #302 は、マージする前に同じブランチで段階1の形に直しました。
 
 ### モデルで確かめること
 
