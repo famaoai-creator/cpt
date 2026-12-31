@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.act-show/1",
+  "title": "cpt act show result",
+  "description": "One act as it was asked, and what became of it (cpt act show <compartment>/<act>).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "act", "fate"],
+  "properties": {
+    "schema": { "const": "cpt.act-show/1" },
+    "act": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "compartment", "connection", "tool", "args", "effect", "by", "created"],
+      "properties": {
+        "id": { "type": "string" },
+        "compartment": { "type": "string" },
+        "connection": { "type": "string" },
+        "tool": { "type": "string" },
+        "args": { "description": "The arguments the tool is called with." },
+        "effect": { "type": "string" },
+        "by": { "type": "string" },
+        "created": { "type": "string", "format": "date-time" }
+      }
+    },
+    "fate": {
+      "type": ["object", "null"],
+      "description": "null: nothing is recorded of it yet.",
+      "additionalProperties": true,
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["pending", "executing", "done", "withdrawn", "refused", "closed"] },
+        "outcome": { "type": ["string", "null"], "description": "ok, error, or unknown: the write may have been made." },
+        "settled": {
+          "type": ["object", "null"],
+          "description": "What someone found out about a write whose outcome is not known (cpt act settle).",
+          "properties": { "made": { "type": "boolean" } }
+        }
+      }
+    }
+  }
+}

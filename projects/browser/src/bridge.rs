@@ -166,7 +166,7 @@ impl Mailbox {
             // operation metadata needed for the latest-step display during this poll.
             if !matches!(r["status"].as_str(), Some("pending" | "delivered")) {
                 let payload = &r["payload"];
-                r["payload"] = json!({"session_id": payload["session_id"], "origin": payload["origin"], "step": {"op": payload["step"]["op"]}});
+                r["payload"] = json!({"session_id": payload["session_id"], "origin": payload["origin"], "step": {"op": payload["step"]["op"], "procedure": payload["step"]["procedure"]}});
                 r["response"] = json!({"result": {"pause_kind": r["response"]["result"]["pause_kind"]}});
             }
             records.push(r);
@@ -177,7 +177,7 @@ impl Mailbox {
 
     /// What the extension gets: open requests (pending ones become delivered). Expired
     /// ones are marked so; answered ones older than a day are removed.
-    fn poll(&self, at: i64) -> Result<Value, String> {
+    pub(crate) fn poll(&self, at: i64) -> Result<Value, String> {
         let _lock = self.delivery_lock()?;
         let mut remaining = POLL_BYTES;
         let (mut sessions, incomplete) = self.prune_and_list(at);
@@ -252,6 +252,8 @@ impl Mailbox {
                     "bridge_look"
                 } else if crate::run::STEP_OPS.contains(&op) {
                     "bridge_step"
+                } else if op == crate::procedure::OP {
+                    "execute"
                 } else if crate::run::COMMIT_OPS.contains(&op) {
                     "bridge_commit"
                 } else {
@@ -263,9 +265,25 @@ impl Mailbox {
                 }
                 let pause = r["response"]["result"]["pause_kind"].as_str().filter(|k| matches!(*k, "need_host_permission" | "mfa_in_progress"));
                 session["last"] = json!({"tool": tool, "op": op, "status": status, "pause_kind": pause});
+                if op == crate::procedure::OP {
+                    session["last"]["procedure"] = json!(crate::procedure::shown(r["payload"]["step"]["procedure"].as_str().unwrap_or_default()));
+                }
             }
         }
         Ok(json!({"ok": true, "requests": out, "approvals": [], "sessions": sessions, "sessions_incomplete": incomplete}))
+    }
+
+    /// End a request no browser has taken yet, so that none will. `false`: one has it, or
+    /// it ended already.
+    pub(crate) fn take_back(&self, id: &str) -> Result<bool, String> {
+        let _lock = self.delivery_lock()?;
+        let mut r = self.load(id)?.ok_or_else(|| format!("no request {id}"))?;
+        if r["status"] != "pending" {
+            return Ok(false);
+        }
+        r["status"] = json!("expired");
+        Self::write(&self.path(id), &r)?;
+        Ok(true)
     }
 
     /// The extension's answer to a request.

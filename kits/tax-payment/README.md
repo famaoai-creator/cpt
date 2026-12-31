@@ -1,0 +1,74 @@
+# 固定資産税などの納付
+
+納付書を読み、予定の時刻に確認用の Work を開き、本人の確認のうえで一度だけ納付に進みます。共通の台帳は [cpt-payment](../../projects/payment/README.md)、納付書の読み取りは [cpt-tax-slip](../../projects/tax-slip/README.md)、画面の操作は [cpt-browser](../../projects/browser/README.md)、予定は [scheduled-intake](../scheduled-intake/README.md) が受け持ちます。
+
+`cpt do --what "固定資産税の納付" --json` で設定の案内を出します。「固定資産税の支払い」で経理も候補になるときは、tax-payment を選びます。案内を出すだけでは、起票も決済もしません。
+
+## 用意
+
+1. `cpt kit install kits/scheduled-intake` と `cpt kit install kits/tax-payment` を実行します。対象区画のラベルに、このキットの `[intake.payment-review]` と `[recipe.payment-review]` を入れます。
+2. `ext/payment.toml` と `ext/tax-slip.toml` を、それぞれの README のとおりに書きます。
+3. `cpt ext accept` で受け入れます。
+
+カード情報と本人認証は、必ず本人が自分の端末の公式の画面に入れます。セッションや cpt には渡しません。
+
+## 一件の流れ
+
+1. `read` で納付書を読み、自治体、税目、期別、金額を原本と見比べます。[東京都の案内](https://www.tax.metro.tokyo.lg.jp/tozei_nouzei)と公式の画面で、受付、利用料、合計を確かめます。別の経路での納付、口座振替、処理中がないことも確かめます。
+2. `plan` で登録します。返った `definition` を TOML として保存し、`cpt def add demo /private/path/schedule.toml` のように予定を登録します。scheduled-intake の手順で、予定より前に最初の tick を実行します。最初の起動より前の予定は、自動では補われません。
+3. 時刻が来たら `cpt intake poll --no-run` で確認用の Work を開き、予定の `occurrence` と台帳を照らします。予定が来たことは、支払いの許可にはなりません。
+4. 下のどちらかの手段で `execute` を一度だけ実行します。
+5. 完了メールか納付履歴を確かめ、その証跡の sha256 で `settle` します。結果が分からないうちは再送しません。
+6. タイマーを外します。cron は毎年くり返し、残すと余分な Work が開きます。
+
+## 手段1：本人が eLお支払サイトで払う
+
+`guide` だけの手段は、`execute` で URL を一度だけ返します。ブラウザで開くところまで任せるなら、接続を足します。
+
+```toml
+# connections.toml
+[pay-eltax]
+kind = "connector"
+command = "/opt/cpt/cpt-browser"
+args = ["bridge", "--procedure", "eltax-guide", "--mailbox", "{secrets}/browser-bridge"]
+personal = true
+effects = { prepare = "reversible" }
+
+# ext/payment.toml
+[methods.eltax-tab]
+connection = "pay-eltax"
+guide = "https://www.payment.eltax.lta.go.jp/"
+schemes = ["jp-tax"]
+currencies = ["JPY"]
+```
+
+`reference` には、`bridge_open` で origin `https://www.payment.eltax.lta.go.jp` を開いたセッションの ID を渡します。タブが開いたら URL を確かめ、`bridge_close` で制御を終えてから入力します。
+
+## 手段2：F-REGI の最後のボタンまで頼む
+
+**実際に課金されます。** [公式の直接納付の手順](https://eltax.f-regi.com/fc/direct/payment/flow)のうち、確認画面の「納付手続き実行」だけを頼みます。本番の画面での動作は未確認です。
+
+```toml
+# connections.toml
+[pay-fregi]
+kind = "connector"
+command = "/opt/cpt/cpt-browser"
+args = ["bridge", "--procedure", "fregi-card", "--mailbox", "{secrets}/browser-bridge"]
+personal = true
+effects = { prepare = "reversible", execute = "irreversible" }
+
+# ext/payment.toml
+[methods.fregi]
+connection = "pay-fregi"
+schemes = ["jp-tax"]
+currencies = ["JPY"]
+prepare = true
+```
+
+`execute` は一件ごとの判断を勧めます。規則に任せるなら、この接続と操作だけに絞り、`irreversible` を明示します。既存の広い act の規則がこの接続に当たらないかも確かめてください。
+
+1. `bridge_open` で origin `https://eltax.f-regi.com` を開き、そのセッションの ID を `reference` にして `prepare` を実行します。
+2. 本人が、開いたタブでサイトを確かめ、拡張のアクセスを許可し、QR 画像とカード情報を入れて確認画面まで進みます。録画や画面の取得はしないでください。
+3. 確認画面のタブを前に出したまま、同じ `reference` で `execute` を実行します。判断待ちなら `call.act` を確かめます。`execute` から120秒を過ぎると、押さずに断ります。
+4. 拡張は、画面の収納機関番号・納付番号・納付区分と、税額・利用料・合計を照らし、全部合うときだけ一度押します。合わなければ `call.status` が `not_started` になり、`reason` に理由が出ます。直して `execute` をやり直せます。
+5. 押した後の本人認証は端末で済ませます。押したことは、納付の完了ではありません。期限が過ぎたら状態は `unknown` になります。完了メールか納付履歴で確かめてください。

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.payment-method/1#request",
+  "x-owner": "projects/payment",
+  "title": "The arguments of a payment method's tools prepare and execute",
+  "description": "execute has every field; prepare has reference, expires and, where the person pays by themselves, attempt. The method answers as an MCP tool. isError: nothing was started and nothing will be. Otherwise the first text is JSON, cpt.payment-method/1 (answer).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "reference",
+    "expires"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.payment-method/1"
+    },
+    "attempt": {
+      "type": "string",
+      "description": "One per attempt: the idempotency key of a method that has one."
+    },
+    "reference": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The method's own handle, such as a browser session."
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "payee",
+          "bill",
+          "amount"
+        ],
+        "properties": {
+          "payee": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[^:]+:.+$",
+            "description": "<scheme>:<identifier>, such as jp-tax:00000. A method declares the schemes it can pay."
+          },
+          "bill": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The bill's own identity, hashed by whoever read it. It names no payment method."
+          },
+          "amount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000000
+          }
+        }
+      }
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "fee": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000000
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000000000
+    },
+    "expires": {
+      "type": "integer",
+      "description": "Unix time. The method starts nothing at or after it."
+    }
+  }
+}
