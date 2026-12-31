@@ -29,7 +29,9 @@ fn binding(conns: &Connections, name: &str) -> Option<String> {
     let Kind::Connector(def) = conns.defs.get(name)? else { return None };
     conns.external_session.contains(name).then(|| {
         crate::audit::sha256_hex(
-            json!([def, conns.reads.get(name), conns.effects.get(name), conns.spend.get(name), conns.personal.contains(name)]).to_string().as_bytes(),
+            json!([def, conns.reads.get(name), conns.effects.get(name), conns.spend.get(name), conns.asked_by.get(name), conns.personal.contains(name)])
+                .to_string()
+                .as_bytes(),
         )
     })
 }
@@ -191,6 +193,7 @@ impl ExternalServer {
                     matter,
                     derived_from: Origin::new(),
                     by: &by,
+                    ext: None,
                     now: crate::clock::now_unix(),
                 },
                 wire,

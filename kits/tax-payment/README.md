@@ -33,6 +33,7 @@ command = "/opt/cpt/cpt-browser"
 args = ["bridge", "--procedure", "eltax-guide", "--mailbox", "{secrets}/browser-bridge"]
 personal = true
 effects = { prepare = "reversible" }
+asked_by = { prepare = "payment" }
 
 # ext/payment.toml
 [methods.eltax-tab]
@@ -57,6 +58,7 @@ args = ["bridge", "--procedure", "fregi-card", "--mailbox", "{secrets}/browser-b
 personal = true
 effects = { prepare = "reversible", execute = "irreversible" }
 spend = { execute = { amount = "total", currency = "currency", to = "items.payee" } }
+asked_by = { prepare = "payment", execute = "payment" }
 
 # ext/payment.toml
 [methods.fregi]
@@ -81,7 +83,7 @@ mode = "shadow"
 spend = { currency = "JPY", each = 50000, month = 200000, payees = ["jp-tax:00000"] }   # 納付先は plan の items.payee
 ```
 
-`live` にすると、同じ区画のエージェントが台帳を通さずに `execute` を直接呼んでも、上限の中なら規則が決めます。二重払いの防止は台帳にしかないので、この接続を許す区画でエージェントを動かさないでください。
+`asked_by` も必ず書いてください。頼めるのは cpt-payment だけになり、同じ区画のエージェントが台帳を通さずに `execute` を呼ぶと断ります。二重払いの防止は台帳にしかないので、`asked_by` の無いまま `live` にしないでください。
 
 1. `bridge_open` で origin `https://eltax.f-regi.com` を開き、そのセッションの ID を `reference` にして `prepare` を実行します。
 2. 本人が、開いたタブでサイトを確かめ、拡張のアクセスを許可し、QR 画像とカード情報を入れて確認画面まで進みます。録画や画面の取得はしないでください。

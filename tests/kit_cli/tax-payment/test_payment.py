@@ -84,11 +84,13 @@ max_items = 3
         bridge = ["bridge", "--mailbox", self.mailbox]
         (self.config / "connections.toml").write_text(
             connector("pay-guide", BROWSER, [*bridge, "--procedure", "eltax-guide"], '{ prepare = "reversible" }')
+            + 'asked_by = { prepare = "payment" }\n'
             + connector("pay-fregi", BROWSER, [*bridge, "--procedure", "fregi-card"],
                         '{ prepare = "reversible", execute = "irreversible" }') + spend
+            + 'asked_by = { prepare = "payment", execute = "payment" }\n'
             + connector("pay-fake", sys.executable, ["-B", Path(__file__).with_name("fake_method.py"), self.log, self.said],
                         '{ execute = "irreversible" }')
-            + spend)
+            + spend + 'asked_by = { execute = "payment" }\n')
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("CPT_")}
         # Even a credential-free connector opens the secret store. Use only the temporary
         # tree on every platform, including headless Linux.
@@ -411,6 +413,14 @@ max_items = 3
         self.said.write_text("declined")
         self.assertEqual(execute(5, 300)["state"], "planned")
         self.assertEqual(execute(6, 1)["call"]["status"], "pending")
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        # The same call past the ledger: within the limit, and still not made.
+        self.rules(True, 'currency = "USD", each = 500, month = 5000, payees = ["power:0001"]')
+        args = json.loads(self.log.read_text().splitlines()[0])["arguments"]
+        direct = subprocess.run([CPT, "act", "request", "demo", "--tool", "pay-fake:execute", "--args", json.dumps(args)],
+                                cwd=self.scope, env=self.env, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(direct.returncode, 0, direct.stdout)
+        self.assertIn("only the extension 'payment'", direct.stderr)
         self.assertEqual(len(self.log.read_text().splitlines()), 2)
 
 

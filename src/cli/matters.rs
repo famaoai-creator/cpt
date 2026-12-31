@@ -250,7 +250,7 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
             out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why }));
             continue;
         }
-        let spend = match cpt::act::spend_of(config, &e) {
+        let spend = match cpt::act::terms(config, &e) {
             Ok(s) => s,
             Err(why) => {
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why }));
@@ -620,6 +620,21 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         let (c, id) = r.split_once('/').ok_or_else(|| format!("{r:?}: write <compartment>/<action id>"))?;
         Ok((cpt::CompartmentId::new(c)?, id.to_owned()))
     };
+    // Who asks. A program may name the extension it runs as (--ext): one the person accepted,
+    // whose scopes cover this compartment; the audit log then says which.
+    let asks_as = |c: &cpt::CompartmentId, ext: Option<&String>| -> Result<String, CptError> {
+        let at_terminal = person(env_session);
+        if let Some(ext) = ext {
+            let reg = cpt::store::registered(&config, ext)?;
+            cpt::ext::registration_accepted(&state, &reg, at_terminal)?;
+            cpt::store::scope_ok(&reg, c.as_str(), &root)?;
+        }
+        Ok(match ext {
+            _ if at_terminal => cpt::work::actor(true, None),
+            Some(ext) => format!("program:{ext}"),
+            None => "program".to_owned(),
+        })
+    };
     match args {
         ["list", rest @ ..] | rest @ [] => {
             let (_, flags) = flags_of(rest, &["compartment"], "cpt act list")?;
@@ -654,7 +669,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             }
             let mctx = e.matter.as_deref().map(|m| cpt::act::still_asked(&root, &config, &state, &e, m)).transpose()?;
             let subject = format!("{c}:{id}");
-            let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e), cpt::act::spend_of(&config, &e)?);
+            let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e), cpt::act::terms(&config, &e)?);
             // A program's delivery is a rule's decision, as at a tick: the same keys, the same task,
             // and not while a tick decides a write of this compartment.
             // The keys' task (with what is on record about the matter) is built only for them: a
@@ -680,7 +695,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             Ok(if outcome == "ok" { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         ["request", rest @ ..] => {
-            let (words, flags) = flags_of(rest, &["tool", "args", "matter"], "cpt act request")?;
+            let (words, flags) = flags_of(rest, &["tool", "args", "matter", "ext"], "cpt act request")?;
             let [c] = words[..] else { return Err(usage_of(&["act", "request"])) };
             let c = cpt::CompartmentId::new(c)?;
             let tool = flags.get("tool").ok_or("--tool <connection>:<tool>")?;
@@ -690,7 +705,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 return Err("--args is a JSON object".into());
             }
             let effect = cpt::act::declared(&config, conn, t)?;
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let by = asks_as(&c, flags.get("ext"))?;
             let v = cpt::act::request_now(cpt::act::Request {
                 root: &root,
                 config: &config,
@@ -704,6 +719,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 matter: flags.get("matter").map(String::as_str),
                 derived_from: Default::default(),
                 by: &by,
+                ext: flags.get("ext").map(String::as_str),
                 now: cpt::clock::now_unix(),
             })?;
             let ok = v["done"] == false || v["outcome"] == "ok";
@@ -717,18 +733,8 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let tool = flags.get("tool").ok_or("--tool <connection>:<tool>")?;
             let (conn, t) = tool.split_once(':').ok_or("--tool is <connection>:<tool>")?;
             let args: serde_json::Value = serde_json::from_str(flags.get("args").map(String::as_str).unwrap_or("{}")).map_err(|e| format!("--args: {e}"))?;
-            // A program may name the extension it runs as (--ext): one the person accepted,
-            // whose scopes cover this compartment; the audit log then says which.
-            let by = match (person(env_session), flags.get("ext")) {
-                (true, _) => cpt::work::actor(true, None),
-                (false, Some(ext)) => {
-                    let reg = cpt::store::registered(&config, ext)?;
-                    cpt::ext::registration_accepted(&state_folder()?, &reg, false)?;
-                    cpt::store::scope_ok(&reg, c.as_str(), &root)?;
-                    format!("program:{ext}")
-                }
-                (false, None) => "program".to_owned(),
-            };
+            // Only a name in the log here: the person at a terminal needs no registration.
+            let by = asks_as(&c, flags.get("ext").filter(|_| !person(env_session)))?;
             let v = cpt::act::read_now(&root, &config, &state, &c, conn, t, &args, &by)?;
             let ok = v["outcome"] == "ok";
             print_json("cpt.act-read/1", &v);

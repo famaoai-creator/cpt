@@ -44,7 +44,7 @@ class Transfer(unittest.TestCase):
         with open(w.config / "connections.toml", "a") as f:
             f.write(f'[pay-transfer]\nkind = "connector"\ncommand = {json.dumps(sys.executable)}\n'
                     f'args = ["-B", {json.dumps(str(w.config / "kits/solo-office/bin/transfer.py"))}, {json.dumps(str(w.books))}]\n'
-                    'effects = { execute = "irreversible" }\n')
+                    'effects = { execute = "irreversible" }\nasked_by = { execute = "payment" }\n')
         (w.config / "ext/payment.toml").write_text(
             '[cpt]\nscopes = ["studio"]\n[methods.transfer]\nconnection = "pay-transfer"\nschemes = ["zengin"]\ncurrencies = ["JPY"]\nmax_items = 100\n')
         office = w.config / "ext/office.toml"
@@ -119,7 +119,7 @@ class Transfer(unittest.TestCase):
         self.assertEqual((paid["state"], paid["evidence"]), ("settled", "statement"))
 
     def test_the_connector_makes_only_the_file_that_was_approved(self):
-        """Whoever calls it: here with a rule that lets every call through."""
+        """Whoever calls it: here past the ledger, in its name, with a rule that lets every call through."""
         self.bills(("さくらイラスト", "7", 55000, HANA))
         ref = self.plan(yes=False)
         ledger = lib.Ledger(str(self.w.books))
@@ -127,7 +127,7 @@ class Transfer(unittest.TestCase):
                 "items": [{k: i[k] for k in ("payee", "bill", "amount")} for i in transfer.items(ledger, ledger.batches[ref])]}
 
         def ask(**more):
-            a = self.w.json("act", "request", "studio", "--tool", "pay-transfer:execute", "--args", json.dumps({**args, **more}), ok=(0, 1))
+            a = self.w.json("act", "request", "studio", "--tool", "pay-transfer:execute", "--args", json.dumps({**args, **more}), "--ext", "payment", ok=(0, 1))
             return a["outcome"], a["answer"]["result"]["content"][0]["text"]
         self.assertEqual(ask(), ("error", "no_approved_run"), "not answered yet")
         books = str(self.w.books)

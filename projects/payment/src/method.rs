@@ -116,11 +116,11 @@ pub fn execute_args(go: &Go, a: &Attempt) -> Value {
             "currency": r.currency(), "fee": r.fee(), "total": r.total(), "expires": a.until })
 }
 
-/// Ask cpt for the call. Once: whatever is not known about it is `Unknown`.
+/// Ask cpt for the call, as the extension a connector's `asked_by` names. Once: whatever is not known about it is `Unknown`.
 pub fn ask(cpt: &Cpt, scope: &str, connection: &str, tool: &str, args: &Value) -> Asked {
     let tool = format!("{connection}:{tool}");
     let args = args.to_string();
-    let request = ["act", "request", scope, "--tool", &tool, "--args", &args];
+    let request = ["act", "request", scope, "--tool", &tool, "--args", &args, "--ext", "payment"];
     let Ok(answer) = cpt.call_within(&request, "cpt.act-request/1", 256 * 1024, ANSWER) else {
         return Asked { act: None, outcome: Outcome::Unknown };
     };

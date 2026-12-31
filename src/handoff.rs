@@ -49,6 +49,7 @@ fn own_write(root: &Path, state: &Path, c: &Compartment, matter: &str, tool: &st
         matter: Some(matter),
         derived_from,
         by: &format!("matter:{matter}"),
+        ext: None,
         now: crate::clock::now_unix(),
     })
 }

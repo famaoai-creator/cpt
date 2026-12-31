@@ -152,7 +152,7 @@ pub fn rule_for(root: &Path, config: &Path, q: &crate::queue::Question, word: &s
                     e.tool
                 ));
             }
-            if crate::act::spend_of(config, &e)?.is_some() {
+            if crate::act::terms(config, &e)?.is_some() {
                 return Err(format!("{} spends: a rule for it is written by hand, with its limits (spend = {{ ... }})", e.tool));
             }
             let mut r = base_for("act", c);

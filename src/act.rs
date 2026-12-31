@@ -84,6 +84,9 @@ pub struct Envelope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
     pub by: String,
+    /// The extension that asked, as its accepted registration showed (`cpt act request --ext`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
     pub created: i64,
     #[serde(default)]
     pub derived_from: Origin,
@@ -182,7 +185,7 @@ pub fn load_in(dir: &Path, c: &CompartmentId, id: &str) -> Result<Envelope, crat
 
 fn log(root: &Path, e: &Envelope, event: &str, extra: Value) -> Result<(), String> {
     let mut row = json!({ "tool": "cpt act", "access": ACCESS, "allowed": true, "event": event, "compartment": e.compartment, "act": e.id,
-                          "connection": e.connection, "ctool": e.tool, "effect": e.effect, "matter": e.matter, "run": e.run,
+                          "connection": e.connection, "ctool": e.tool, "effect": e.effect, "matter": e.matter, "run": e.run, "ext": e.ext,
                           "args_sha256": audit::sha256_hex(e.args.to_string().as_bytes()) });
     if let (Value::Object(r), Value::Object(x)) = (&mut row, extra) {
         r.extend(x);
@@ -321,6 +324,9 @@ pub struct Request<'a> {
     pub matter: Option<&'a str>,
     pub derived_from: Origin,
     pub by: &'a str,
+    /// The extension a program asks as, its registration checked by the caller; `None` for a
+    /// session, a matter and any other program.
+    pub ext: Option<&'a str>,
     pub now: i64,
 }
 
@@ -367,15 +373,19 @@ fn input_outcomes(
     Ok(out)
 }
 
-/// What making `e` spends, as the operator's declaration reads its arguments now; `None` for
-/// a tool not declared to spend. A write whose amount cannot be read is not made.
-pub fn spend_of(config: &Path, e: &Envelope) -> Result<Option<crate::spend::Spend>, String> {
+/// What the operator's declarations say of `e` now, whoever decides it: a tool only one
+/// extension asks for (`asked_by`) is made for no one else, and one whose amount cannot be
+/// read not at all. What making it spends; `None` for a tool not declared to spend.
+pub fn terms(config: &Path, e: &Envelope) -> Result<Option<crate::spend::Spend>, String> {
     let conns = crate::connect::Connections::load(config)?;
+    if let Some(ext) = conns.asked_by.get(&e.connection).and_then(|t| t.get(&e.tool)).filter(|x| e.ext.as_ref() != Some(x)) {
+        return Err(format!("only the extension '{ext}' asks for '{}' (connections.toml, asked_by): it is not made for anyone else", e.action()));
+    }
     let Some(d) = conns.spend.get(&e.connection).and_then(|t| t.get(&e.tool)) else { return Ok(None) };
     d.read(&e.args).map(Some).map_err(|why| format!("'{}' spends (connections.toml), and {why}", e.action()))
 }
 
-/// The decision's question, as the person's policy reads it. `spend`: [`spend_of`] when the
+/// The decision's question, as the person's policy reads it. `spend`: [`terms`] when the
 /// write would be made; `None` when only something is said about it.
 pub fn ask<'a>(
     e: &'a Envelope,
@@ -454,11 +464,12 @@ fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::C
         matter_entry: mctx.as_ref().map(|m| m.entered_seq),
         run: r.run.map(str::to_owned),
         by: r.by.into(),
+        ext: r.ext.map(str::to_owned),
         created: r.now,
         derived_from: r.derived_from.clone(),
         filtered,
     };
-    let spend = match spend_of(r.config, &e) {
+    let spend = match terms(r.config, &e) {
         Ok(s) => s,
         Err(why) => return Ok(Verdict::Refused(why)),
     };
@@ -929,8 +940,8 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     if e.derived_from.iter().any(|x| &x.owner != c) {
         return Err(crate::CptError::refused(format!("action {id} carries another compartment's information: it is not called")));
     }
-    // Whoever decides: an amount nobody can read is not paid (asked before it was declared).
-    spend_of(config, &e)?;
+    // Whoever decides, and also what was asked before it was declared.
+    terms(config, &e)?;
     // Under the matters' lock until it is recorded as executing: its matter does not move
     // between the check that it is still asked for and its start.
     let stay = e.matter.as_ref().map(|_| crate::matter::lock(state, c)).transpose()?;

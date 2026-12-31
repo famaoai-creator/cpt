@@ -140,8 +140,9 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            end a matter (anyone outside sessions: it only narrows)
   cpt act list [--compartment <c>] | show <c>/<id>
                                            connector writes: done inline, or waiting for a decision
-  cpt act request <c> --tool <conn:tool> [--args <json>] [--matter <id>]
+  cpt act request <c> --tool <conn:tool> [--args <json>] [--matter <id>] [--ext <extension>]
                                            ask for a write from outside sessions: the same decision
+                                           (--ext: the program's name, needed where asked_by names it)
   cpt act read <c> --tool <conn:tool> [--args <json>] [--ext <extension>]
                                            call a tool of the connector's reads, as the compartment, from outside
                                            sessions; the answer passes cpt's intake filters (--ext: the program's name)
