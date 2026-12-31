@@ -48,6 +48,12 @@ pub(super) fn matches(r: &Rule, a: &Ask) -> bool {
                 r.tools.iter().any(|x| x == t || (a.decision == "act" && x.contains('*') && crate::connect::reads_tool(std::slice::from_ref(x), t)))
             }))
         && (a.effect != Some("irreversible") || r.irreversible)
+        // act: a write that spends is only for a rule that says how much, and such a rule for
+        // nothing else.
+        && match (&r.spend, &a.spend) {
+            (Some(most), Some(s)) => most.takes(s),
+            (most, s) => most.is_none() && s.is_none(),
+        }
         // record: a calendar rule starts only what was scheduled, an ad hoc rule only an ad
         // hoc recording no longer than it says.
         && (a.decision != "record"

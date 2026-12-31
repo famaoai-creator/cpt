@@ -113,6 +113,31 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
 - `cpt queue answer <質問> <答え> --remember once|task|connection|always`：判断待ちに答えるとき、同じ種類の判断はこれから規則に任せる `[[rule]]` を、その判断から派生して書きます。スコープは狭い順に `task`（work はそのレシピ、act はその接続先のその道具、dispatch はその取り込み元のその行き先）、`connection`（そのチャネル・接続先・取り込み元なら）、`always`（その種類ならいつでも）で、`once`（既定）は何も書きません。成果物の受理を記憶しても、今後の自動受理にはレビュー結果 `ok` が必要です。派生した規則は live で書かれますが、`sample = 0.05` の抜き取りが付き、ブレーカー・保留・統制パックは通常どおり効きます。不可逆の書き込み、レビューアの懸念を押し切った受理、否定の答え、filter・promote・agenda などの判断からは派生せず、答える前に断ります。すでに同じ規則があれば `already_there` となり、二重には書きません。
 - `cpt autonomy allow <decision> [--compartment <c>] [--recipe|--source|--to|--tool|--what|--key|--advice …] [--live] [--irreversible]`：規則一つを対話なしに書きます。`--live` がなければ shadow です。どちらも人だけの操作で、許可のある console からも呼べます。書き込みは提案の適用と同じ検査（ポリシーとして読めること、まったく同じ規則は二度書かないこと）とロックの内側で行い、監査ログに `policy-changed` として残ります。
 
+#### 金額を限って任せる（`spend`）
+
+`connections.toml` で `spend` を宣言した道具（[書き込みの判断](process.md)）は、上限のある `act` の規則だけが決めます。
+
+```toml
+[[rule]]
+decision = "act"
+compartment = "demo"
+to = ["pay-fregi"]
+tools = ["execute"]
+irreversible = true
+mode = "shadow"
+spend = { currency = "JPY", each = 50000, day = 50000, month = 200000, payees = ["jp-tax:00000"] }
+```
+
+- **必須は `currency`、`each`、`month`、`payees` です。** `day` は省けます。`each` ≦ `day` ≦ `month` でなければ読み込みで断ります。金額は通貨の最小単位（円は1円、米ドルは1セント）です。
+- **`each`** は1回の書き込みの額です。まとめ払いでも、1件ずつではなく全体で比べます。
+- **`payees`** は相手先の名前を全部書きます（`*` は使えません）。1件でも外れた相手がいれば、その規則は書き込み全体を決めません。
+- **`day` と `month`** は、同じコンパートメントと通貨で、どの規則が決めた分も合わせて数えます。規則を書き直しても、分けても、0には戻りません。日と月の境は `tz` です。人が決めた額と影モードの分は数えません。
+- **決めた時点で数え、戻しません。** 失敗した書き込みも、結果の分からない書き込みも、使った額のままです。
+- **`spend` の無い規則は、宣言した道具を決めません。** Cedar の規則（permit）も同じです。逆に `spend` のある規則は、宣言した道具だけを決めます。
+- 上限を超えた分は人に回ります。人は上限に関係なく決められます。
+- `cpt autonomy verify --prove` は、1回の上限・通貨・相手先まで証明します（`day` と `month` の累計は実行時に数えるので、証明の外です）。相手先の一覧は z3 では判定できないので、cvc5 を使ってください。
+- `--remember` と `cpt autonomy allow` では `spend` を書けません。`autonomy.toml` に手で書きます。
+
 #### 規則の記録と統制
 
 - **決めたことの記録：** 規則が決めたことは、監査ログに `decided` として残ります。判定者は `policy:<規則id> (owner <責任者>)`、方針ファイルのハッシュも付きます。規則を書き換えると id が変わり、数え直しになります。
@@ -139,6 +164,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `shadow_agreed_min`：live にする前に、人と続けて一致した件数（鍵が答える間に人が不一致にしたら、記録するときに影モードに戻します）
   - `sample_min`：抜き取る割合の下限
   - `daily_max`、`hours`：1 日の件数と時間帯
+  - `[spend_max.JPY]` の `each`、`day`、`month`：規則が任せる金額の上限（通貨ごと。書いていない通貨には効きません）。Cedar では `context has spend && context.spend.amount > 10000` のように、`context.spend` の `amount`・`currency`・`to`（相手先の集合）を読めます
   - `[breaker]`：ブレーカーの上限（方針の値と既定値（失敗3回、不同意1回）より緩い値は効きません）
   - `keys_min`：鍵の最低数
   - `keep_days_min`：ログを残す最低日数

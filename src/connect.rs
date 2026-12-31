@@ -202,6 +202,13 @@ pub struct Connections {
     /// a session's call of one passes cpt's decision on writes (see [`crate::act`]). A tool
     /// in neither `reads` nor `effects` is refused.
     pub effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>>,
+    /// Of those, the tools that spend, and where their arguments say how much
+    /// (`spend = { pay = { amount = "total", currency = "currency", to = "items.payee" } }`):
+    /// only a rule with a limit decides one (see [`crate::spend`]).
+    pub spend: BTreeMap<String, BTreeMap<String, crate::spend::Declared>>,
+    /// Of those, the tools only one extension asks for (`asked_by = { pay = "payment" }`): no
+    /// session, matter or other program gets one made (see [`crate::act::terms`]).
+    pub asked_by: BTreeMap<String, BTreeMap<String, String>>,
     /// The tools of a sign-in's connectors a person keeps deciding (`[confirm]`, patterns as
     /// in `reads`: `"claude-ai:Gmail" = ["get_*"]`, `"claude-ai" = ["*"]`). Such a connector
     /// passes no bridge of cpt's, so the hook alone decides its calls; for a tool named here
@@ -386,6 +393,8 @@ impl Connections {
         let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut defs = BTreeMap::new();
         let mut effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>> = BTreeMap::new();
+        let mut spend: BTreeMap<String, BTreeMap<String, crate::spend::Declared>> = BTreeMap::new();
+        let mut asked_by: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         let mut personal = std::collections::BTreeSet::new();
         let mut external_session = std::collections::BTreeSet::new();
         let mut table = table;
@@ -469,6 +478,35 @@ impl Connections {
                         check_patterns(&format!("'{name}': effects"), table.keys())?;
                         effects.insert(name.clone(), table);
                     }
+                    let one_write = |key: &str, tool: &str| {
+                        // A tool that is read is called with no decision at all.
+                        let read = reads.get(&name).is_some_and(|r| reads_tool(r, tool));
+                        if tool.contains('*') || read || effects.get(&name).and_then(|t| crate::act::effect_of(t, tool)).is_none() {
+                            return Err(format!("'{name}': {key} names {tool:?}: one tool by its full name, which its effects cover and its reads do not"));
+                        }
+                        Ok(())
+                    };
+                    if let Some(s) = t.remove("spend") {
+                        let table: BTreeMap<String, crate::spend::Declared> = s
+                            .try_into()
+                            .map_err(|e| format!("'{name}': spend is a table of tool names, each {{ amount, currency, to }} naming arguments: {e}"))?;
+                        for (tool, d) in &table {
+                            d.check().map_err(|e| format!("'{name}': spend.{tool}: {e}"))?;
+                            one_write("spend", tool)?;
+                        }
+                        spend.insert(name.clone(), table);
+                    }
+                    if let Some(a) = t.remove("asked_by") {
+                        let table: BTreeMap<String, String> =
+                            a.try_into().map_err(|_| format!("'{name}': asked_by is a table of tool names, each with the name of an extension"))?;
+                        for (tool, ext) in &table {
+                            if !crate::name::ok(ext) {
+                                return Err(format!("'{name}': asked_by.{tool} = {ext:?} is not the name of an extension (<config>/ext/<name>.toml)").into());
+                            }
+                            one_write("asked_by", tool)?;
+                        }
+                        asked_by.insert(name.clone(), table);
+                    }
                     if !t.contains_key("command") && !t.contains_key("url") {
                         return Err(format!("connector '{name}' needs a command or a url").into());
                     }
@@ -536,7 +574,7 @@ impl Connections {
                 engine.generation_model = Some(Box::new(model));
             }
         }
-        Ok(Self { defs, personal, reads, effects, confirm, external_session, secret_help })
+        Ok(Self { defs, personal, reads, effects, spend, asked_by, confirm, external_session, secret_help })
     }
 
     /// What `name` is, or `None` if nobody defines it.

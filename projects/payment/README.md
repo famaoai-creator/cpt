@@ -7,7 +7,7 @@
 | 原本を読み、請求の同一性と金額を出す | `cpt.payment-document/1` を提供する拡張（[cpt-tax-slip](../tax-slip/README.md) など） |
 | 一つの請求を、同時に二つの支払いで走らせず、結果が分かるまで再送しない | cpt-payment |
 | してよいかを決める | `cpt act`（`autonomy.toml` の規則、または人の判断） |
-| 実際に払う | `cpt.payment-method/1` を守るコネクタ（[cpt-browser の手続き](../browser/README.md)、[solo-office の総合振込](../../kits/solo-office/README.md)など） |
+| 実際に払う | `cpt.payment-method/1` を守るコネクタ（[cpt-browser の手続き](../browser/README.md)、[solo-office の総合振込](../../kits/solo-office/README.md)、[cpt-x402](../x402/README.md) など） |
 
 請求書の管理や入金の記帳は帳簿の役目です。帳簿には、ここが返す `id` だけを控えてください。
 
@@ -43,7 +43,7 @@ prepare = true
 | `currencies`、`max_items` | 払える通貨と、一度に払える請求の数（既定は1） |
 | `prepare` | 先に `prepare` で用意が要るか（人が入力するタブなど） |
 
-`connection` のコネクタは、`execute` を必ず `irreversible` と宣言してください。コネクタは台帳を知らないので、台帳を通さず直接呼べるエージェントには渡さないでください。
+`connection` のコネクタは、`execute` を必ず `irreversible` と宣言し、金額の場所を `spend = { execute = { amount = "total", currency = "currency", to = "items.payee" } }` と書いてください。`spend` があると、規則は金額の上限と相手先を書いたものだけが決めます（[金額を限って任せる](../../docs/reference/autonomy.md)）。コネクタ自身が本人の承認を確かめる手段（`solo-office` の総合振込）では、省いてもかまいません。コネクタは台帳を知りません。台帳を通さない呼び出しを断るため、`asked_by = { prepare = "payment", execute = "payment" }` も必ず書いてください（あるツールだけ。[書き込みの判断](../../docs/reference/process.md)）。cpt-payment は `payment` という名前で頼むので、設定は `ext/payment.toml` に置き、`scopes` に対象の区画を入れます。
 
 ## 操作
 
@@ -99,7 +99,7 @@ planned ─ prepare → prepared ─ execute → running ─ 手段が払った�
 
 ## 手段を足す
 
-`cpt.payment-method/1` を守る MCP コネクタを `connections.toml` に置き、`[methods.<名前>]` を足します。cpt と cpt-payment は変えません。
+`cpt.payment-method/1` を守る MCP コネクタを `connections.toml` に置き、`[methods.<名前>]` を足します。接続には上の `effects`・`spend`・`asked_by` を書きます。cpt と cpt-payment は変えません。
 
 - `execute` は `attempt`、`reference`、`items`、`currency`、`fee`、`total`、`expires`（Unix 秒）を受け取ります。`attempt` は試行ごとに違うので、冪等キーに使えます。
 - `isError` は、何も始まっておらず、この後も始まらないときだけ返します。`expires` を過ぎたら始めません。

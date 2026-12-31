@@ -202,6 +202,31 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 - **道具の書き方（`reads`、`effects`、`[reads]`、`[confirm]`、`act` の規則の `tools`、キットの `effects`）**：道具の名前、すべての道具の `*`、そこから始まる道具の `<始め>*`（`get_*`）、そこで終わる道具の `*<終わり>`（`*_list`）のどれかです。大文字と小文字は区別します。照合は一つの実装（`cpt_core::pattern`）で、どの場所でも同じ意味です。空の名前、`**`、途中の `*`（`get*issue`）、2つ以上の `*`（`*merge*`）は、読み込むときに断ります。以前はこれらを `*` の文字そのものとして照合していました（`**` は `*` で始まる名前、`get*issue` はその名前だけ）。断られたら、道具の名前を並べるか、上の形に分けて書きます（`*merge*` なら、`merge_*` と `*_merge` など）。キットの検査も、起動時と同じく `*<終わり>` を `effects` として数えるようになりました。
 - **すぐ（inline）**：本人の方針の live な規則（`decision = "act"`）が鍵なしでその場で決め、セッションに他のコンパートメントの情報が入っていなければ、bridge がそのまま接続先へ渡し、答えは同じターンでエージェントに返ります。
 - **後で（deferred）**：それ以外（規則がない、影、鍵がある、他のコンパートメントの情報を読んだセッション、Cedar の forbid）は、作用の封筒（`<コンパートメント>/out/act/<id>.json`）に書いて、エージェントには「待っている」と答えます。接続先には届きません。人（`cpt act deliver`）か live な規則（`cpt matter tick` と `cpt autonomy tick`。鍵があれば、tick が鍵に書き込みを読ませ、OK の後）が決めたときに、cpt がセッションの外で同じ bridge を通して呼びます。鍵を待つ書き込みは、`cpt act list` と `cpt queue` に「規則の鍵が次の tick で読む」と出ます。鍵が OK と言わなければ人のものになり、待ちの理由がそう変わります（[鍵のある規則が待つもの](autonomy.md)）。
+- **お金や費用が動くもの（`spend`）**：引数に金額のある道具は、どの引数がそれかを宣言できます。cpt は金額（通貨の最小単位の整数、0以上）、通貨（大文字3文字）、相手先だけを読みます。
+
+  ```toml
+  # connections.toml
+  effects = { execute = "irreversible" }
+  spend = { execute = { amount = "total", currency = "currency", to = "items.payee" } }
+  ```
+
+  - 引数の名前は `.` でつなぎます。`to` の途中の一覧は、全部の要素を指します。
+  - 道具は名前を全部書きます（`*` は使えません）。`effects` にあり、`reads` に無い道具だけです。
+  - 宣言した道具は、`spend` で上限を書いた規則か、人だけが決めます（[自律](autonomy.md)の「金額を限って任せる」）。
+  - 金額・通貨・相手先のどれかが読めない書き込みは、誰が決めても作りません。
+  - cpt が見るのは引数だけです。相手が実際に請求した額との照合は、コネクタの仕事です。
+- **1つの拡張だけが頼めるもの（`asked_by`）**：道具ごとに、頼んでよい拡張を1つだけ決められます。拡張の台帳を通さない呼び出しを断るためのものです。
+
+  ```toml
+  # connections.toml
+  asked_by = { execute = "payment" }     # <config>/ext/payment.toml の拡張
+  ```
+
+  - 頼めるのは、`cpt act request … --ext payment` と名乗ったプログラムだけです。cpt は、登録を人が受け入れていること（`cpt ext accept`）と、`[cpt]` の `scopes` にその区画があることを確かめます。
+  - セッション（エージェント）、外部の AI、案件の `do`・`end`、名乗らないプログラムの呼び出しは断ります。規則も人の承認も、これを越えません。
+  - 宣言より前に頼まれて待っている書き込みも、作りません。`cpt act withdraw` で取り下げます。
+  - 道具は `spend` と同じく名前を全部書きます。`effects` にあり、`reads` に無い道具だけです。
+  - 名前は、運用者のプログラムの自己申告です。セッションの外で動くプログラムは運用者のものとして信じるので、`cpt store` と同じく、偽って名乗るプログラムまでは防ぎません。
 - **戻せないもの**：`irreversible` の道具は、規則に `irreversible = true`（Cedar なら `@irreversible("true")`）があるときだけ規則で決めます。
 - **1回まで**：呼ぶ前に `executing` を記録します。途中で切れたものは `unknown` として残り、cpt が呼び直すことはありません。
 - **答えが来なかった書き込み（`unknown`）の先**：接続先（またはそのブリッジ）が答える前に終わったときは、時間切れ（600 秒）を待たずにすぐ分かります（セッションが先に閉じたときも、ブリッジは終わる前に記録します）。HTTP と SSE の接続先に届かない、2xx 以外（ゲートウェイの 502 など）が返る、202 や空の答えが返る、答えが読めない、ストリームが答えの前に終わるときも、すぐに `unknown` と記録します。これはセッションからのすぐ（inline）の書き込みにも、cpt 自身の書き込み（`cpt act deliver`、`cpt act request`、状態の `do`）にも同じです。`error` になるのは、接続先がその呼び出しにエラーで答えたときだけです。cpt 自身の書き込みでは、64 MiB を超える1行の答えも、切らずに `unknown` とし、ブリッジを止めます。接続先が自分の要求に呼び出しと同じ ID を付けても、答えとは取り違えません（要求には `-32601` で答えます）。`initialize` にエラーで答えた接続先には、呼び出しを送らず、その答えで `error` とします（以前は呼び出しを送っていました）。cpt 自身の書き込みでは、答えが来なくなったことをブリッジが終わることで伝えるので、接続先がブリッジと同じ文言のエラーを返しても `unknown` とは取り違えません（セッションには、そのときエラーで答えます）。結果は `unknown` のままです（書き込みは行われたかもしれません）。確かめた人が `cpt act settle <c>/<id> made|not-made --reason <確かめたこと>` で言います。
@@ -225,7 +250,7 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
   - 断られた書き込みは答えが無いので、`outcome = "refused"` の辺には `is` も `binds` も書けません。同じ書き込みを待つ成功の辺とは重なりません。
   - 戻る先が回る道（作業に戻ってまた同じ書き込みを頼む）なら、ふつうの回と同じく `max_visits` が上限です。超えれば案件を hold して人に回します。
 
-- **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <コンパートメント> --tool <接続:道具> --args '<json>' [--matter <id>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
+- **セッションの外から頼む（`cpt act request`）**：外の工程エンジンや決まった手順のプログラムは `cpt act request <コンパートメント> --tool <接続:道具> --args '<json>' [--matter <id>] [--ext <名前>]` で頼みます。同じ判断（すぐ／後で／断る）を通り、セッションからは使えません。
 - **読むだけの道具をセッションの外から（`cpt act read`）**：セッションの外のプログラム（議事録キットの `materials-prep.py` など）は、`cpt act read <コンパートメント> --tool <接続:道具> [--args '<json>']` で、接続の `reads` にある道具を、そのコンパートメントとして呼べます。判断は要りませんが、届く範囲はそのコンパートメントのセッションと同じです：ラベルの `allow` がその接続を許していること、道具が `reads` にあって `effects` に無いこと（書き込みは `cpt act request`）、`compartment:<c>` の hold が無いこと。どれかが欠ければ断ります。サインインと秘密は同じ中継（`cpt __mcp-bridge`）がコンパートメントの秘密から埋めます。答えは取り込みと同じくフィルター（段階 `intake`）に通します。フィルターが hold か refuse と言えば、答えを返さず（`outcome = "filtered"`、`values` は null）、人が `cpt filter pass <c> <sha256>` で通すまで同じ答えは渡しません。印（`flags`、たとえば鍵らしい文字列の `secret`）だけなら答えを返し、`flags` に並べます。答えは呼んだプログラムにだけ返し（`cpt.act-read/1`、`values` は答えの値）、監査ログには `"access": "act-read"` の行に引数と答えの sha256 と大きさだけを残します。運用者のファイルが受け入れ後に変わっていれば、人が `cpt ext accept` するまで動きません。セッションからは使えません。`--ext <名前>` を付けると、そのコンパートメントに登録された拡張（`<config>/ext/<名前>.toml` の `scopes`）として呼び、監査ログの `by` が `program:<名前>` になります。登録が無いか、そのコンパートメントを含まなければ断ります。
 - **メッセージも同じ形で**：案件の作業が送る封筒（`cpt send`）は `send:<チャンネル>` の書き込みとして扱います。状態の `actions` にあるときだけ書けて（`args = { to = "…" }` で宛先も縛れる）、配達されると `act = "send:<チャンネル>"` の原因になります。送るかどうかは、ほかの封筒と同じく `send` の判断です。その判断の文脈には、封筒を書いた作業の案件が、送ると決めるときの状態で入ります（書いたときの状態ではありません）。承認の前には送らせないときは、統制パックに `forbid (principal, action == Cpt::Action::"send", resource) when { context has matter && !context.matter.visited.contains("approved") };` と書きます。封筒が名指す案件を読めないときは、規則は判断せず、人を待ちます（[形式モデル E9](../../docs/formal/work/e9_send_matter.py)）。案件の作業でない封筒には `matter` は入りません。
 - **Cedar**：`act` の判断の文脈には `tool`、`to`（接続名）、`effect`、案件があれば `matter`（`process`、`state`、`visited`）が入ります。`send` の判断にも、案件の作業の封筒なら同じ `matter` が入ります。`share` と `release` には入りません（どちらもセッションからは呼べず、人か、案件と結び付かないプログラムの操作だからです）。例：`forbid (principal, action == Cpt::Action::"act", resource) when { context has matter && context.matter.state == "draft" };`
@@ -233,7 +258,7 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 
 ```sh
 cpt act list [--compartment <c>] | show <c>/<id>
-cpt act request <c> --tool <conn:tool> [--args <json>] [--matter <id>]   # セッションの外のプログラム
+cpt act request <c> --tool <conn:tool> [--args <json>] [--matter <id>] [--ext <名前>]   # セッションの外のプログラム
 cpt act read <c> --tool <conn:tool> [--args <json>] [--ext <名前>]   # セッションの外のプログラム：reads の道具だけ
 cpt act deliver <c>/<id>         # 人、または live な規則
 cpt act withdraw <c>/<id>        # セッションの外なら誰でも（狭める方向なので）

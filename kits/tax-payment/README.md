@@ -33,6 +33,7 @@ command = "/opt/cpt/cpt-browser"
 args = ["bridge", "--procedure", "eltax-guide", "--mailbox", "{secrets}/browser-bridge"]
 personal = true
 effects = { prepare = "reversible" }
+asked_by = { prepare = "payment" }
 
 # ext/payment.toml
 [methods.eltax-tab]
@@ -56,6 +57,8 @@ command = "/opt/cpt/cpt-browser"
 args = ["bridge", "--procedure", "fregi-card", "--mailbox", "{secrets}/browser-bridge"]
 personal = true
 effects = { prepare = "reversible", execute = "irreversible" }
+spend = { execute = { amount = "total", currency = "currency", to = "items.payee" } }
+asked_by = { prepare = "payment", execute = "payment" }
 
 # ext/payment.toml
 [methods.fregi]
@@ -65,7 +68,22 @@ currencies = ["JPY"]
 prepare = true
 ```
 
-`execute` は一件ごとの判断を勧めます。規則に任せるなら、この接続と操作だけに絞り、`irreversible` を明示します。既存の広い act の規則がこの接続に当たらないかも確かめてください。
+`spend` は必ず書いてください。書いておけば、前からある広い act の規則が支払いを決めることはありません。
+
+`execute` は一件ごとの判断を勧めます。規則に任せるなら、`autonomy.toml` に金額の上限と納付先を書き、`shadow` で自分の判断と合うかを見てから `live` にします（[金額を限って任せる](../../docs/reference/autonomy.md)）。
+
+```toml
+[[rule]]
+decision = "act"
+compartment = "demo"
+to = ["pay-fregi"]
+tools = ["execute"]
+irreversible = true
+mode = "shadow"
+spend = { currency = "JPY", each = 50000, month = 200000, payees = ["jp-tax:00000"] }   # 納付先は plan の items.payee
+```
+
+`asked_by` も必ず書いてください。頼めるのは cpt-payment だけになり、同じ区画のエージェントが台帳を通さずに `execute` を呼ぶと断ります。二重払いの防止は台帳にしかないので、`asked_by` の無いまま `live` にしないでください。
 
 1. `bridge_open` で origin `https://eltax.f-regi.com` を開き、そのセッションの ID を `reference` にして `prepare` を実行します。
 2. 本人が、開いたタブでサイトを確かめ、拡張のアクセスを許可し、QR 画像とカード情報を入れて確認画面まで進みます。録画や画面の取得はしないでください。

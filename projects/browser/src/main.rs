@@ -20,8 +20,8 @@ mod run;
 mod setup;
 
 use cdp::{Browser, Launch};
+use cpt_client::connector;
 use serde_json::{json, Value};
-use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -383,44 +383,14 @@ impl Server {
     }
 }
 
-fn answer(id: &Value, result: Value) -> String {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
-}
-
 /// The value of `--flag` in `args`.
 fn flag(args: &[String], name: &str) -> Option<PathBuf> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(PathBuf::from)
 }
 
-/// Serve MCP over stdio with `tools`, each call answered by `call`.
+/// Serve `tools` over stdio, each call answered by `call`.
 fn serve(name: &str, tools: Vec<Value>, mut call: impl FnMut(&str, &Value) -> Result<String, String>) {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        let Some(id) = msg.get("id").filter(|i| !i.is_null()).cloned() else { continue };
-        let reply = match msg["method"].as_str().unwrap_or_default() {
-            "initialize" => answer(
-                &id,
-                json!({ "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"), "capabilities": { "tools": {} },
-                        "serverInfo": { "name": name, "version": env!("CARGO_PKG_VERSION") } }),
-            ),
-            "ping" => answer(&id, json!({})),
-            "tools/list" => answer(&id, json!({ "tools": tools })),
-            "tools/call" => {
-                let args = msg["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
-                match call(msg["params"]["name"].as_str().unwrap_or_default(), &args) {
-                    Ok(t) => answer(&id, json!({ "content": [{ "type": "text", "text": t }] })),
-                    Err(e) => answer(&id, json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
-                }
-            }
-            m => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("no method {m}") } }).to_string(),
-        };
-        if writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err() {
-            break;
-        }
-    }
+    connector::serve(name, env!("CARGO_PKG_VERSION"), tools, |tool, args| call(tool, args).map(connector::text));
 }
 
 fn run(args: &[String]) -> Result<(), String> {
