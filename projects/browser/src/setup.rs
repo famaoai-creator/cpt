@@ -566,6 +566,8 @@ mod tests {
         let dir = t.path().join("extension");
         deploy(&dir, true).unwrap();
         let manifest = fs::read(dir.join("manifest.json")).unwrap();
+        // A standalone rebuild must retain the workspace installation's key order.
+        assert!(manifest.starts_with(br#"{"manifest_version":"#));
         let value: Value = serde_json::from_slice(&manifest).unwrap();
         assert_eq!(value["key"], include_str!("extension-key.txt").trim());
         for folder in ["", "procedures"] {

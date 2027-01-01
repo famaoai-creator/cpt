@@ -12,3 +12,5 @@ requires a fresh review. No site operation or payment is submitted.
 Update cpt-browser alongside cpt. Existing profiles and manual commands remain valid.
 For discovery, add the browser project to the shelf and reinstall tax-payment v3 if
 using the kit. See [Browser Bridge](../../projects/browser/README.md) for setup and recovery.
+
+Standalone builds now keep the workspace manifest key order so switching builds does not cause a false update prompt. Older sorted manifests can be refreshed once with `cpt-browser repair`.
