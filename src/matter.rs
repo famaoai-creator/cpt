@@ -843,6 +843,8 @@ const DO_ERROR: &str = "its state's write (do) ended in error";
 /// Why the matter is held for its state's write, if it is: the write ended in error or its
 /// answer is unknown; or a write of the compartment cannot be told apart from it. An error is
 /// told in the connector's own words (its answer's `summary`), as the matter's record has them.
+/// Without them, the reason still names the write and says whether it answered an error or
+/// gave no answer (with what cpt recorded of why), so the person knows what to look at.
 /// `what` names the write in the hold's reason ("its state's write (do)", "its end's write").
 fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str, what: &str) -> Result<Option<String>, String> {
     let DoActs { matched, ambiguous } = do_acts(state, c, m, tool)?;
@@ -854,9 +856,18 @@ fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str
             && !unheld_after(root, c, m, f.at)?
         {
             let said = m.acts.iter().rev().find(|a| &a.act == id && a.outcome == "error").and_then(|a| a.value.get("summary")?.as_str());
-            return Ok(Some(match said.map(one_line).filter(|s| !s.is_empty()) {
-                Some(s) => format!("{what} ended in error; {tool} said: {s}"),
-                None => format!("{what} ended in error or its answer is unknown"),
+            let act = format!("{}/{id}", c.id);
+            return Ok(Some(match (said.map(one_line).filter(|s| !s.is_empty()), f.outcome.as_deref()) {
+                (Some(s), _) => format!("{what} ended in error; {tool} said: {s}"),
+                (None, Some("error")) => {
+                    format!("{what} ended in error; {tool} answered write {act} with an error and no summary, and its answer is not kept (cpt act show {act})")
+                }
+                (None, _) => {
+                    let why = unanswered_why(root, c, id)?.unwrap_or_else(|| "why is not recorded".into());
+                    format!(
+                        "{what} got no answer: write {act} ({tool}) may or may not have been made ({why}); look, then say which: cpt act settle {act} made|not-made --reason <what you saw> (cpt act show {act})"
+                    )
+                }
             }));
         }
     }
@@ -867,6 +878,20 @@ fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str
         return Ok(Some(DO_UNACCOUNTABLE.into()));
     }
     Ok(None)
+}
+
+/// Why write `id` of `c` got no answer, as its `done` line in the audit has it: the first
+/// words of cpt's own error (timed out, the connector ended, the bridge could not start).
+/// That line is all that is kept of it; the last one counts.
+fn unanswered_why(root: &Path, c: &Compartment, id: &str) -> Result<Option<String>, String> {
+    let mut why = None;
+    crate::audit::each(root, &mut |l| {
+        if l["access"] == crate::act::ACCESS && l["event"] == "done" && l["act"] == id && l["compartment"] == c.id.as_str() {
+            why = l["error"].as_str().map(one_line).filter(|s| !s.is_empty());
+        }
+        Ok(true)
+    })?;
+    Ok(why)
 }
 
 /// What entering a state does besides its work: the write it declares (`do`), asked for
