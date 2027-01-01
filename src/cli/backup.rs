@@ -125,12 +125,20 @@ pub(crate) fn backup_audit(
 
 /// The tick's backups: each place whose `every` has passed since its last generation, where
 /// a backup rule covers its compartment, and each audit place once a day, where a backup rule
-/// covers the whole tree. Only rules decide; without a rule nothing is tried.
-pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64, accepted: &cpt::ext::Accepted) -> Result<Vec<serde_json::Value>, CptError> {
+/// covers the whole tree. Only rules decide; without a rule nothing is tried. Uses the
+/// compartment folders of a walk the caller already made; each label is read again before
+/// its backup places are used.
+pub(crate) fn backups_tick_in(
+    root: &Path,
+    policy: &cpt::autonomy::Policy,
+    now: i64,
+    accepted: &cpt::ext::Accepted,
+    scan: &cpt::run::CompartmentScan,
+) -> Result<Vec<serde_json::Value>, CptError> {
     let mut done = Vec::new();
     let covered = |c: &str| policy.rules.iter().any(|r| r.covers("backup") && (r.rule.compartment == "*" || r.rule.compartment == c));
-    for (c, dir) in cpt::run::compartments(root)? {
-        let text = match cpt::label::read_text(&dir) {
+    for (c, dir) in scan.dirs() {
+        let text = match cpt::label::read_text(dir) {
             Ok(t) => t,
             // Too long to read is said, not passed over as a compartment without backups.
             Err(e) if cpt::label::too_large(&e) => {
@@ -142,17 +150,18 @@ pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64
             Err(_) => String::new(),
         };
         let Ok(label) = cpt::Label::parse(&text) else { continue };
-        if label.status != cpt::label::Status::Active || !covered(c.as_str()) {
+        let Ok(current) = cpt::intake::compartment_here(root, dir, c) else { continue };
+        if current.label != label || label.status != cpt::label::Status::Active || !covered(c.as_str()) {
             continue;
         }
-        let lines = cpt::backup::list(root, Some(&c))?;
+        let lines = cpt::backup::list(root, Some(c))?;
         for (to, place) in &label.backup {
             let Some(every) = place.every.as_deref().and_then(|e| cpt::backup::every_secs(e).ok()) else { continue };
             let last = cpt::backup::last_at(&lines, to);
             if last.is_some_and(|t| now - t < every) {
                 continue;
             }
-            match backup_pack(root, &c, to, None, accepted) {
+            match backup_pack(root, c, to, None, accepted) {
                 Ok(p) => done.push(json!({ "decision": "backup", "compartment": c, "to": to, "id": p.id, "refused": p.refused.len(), "removed": p.removed })),
                 Err(e) => done.push(json!({ "decision": "backup", "compartment": c, "to": to, "not_done": e.to_string() })),
             }
@@ -161,7 +170,7 @@ pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64
     // A folder whose label does not parse is no compartment above, so nothing of it was
     // backed up: said here, where a rule backs anything up, not passed over.
     if policy.rules.iter().any(|r| r.covers("backup")) {
-        for (folder, why) in cpt::intake::broken_labels(root) {
+        for (folder, why) in scan.broken_labels_now(root) {
             done.push(json!({ "decision": "backup", "folder": folder, "not_done": format!("its label does not read, so nothing of it is backed up: {why}") }));
         }
     }

@@ -784,6 +784,63 @@ pub fn compartments(root: &Path) -> Result<Vec<Compartment>, String> {
     Ok(active_inventory(root)?.0)
 }
 
+/// The compartment `id` in folder `dir` of the tree `root` as it is now: the folder is
+/// reached without a symlink, as a walk would find it, and still resolves to that
+/// compartment, with its current label. Finding `dir` is the caller's work; this validates
+/// and reads only that compartment, not the whole tree.
+pub fn compartment_here(root: &Path, dir: &Path, id: &CompartmentId) -> Result<Compartment, String> {
+    if !crate::run::reached_without_symlink(root, dir) {
+        return Err(format!("{} is not a folder of this tree reached without a symlink", dir.display()));
+    }
+    let resolved = crate::locate::locate(dir, dir).map_err(|e| e.message)?;
+    let crate::locate::Location::Compartment { label, label_dir, .. } = resolved.location else {
+        return Err(format!("{} is not a compartment", dir.display()));
+    };
+    if resolved.path != label_dir {
+        return Err(format!("{} is inside compartment '{}', not itself one", dir.display(), label.compartment));
+    }
+    if label.compartment != *id {
+        return Err(format!("{} is compartment '{}' now, not '{id}'", dir.display(), label.compartment));
+    }
+    Ok(Compartment { id: id.clone(), dir: dir.to_path_buf(), label })
+}
+
+/// [`compartment_here`], requiring the compartment to be active as its label says now.
+pub fn active_here(root: &Path, dir: &Path, id: &CompartmentId) -> Result<Compartment, String> {
+    let c = compartment_here(root, dir, id)?;
+    if c.label.status != Status::Active {
+        return Err(format!("'{id}' is not active"));
+    }
+    Ok(c)
+}
+
+/// The compartment `id` as it is now, using a folder found in `scan`. A compartment made
+/// after `scan` is absent, as one made during any listing is; one still present is read again.
+pub fn compartment_from_scan(scan: &crate::run::CompartmentScan, id: &CompartmentId) -> Result<Compartment, String> {
+    compartment_here(scan.root(), scan_dir(scan, id)?, id)
+}
+
+/// [`compartment_from_scan`], requiring the compartment to be active as its label says now.
+pub fn active_compartment_from_scan(scan: &crate::run::CompartmentScan, id: &CompartmentId) -> Result<Compartment, String> {
+    active_here(scan.root(), scan_dir(scan, id)?, id)
+}
+
+fn scan_dir<'a>(scan: &'a crate::run::CompartmentScan, id: &CompartmentId) -> Result<&'a Path, String> {
+    scan.dir(id).ok_or_else(|| format!("no compartment '{id}' in this tree"))
+}
+
+/// The compartments still active as their labels say now. Finding folders is the caller's
+/// work; this shared re-read is what keeps a found list from becoming authority later.
+pub fn active_now(root: &Path, compartments: &[Compartment]) -> Vec<Compartment> {
+    compartments.iter().filter_map(|found| active_here(root, &found.dir, &found.id).ok()).collect()
+}
+
+/// The active compartments as they are now, using the folders of one tree walk. Labels are
+/// read again here, so a compartment closed since the walk is not active in this list.
+pub fn compartments_from_scan(scan: &crate::run::CompartmentScan) -> Vec<Compartment> {
+    scan.dirs().filter_map(|(id, dir)| active_here(scan.root(), dir, id).ok()).collect()
+}
+
 /// The guide must also know if an inactive label reserves the personal designation.
 /// Discard inactive label contents during the same traversal used for intake.
 pub fn active_inventory(root: &Path) -> Result<(Vec<Compartment>, bool), String> {
@@ -1911,31 +1968,37 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
     Ok(rows)
 }
 
+/// Whether a broken label in folder `dir` is told to the person: at most six folders below
+/// the root, and in no dot folder.
+fn broken_label_told(root: &Path, dir: &Path) -> bool {
+    let Ok(rel) = dir.strip_prefix(root) else { return false };
+    rel.components().count() <= 6 && !rel.components().any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
+}
+
+/// The label of folder `dir`, when it has one that does not parse and the person is told of
+/// it: the folder (relative to the root) and why. The one rule for a broken label.
+pub(crate) fn broken_label(root: &Path, dir: &Path) -> Option<(String, String)> {
+    if !broken_label_told(root, dir) || !dir.join(crate::LABEL_FILE).is_file() {
+        return None;
+    }
+    let why = crate::label::read(dir).err()?;
+    Some((dir.strip_prefix(root).unwrap_or(dir).to_string_lossy().replace('\\', "/"), why))
+}
+
 /// Folders of the tree whose label does not parse (relative to the root), with why: a
 /// compartment with a broken label does none of its intake, and says so.
 pub fn broken_labels(root: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut stack = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = stack.pop() {
-        let f = dir.join(crate::LABEL_FILE);
-        if f.is_file() {
-            if let Err(e) = crate::label::read(&dir) {
-                let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
-                out.push((rel, e));
-            }
-        }
-        if depth >= 6 {
-            continue;
-        }
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        out.extend(broken_label(root, &dir));
         if let Ok(rd) = fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                if e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink())
-                    && e.file_name() != crate::audit::AUDIT_DIR
-                    && !e.file_name().to_string_lossy().starts_with('.')
-                {
-                    stack.push((e.path(), depth + 1));
-                }
-            }
+            stack.extend(
+                rd.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) && e.file_name() != crate::audit::AUDIT_DIR)
+                    .map(|e| e.path())
+                    .filter(|p| broken_label_told(root, p)),
+            );
         }
     }
     out.sort();

@@ -495,6 +495,23 @@ fn keys_kept<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T,
 /// question is tried once; a question that holds another compartment's information, or that
 /// only the person answers, is never tried. `only`: the questions of this compartment.
 pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>, explain: bool) -> Result<Vec<serde_json::Value>, CptError> {
+    if !root.join(ROOT_FILE).is_file() {
+        return Ok(Vec::new());
+    }
+    let scan = cpt::run::CompartmentScan::scan(root)?;
+    let compartments = cpt::intake::compartments_from_scan(&scan);
+    answer_by_rules_in(root, only, explain, &compartments)
+}
+
+/// [`answer_by_rules`], using compartments the caller already found. Before each key and
+/// answer, the compartment's label is read again at its folder; the shared list is never
+/// authority for a launch.
+pub(crate) fn answer_by_rules_in(
+    root: &Path,
+    only: Option<&cpt::CompartmentId>,
+    explain: bool,
+    compartments: &[cpt::intake::Compartment],
+) -> Result<Vec<serde_json::Value>, CptError> {
     use cpt::autonomy::{Mode, Outcome};
     use cpt::queue::{attempt, AnswerBatch, Plan};
     let config = config_folder()?;
@@ -502,7 +519,7 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>, ex
     if !root.join(ROOT_FILE).is_file() {
         return Ok(Vec::new());
     }
-    let mut batch = AnswerBatch::load(root, &state, &config)?;
+    let mut batch = AnswerBatch::load_in(root, &state, &config, compartments)?;
     let mut done = Vec::new();
     for q in cpt::queue::all(&state)? {
         if !q.in_tree(&batch.tree) || q.kind != cpt::queue::Kind::Answer || q.state != cpt::queue::State::Open || only.is_some_and(|c| c != &q.compartment) {
@@ -535,7 +552,7 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>, ex
             continue;
         }
         let authority_current = || {
-            cpt::intake::compartments(root).is_ok_and(|cs| cs.iter().any(|c| c.id == q.compartment && c.dir == c_dir && c.label == label))
+            cpt::intake::active_here(root, &c_dir, &q.compartment).is_ok_and(|current| current.label == label)
                 && (source.is_none() || cpt::dialog::delegated_text_registration(root, &state, &config, &q) == accepted)
         };
         let mut started = false;

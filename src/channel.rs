@@ -699,14 +699,28 @@ fn folder(root: &Path, c: &CompartmentId) -> Result<(PathBuf, Label), crate::Cpt
         .ok_or_else(|| crate::CptError::not_found(format!("'{c}' is not an active compartment")))
 }
 
-/// The channel `name` of compartment `c`.
-pub fn channel_of(root: &Path, c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
-    let (dir, l) = folder(root, c)?;
-    let ch = l.channel.get(name).cloned().ok_or_else(|| {
-        let known: Vec<&str> = l.channel.keys().map(String::as_str).collect();
+/// The channel `name` of the compartment in `dir`, read again now. Finding the folder is
+/// the caller's work; the label that decides the channel is not taken from a listing.
+fn channel_at(root: &Path, dir: &Path, c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
+    let co = crate::intake::active_here(root, dir, c)?;
+    let ch = co.label.channel.get(name).cloned().ok_or_else(|| {
+        let known: Vec<&str> = co.label.channel.keys().map(String::as_str).collect();
         format!("compartment '{c}' has no channel '{name}' (channels: {})", if known.is_empty() { "none".into() } else { known.join(", ") })
     })?;
-    Ok((dir, ch))
+    Ok((dir.to_path_buf(), ch))
+}
+
+/// The channel `name` of compartment `c`.
+pub fn channel_of(root: &Path, c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
+    let (dir, _) = folder(root, c)?;
+    channel_at(root, &dir, c, name)
+}
+
+/// [`channel_of`], using a compartment list the caller already has only to find the folder.
+/// The label is read again at that folder before the channel is used.
+pub fn channel_of_in(root: &Path, compartments: &[crate::intake::Compartment], c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
+    let dir = &compartments.iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not an active compartment"))?.dir;
+    channel_at(root, dir, c, name)
 }
 
 pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
@@ -914,11 +928,17 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
 }
 
 pub fn load_envelope(root: &Path, c: &CompartmentId, id: &str) -> Result<(PathBuf, Envelope), String> {
+    let (dir, _) = folder(root, c)?;
+    load_envelope_in(&dir, c, id)
+}
+
+/// [`load_envelope`], when the caller has the compartment's folder already. The envelope
+/// itself is still checked against the compartment and id.
+pub fn load_envelope_in(dir: &Path, c: &CompartmentId, id: &str) -> Result<(PathBuf, Envelope), String> {
     if !plain(id) || id.contains('/') {
         return Err(format!("{id:?} is not an envelope id"));
     }
-    let (dir, _) = folder(root, c)?;
-    let p = envelope_path(&dir, id);
+    let p = envelope_path(dir, id);
     let b = crate::work::read_artifact(&p).map_err(|_| format!("compartment '{c}' has no plain envelope {id}"))?;
     let e: Envelope = serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display()))?;
     if &e.compartment != c || e.id != id {
@@ -939,17 +959,17 @@ pub fn find(root: &Path, state: &Path, id: &str) -> Result<CompartmentId, String
 
 /// The pending envelopes of every compartment.
 pub fn pending(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, String> {
-    pending_in(root, state, &crate::intake::compartments(root)?)
+    pending_in(state, &crate::intake::compartments(root)?)
 }
 
 /// [`pending`], for a caller that has the active compartments already (finding them walks the
 /// tree).
-pub(crate) fn pending_in(root: &Path, state: &Path, compartments: &[crate::intake::Compartment]) -> Result<Vec<(Envelope, Fate)>, String> {
+pub fn pending_in(state: &Path, compartments: &[crate::intake::Compartment]) -> Result<Vec<(Envelope, Fate)>, String> {
     let mut out = Vec::new();
     for c in compartments {
         for (id, f) in fates(state, &c.id)? {
             if f.status == Status::Pending {
-                if let Ok((_, e)) = load_envelope(root, &c.id, &id) {
+                if let Ok((_, e)) = load_envelope_in(&c.dir, &c.id, &id) {
                     out.push((e, f));
                 }
             }
@@ -958,25 +978,35 @@ pub(crate) fn pending_in(root: &Path, state: &Path, compartments: &[crate::intak
     Ok(out)
 }
 
-/// Why `e` may not go out at all, whoever decides: it carries another compartment's
-/// information (a person's `cpt release` comes first), or its channel no longer takes it.
-pub fn refusal(root: &Path, e: &Envelope) -> Result<Option<String>, String> {
-    let (dir, ch) = channel_of(root, &e.compartment, &e.channel)?;
+fn refusal_at(root: &Path, e: &Envelope, dir: &Path, ch: &Channel) -> Result<Option<String>, String> {
     if !ch.sends_to(&e.to) {
         return Ok(Some(format!("channel '{}' no longer sends to {:?}", e.channel, e.to)));
     }
     // From the log: the envelope's file was logged with the writer's tags, and a person's
     // release of it (while its content is unchanged) clears them.
-    let tags = crate::origin::of_path(root, &envelope_path(&dir, &e.id))?;
+    let tags = crate::origin::of_path(root, &envelope_path(dir, &e.id))?;
     let foreign: Vec<String> = tags.iter().filter(|s| s.owner != e.compartment).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     Ok((!foreign.is_empty()).then(|| {
         format!(
             "envelope {} carries information from {}; a person reviews it and runs cpt release on {} first",
             e.id,
             foreign.join(", "),
-            envelope_path(&dir, &e.id).display()
+            envelope_path(dir, &e.id).display()
         )
     }))
+}
+
+/// Why `e` may not go out at all, whoever decides: it carries another compartment's
+/// information (a person's `cpt release` comes first), or its channel no longer takes it.
+pub fn refusal(root: &Path, e: &Envelope) -> Result<Option<String>, String> {
+    let (dir, ch) = channel_of(root, &e.compartment, &e.channel)?;
+    refusal_at(root, e, &dir, &ch)
+}
+
+/// [`refusal`], using a compartment list the caller already has only to find the folder.
+pub fn refusal_in(root: &Path, compartments: &[crate::intake::Compartment], e: &Envelope) -> Result<Option<String>, String> {
+    let (dir, ch) = channel_of_in(root, compartments, &e.compartment, &e.channel)?;
+    refusal_at(root, e, &dir, &ch)
 }
 
 /// A review binds both the envelope and the actual transport configuration.
@@ -993,9 +1023,8 @@ fn reviewed_route(config: &Path, e: &Envelope, ch: &Channel, expires_at: i64) ->
 }
 
 /// Hold acceptance stable while reserving a delivery.
-fn lock_bound_artifact(root: &Path, e: &Envelope) -> Result<Option<crate::platform::Locked>, String> {
+fn lock_bound_artifact_at(root: &Path, e: &Envelope, dir: PathBuf) -> Result<Option<crate::platform::Locked>, String> {
     if let Some(binding) = &e.artifact {
-        let (dir, _) = channel_of(root, &e.compartment, &e.channel)?;
         let place = crate::work::Place { root: root.to_path_buf(), compartment: e.compartment.clone(), dir };
         let lock = crate::work::lock_acceptance(&place, &binding.work)?;
         let current = crate::work::accepted_artifact(&place, &binding.work, binding.criterion)?;
@@ -1011,6 +1040,16 @@ fn lock_bound_artifact(root: &Path, e: &Envelope) -> Result<Option<crate::platfo
     } else {
         Ok(None)
     }
+}
+
+fn lock_bound_artifact(root: &Path, e: &Envelope) -> Result<Option<crate::platform::Locked>, String> {
+    let (dir, _) = channel_of(root, &e.compartment, &e.channel)?;
+    lock_bound_artifact_at(root, e, dir)
+}
+
+fn lock_bound_artifact_in(root: &Path, compartments: &[crate::intake::Compartment], e: &Envelope) -> Result<Option<crate::platform::Locked>, String> {
+    let (dir, _) = channel_of_in(root, compartments, &e.compartment, &e.channel)?;
+    lock_bound_artifact_at(root, e, dir)
 }
 
 pub fn inspect(root: &Path, state: &Path, config: &Path, c: &CompartmentId, id: &str) -> Result<Value, String> {
@@ -1049,13 +1088,21 @@ enum Because<'a> {
 /// that is checked before a first post is checked again, and a hold on sending stops it.
 /// Gives what was posted (or why not) and the notes put in the queue.
 pub fn resend(root: &Path, state: &Path, config: &Path) -> Result<(Vec<Value>, Vec<String>), crate::CptError> {
+    let compartments = crate::intake::compartments(root)?;
+    resend_in(root, state, config, &compartments)
+}
+
+/// [`resend`], for a caller that already found the active compartments. Delivery checks
+/// read the label again before a channel is used.
+pub fn resend_in(root: &Path, state: &Path, config: &Path, compartments: &[crate::intake::Compartment]) -> Result<(Vec<Value>, Vec<String>), crate::CptError> {
     let (mut sent, mut informed) = (Vec::new(), Vec::new());
-    for c in crate::intake::compartments(root)? {
+    let current = crate::intake::active_now(root, compartments);
+    for c in &current {
         for (id, f) in fates(state, &c.id)? {
             let now = crate::clock::now_unix();
             let Some(r) = f.resend.filter(|r| f.status == Status::Sending && now >= r.next) else { continue };
             // The person may take the declaration back: then it is as on any other channel.
-            let envelope = load_envelope(root, &c.id, &id).map(|(_, e)| e);
+            let envelope = load_envelope_in(&c.dir, &c.id, &id).map(|(_, e)| e);
             let declared = envelope.as_ref().map_or(true, |e| c.label.channel.get(&e.channel).is_some_and(|ch| ch.resend_by_id));
             if r.spent(now) || !declared {
                 let title = format!(
@@ -1076,7 +1123,7 @@ pub fn resend(root: &Path, state: &Path, config: &Path) -> Result<(Vec<Value>, V
                 continue;
             }
             let by = f.by.unwrap_or_default();
-            let posted = envelope.map_err(crate::CptError::from).and_then(|e| deliver_checked(root, state, config, &e, Because::Resent, &by, now));
+            let posted = envelope.map_err(crate::CptError::from).and_then(|e| deliver_checked_in(root, state, config, &e, Because::Resent, &by, now, &current));
             sent.push(match posted {
                 Ok(posted) => json!({ "envelope": id, "by": by, "posted": posted, "attempt": r.tries + 1 }),
                 Err(err) => json!({ "envelope": id, "error": err, "attempt": r.tries + 1 }),
@@ -1090,6 +1137,20 @@ pub fn resend(root: &Path, state: &Path, config: &Path) -> Result<(Vec<Value>, V
 /// confirmation entry point, even when a standing policy would normally permit delivery.
 pub fn deliver(root: &Path, state: &Path, config: &Path, e: &Envelope, by: &str, now: i64) -> Result<String, crate::CptError> {
     deliver_checked(root, state, config, e, Because::Decided, by, now)
+}
+
+/// [`deliver`], using compartments the caller already found only to avoid walking the tree
+/// again. The envelope, provenance, channel and accepted artifact are checked as they are now.
+pub fn deliver_in(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    e: &Envelope,
+    by: &str,
+    now: i64,
+    compartments: &[crate::intake::Compartment],
+) -> Result<String, crate::CptError> {
+    deliver_checked_in(root, state, config, e, Because::Decided, by, now, compartments)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1107,12 +1168,46 @@ pub fn deliver_reviewed(
 }
 
 fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, because: Because, by: &str, now: i64) -> Result<String, crate::CptError> {
+    deliver_checked_impl(root, state, config, e, because, by, now, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver_checked_in(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    e: &Envelope,
+    because: Because,
+    by: &str,
+    now: i64,
+    compartments: &[crate::intake::Compartment],
+) -> Result<String, crate::CptError> {
+    deliver_checked_impl(root, state, config, e, because, by, now, Some(compartments))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver_checked_impl(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    e: &Envelope,
+    because: Because,
+    by: &str,
+    now: i64,
+    compartments: Option<&[crate::intake::Compartment]>,
+) -> Result<String, crate::CptError> {
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
     // whoever decides it, does not step over it.
     if let Some(why) = e.held(state) {
         return Err(crate::CptError::refused(format!("envelope {}: {why}", e.id)));
     }
-    let (_, current) = load_envelope(root, &e.compartment, &e.id)?;
+    let (_, current) = match compartments {
+        Some(cs) => {
+            let dir = &cs.iter().find(|x| x.id == e.compartment).ok_or_else(|| format!("'{}' is not an active compartment", e.compartment))?.dir;
+            load_envelope_in(dir, &e.compartment, &e.id)?
+        }
+        None => load_envelope(root, &e.compartment, &e.id)?,
+    };
     if &current != e {
         return Err("envelope changed before delivery".into());
     }
@@ -1124,10 +1219,16 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, becau
             e.id
         )));
     }
-    if let Some(why) = refusal(root, e)? {
+    if let Some(why) = match compartments {
+        Some(cs) => refusal_in(root, cs, e)?,
+        None => refusal(root, e)?,
+    } {
         return Err(crate::CptError::refused(why));
     }
-    let (_, ch) = channel_of(root, &e.compartment, &e.channel)?;
+    let (_, ch) = match compartments {
+        Some(cs) => channel_of_in(root, cs, &e.compartment, &e.channel)?,
+        None => channel_of(root, &e.compartment, &e.channel)?,
+    };
     let transport = match (e.exact_review || ch.exact_review, because) {
         (true, Because::Reviewed(expected, expires_at)) => {
             if let Some(hold) = send_held(state, &e.compartment)? {
@@ -1150,7 +1251,10 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, becau
         (false, Because::Reviewed(..)) => return Err("channel no longer uses exact review".into()),
         (false, _) => backend(config, &e.compartment, &ch)?,
     };
-    let acceptance = lock_bound_artifact(root, e)?;
+    let acceptance = match compartments {
+        Some(cs) => lock_bound_artifact_in(root, cs, e)?,
+        None => lock_bound_artifact(root, e)?,
+    };
     let (shadowed, attempt) = with_fates(state, &e.compartment, |f| {
         let fate = f.get_mut(&e.id).ok_or_else(|| format!("no envelope {}", e.id))?;
         // By the clock, not by when the caller began: keys or an agent may have answered since.
@@ -1329,7 +1433,42 @@ impl Status {
 /// must be given elsewhere): no envelope, as it carries cpt's words, but logged the same.
 #[allow(clippy::too_many_arguments)]
 pub fn say(root: &Path, config: &Path, c: &CompartmentId, channel: &str, to: &str, thread: Option<&str>, text: &str, about: &str) -> Result<String, String> {
-    let (_, ch) = channel_of(root, c, channel)?;
+    say_impl(root, config, c, channel, to, thread, text, about, None)
+}
+
+/// [`say`], using a compartment list the caller already has only to find the folder. The
+/// channel is read again at that folder before anything is posted.
+#[allow(clippy::too_many_arguments)]
+pub fn say_in(
+    root: &Path,
+    config: &Path,
+    c: &CompartmentId,
+    channel: &str,
+    to: &str,
+    thread: Option<&str>,
+    text: &str,
+    about: &str,
+    compartments: &[crate::intake::Compartment],
+) -> Result<String, String> {
+    say_impl(root, config, c, channel, to, thread, text, about, Some(compartments))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn say_impl(
+    root: &Path,
+    config: &Path,
+    c: &CompartmentId,
+    channel: &str,
+    to: &str,
+    thread: Option<&str>,
+    text: &str,
+    about: &str,
+    compartments: Option<&[crate::intake::Compartment]>,
+) -> Result<String, String> {
+    let (_, ch) = match compartments {
+        Some(cs) => channel_of_in(root, cs, c, channel)?,
+        None => channel_of(root, c, channel)?,
+    };
     if ch.exact_review {
         return Err("this channel requires an explicitly confirmed envelope".into());
     }
@@ -1512,12 +1651,27 @@ fn converse_task(channel: &str, user: &str, text: &str) -> String {
 /// Read every channel that listens or takes answers, once: answers go to `answer`, words for
 /// a converse role to `agent` (its answer becomes an envelope), the rest to the inbox.
 pub fn poll(root: &Path, state: &Path, config: &Path, now: i64, answer: &AnswerFn, agent: &dyn crate::handoff::Agent) -> Result<Read, String> {
-    let mut r = Read::default();
     let compartments = crate::intake::compartments(root)?;
-    let shared = contested(&compartments);
+    poll_in(root, state, config, now, answer, agent, &compartments)
+}
+
+/// [`poll`], for a caller that already found the active compartments. The list finds the
+/// folders; every label that opens a channel is read again before it is read.
+pub fn poll_in(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    now: i64,
+    answer: &AnswerFn,
+    agent: &dyn crate::handoff::Agent,
+    compartments: &[crate::intake::Compartment],
+) -> Result<Read, String> {
+    let mut r = Read::default();
+    let current = crate::intake::active_now(root, compartments);
+    let shared = contested(&current);
     let today = crate::clock::today(root)?;
     // A compartment past its until reads no channel (see crate::expiry).
-    for co in compartments.into_iter().filter(|c| c.label.phase(&today).open()) {
+    for co in current.iter().filter(|c| c.label.phase(&today).open()) {
         for (name, ch) in &co.label.channel {
             if ch.kind == Kind::Http {
                 continue;

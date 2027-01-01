@@ -220,14 +220,28 @@ pub fn tick(
     now: i64,
     close: &dyn Fn(&crate::label::CompartmentId, &Label) -> Result<serde_json::Value, String>,
 ) -> Result<Vec<Event>, String> {
+    let scan = crate::run::CompartmentScan::scan(root)?;
+    tick_in(root, state, today, now, close, &scan)
+}
+
+/// [`tick`], using the compartment folders of a walk the caller already made. Every label
+/// is read again here; the walk only avoids finding the same folders repeatedly.
+pub fn tick_in(
+    root: &std::path::Path,
+    state: &std::path::Path,
+    today: &str,
+    now: i64,
+    close: &dyn Fn(&crate::label::CompartmentId, &Label) -> Result<serde_json::Value, String>,
+    scan: &crate::run::CompartmentScan,
+) -> Result<Vec<Event>, String> {
     let mut out = Vec::new();
-    for (id, dir) in crate::run::compartments(root)? {
-        let text = match crate::label::read_text(&dir) {
+    for (id, dir) in scan.dirs() {
+        let text = match crate::label::read_text(dir) {
             Ok(t) => t,
             // A label too long to read could hide an end that has passed: the person is told.
             Err(e) if crate::label::too_large(&e) => {
                 let title = format!("'{id}''s end is not followed: {e}");
-                if let Some(q) = inform(root, state, &id, &format!("expiry:unread:{id}"), &title, now)? {
+                if let Some(q) = inform(root, state, id, &format!("expiry:unread:{id}"), &title, now)? {
                     out.push(serde_json::json!({ "compartment": id, "not_read": e.to_string(), "question": q }));
                 }
                 continue;
@@ -235,6 +249,13 @@ pub fn tick(
             Err(_) => continue,
         };
         let Ok(l) = Label::parse(&text) else { continue };
+        // `dir` was a compartment when the walk found it. Before an expiry acts there,
+        // establish that it still resolves to this compartment and that the label did not
+        // change between the two reads.
+        let Ok(current) = crate::intake::compartment_here(root, dir, id) else { continue };
+        if current.label != l {
+            continue;
+        }
         let Some(until) = l.until.clone() else { continue };
         let label_sha = crate::audit::sha256_hex(text.as_bytes());
         match phase(&l, today) {
@@ -247,28 +268,28 @@ pub fn tick(
                             n => format!(", then its sessions only read for {n} days"),
                         }
                     );
-                    if let Some(q) = inform(root, state, &id, &format!("expiry:warn:{id}:{until}"), &title, now)? {
+                    if let Some(q) = inform(root, state, id, &format!("expiry:warn:{id}:{until}"), &title, now)? {
                         out.push(serde_json::json!({ "compartment": id, "until": until, "told": "ends soon", "question": q }));
                     }
                 }
             }
             Phase::Grace => {
-                if once(state, &id, &until, "grace")? {
+                if once(state, id, &until, "grace")? {
                     let ev = serde_json::json!({ "tool": "cpt autonomy tick", "access": "life", "allowed": true, "event": "compartment-grace",
                         "compartment": id, "until": until, "grace_end": grace_end(&l), "label_sha256": label_sha });
                     if let Err(e) = crate::audit::append(root, &ev) {
-                        unmark(state, &id, &until, "grace");
+                        unmark(state, id, &until, "grace");
                         return Err(e.into());
                     }
                     out.push(serde_json::json!({ "compartment": id, "until": until, "phase": "grace" }));
                 }
             }
             Phase::Ended => {
-                if once(state, &id, &until, "expired")? {
+                if once(state, id, &until, "expired")? {
                     let ev = serde_json::json!({ "tool": "cpt autonomy tick", "access": "life", "allowed": true, "event": "compartment-expired",
                         "compartment": id, "until": until, "grace": l.grace, "label_sha256": label_sha });
                     if let Err(e) = crate::audit::append(root, &ev) {
-                        unmark(state, &id, &until, "expired");
+                        unmark(state, id, &until, "expired");
                         return Err(e.into());
                     }
                     out.push(serde_json::json!({ "compartment": id, "until": until, "phase": "ended" }));
@@ -277,7 +298,7 @@ pub fn tick(
                     inform(
                         root,
                         state,
-                        &id,
+                        id,
                         &format!("expiry:ended:{id}:{until}"),
                         &format!("'{id}' ended on {until} and nothing uses it: close it (cpt close {id}) or extend its until (cpt label set). {why}"),
                         now,
@@ -289,7 +310,7 @@ pub fn tick(
                             out.push(serde_json::json!({ "compartment": id, "end": "stop", "question": q }));
                         }
                     }
-                    End::Close | End::Handover => match close(&id, &l) {
+                    End::Close | End::Handover => match close(id, &l) {
                         Ok(done) => out.push(serde_json::json!({ "compartment": id, "end": l.end, "closed": done })),
                         Err(why) => {
                             let q = ask_person(&format!("No rule closed it: {why}"))?;

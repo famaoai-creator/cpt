@@ -847,11 +847,26 @@ pub fn review_delivered(place: &Place, state: &Path, policy: &crate::autonomy::P
 /// Nothing is recorded for the others, so a poll where nothing changed writes nothing: no
 /// shadow decision, no day's count used. Without such a rule, the person reviews as before.
 pub fn review_delivered_by_rules(root: &Path, state: &Path, policy: &crate::autonomy::Policy) -> Result<Vec<Value>, String> {
+    if !policy.rules.iter().any(|e| e.rule.review_waiting && e.rule.mode == crate::autonomy::Mode::Live) {
+        return Ok(Vec::new());
+    }
+    let compartments = compartments(root)?;
+    review_delivered_by_rules_in(root, state, policy, &compartments)
+}
+
+/// [`review_delivered_by_rules`], using compartments the caller already found. Each label
+/// is read again before its deliveries are reconsidered.
+pub fn review_delivered_by_rules_in(
+    root: &Path,
+    state: &Path,
+    policy: &crate::autonomy::Policy,
+    compartments: &[crate::intake::Compartment],
+) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     if !policy.rules.iter().any(|e| e.rule.review_waiting && e.rule.mode == crate::autonomy::Mode::Live) {
         return Ok(out);
     }
-    for c in compartments(root)? {
+    for c in crate::intake::active_now(root, compartments) {
         if crate::expiry::allows_now(root, &c.label, crate::expiry::Use::Any).is_err() {
             continue;
         }

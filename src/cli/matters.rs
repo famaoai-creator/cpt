@@ -220,8 +220,27 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
 
 /// The waiting writes a live rule decides (its keys read the action first), made now.
 pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path, accepted: &cpt::ext::Accepted) -> Result<serde_json::Value, CptError> {
+    let scan = cpt::run::CompartmentScan::scan(root)?;
+    acts_tick_in(root, config, state, accepted, &scan)
+}
+
+/// [`acts_tick`], using the compartment folders of a walk the caller already made. A write
+/// is read again before it is decided or made.
+pub(crate) fn acts_tick_in(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    accepted: &cpt::ext::Accepted,
+    scan: &cpt::run::CompartmentScan,
+) -> Result<serde_json::Value, CptError> {
     let mut out = Vec::new();
-    for (e, f) in cpt::act::pending(root, state)? {
+    for (e, f) in cpt::act::pending_in(state, scan)? {
+        // The scan is only a way to find folders. Before a key is turned or a decision is
+        // recorded for an envelope, establish that its folder is still that compartment.
+        if let Err(why) = cpt::intake::compartment_from_scan(scan, &e.compartment) {
+            out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why }));
+            continue;
+        }
         // A write its matter has left behind (ended, or left the state's stay that asked for
         // it) is closed by cpt: no rule is asked (that would count toward its `daily`), no key
         // turned, and the person is not asked about it any more.
@@ -240,7 +259,7 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path, accepted: &cpt
             continue;
         }
         // Not made while the matter cannot have it now (held, or no longer one of its actions).
-        let mctx = match e.matter.as_deref().map(|m| cpt::act::still_asked(root, config, state, &e, m)).transpose() {
+        let mctx = match e.matter.as_deref().map(|m| cpt::act::still_asked_in(root, config, state, &e, m, scan)).transpose() {
             Ok(m) => m,
             Err(why) => {
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why.message }));
@@ -281,16 +300,16 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path, accepted: &cpt
         };
         match by_rule_keyed("act", &a, root, Some((&e.compartment, task))) {
             Ok(Keyed::Decided(by, _)) => {
-                let r = cpt::act::deliver(root, config, state, &e.compartment, &e.id, &by, cpt::clock::now_unix(), accepted);
+                let r = cpt::act::deliver_in(root, config, state, &e.compartment, &e.id, &by, cpt::clock::now_unix(), accepted, scan);
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "by": by, "outcome": cpt::act::outcome_of(&r) }));
             }
             // A key said no. Where the matter's process names where that goes, the write ends
             // so and the matter is told; else it waits for the person, as it always did.
             Ok(Keyed::Refused(no, person_decides)) => {
-                let goes = |m: &cpt::act::MatterCtx| cpt::matter::refusal_goes(root, config, &e.compartment, &m.process, &m.state, &e.action());
+                let goes = |m: &cpt::act::MatterCtx| cpt::matter::refusal_goes_in(config, &e.compartment, &m.process, &m.state, &e.action(), scan);
                 let goes = mctx.as_ref().is_some_and(|m| goes(m).unwrap_or(false));
                 let act = format!("{}/{}", e.compartment, e.id);
-                let waits = match goes.then(|| cpt::act::refuse(root, config, state, &e.compartment, &e.id, &no, cpt::clock::now_unix())) {
+                let waits = match goes.then(|| cpt::act::refuse_in(root, config, state, &e.compartment, &e.id, &no, cpt::clock::now_unix(), scan)) {
                     Some(Ok(())) => {
                         out.push(json!({ "act": act, "by": format!("policy:{}", no.rule), "key": no.key, "outcome": cpt::act::REFUSED }));
                         continue;
@@ -848,6 +867,21 @@ pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 /// The three flows, once: read the channels (answers, words for the converse roles, the
 /// inbox), deliver the envelopes live rules decide, and post the questions that wait.
 pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt::autonomy::Policy) -> Result<serde_json::Value, CptError> {
+    let scan = cpt::run::CompartmentScan::scan(root)?;
+    let compartments = cpt::intake::compartments_from_scan(&scan);
+    flows_tick_in(root, config, state, policy, &compartments, &scan)
+}
+
+/// [`flows_tick`], using the compartment folders of one tree walk. Sending, receiving and
+/// removal still check the labels and files they act on as they are then.
+pub(crate) fn flows_tick_in(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    policy: &cpt::autonomy::Policy,
+    compartments: &[cpt::intake::Compartment],
+    scan: &cpt::run::CompartmentScan,
+) -> Result<serde_json::Value, CptError> {
     // One round at a time: a watch and a schedule (or a slow round and the next) must not
     // read the same messages or decide the same envelopes twice.
     let dir = state.join("flows");
@@ -862,7 +896,7 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
         let place = q.posted.iter().find(|p| p.channel == name).map(|p| (p.place.clone(), p.id.clone()));
         let reply = |text: &str| {
             if let Some((place, id)) = &place {
-                let _ = cpt::channel::say(root, config, c, name, place, Some(id), text, qid);
+                let _ = cpt::channel::say_in(root, config, c, name, place, Some(id), text, qid, compartments);
             }
         };
         if !cpt::queue::answers_here(root, state, config, policy, &q, name) {
@@ -888,13 +922,13 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
             }
         }
     };
-    let read = cpt::channel::poll(root, state, config, now, &answer, &ask_agent())?;
+    let read = cpt::channel::poll_in(root, state, config, now, &answer, &ask_agent(), compartments)?;
     let mut sent = Vec::new();
     let mut errors = Vec::new();
-    for (e, f) in cpt::channel::pending(root, state)? {
+    for (e, f) in cpt::channel::pending_in(state, compartments)? {
         // One envelope that cannot be judged (its channel removed) does not stop the others.
         let _ = f;
-        match cpt::channel::refusal(root, &e) {
+        match cpt::channel::refusal_in(root, compartments, &e) {
             Ok(None) => {}
             Ok(Some(_)) => continue,
             Err(err) => {
@@ -911,7 +945,7 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
             }
         };
         let a = e.ask(&subject, matter.as_ref(), e.flags(state));
-        let Ok((dir, _)) = cpt::channel::channel_of(root, &e.compartment, &e.channel) else { continue };
+        let Ok((dir, _)) = cpt::channel::channel_of_in(root, compartments, &e.compartment, &e.channel) else { continue };
         // Held by a filter: the person's (cpt queue), before any rule is asked.
         if e.held(state).is_some() {
             continue;
@@ -919,25 +953,25 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
         let task = key_task(&cpt::channel::envelope_path(&dir, &e.id), &format!("it is sent on the channel '{}' to {}", e.channel, e.to));
         // Otherwise the person decides (a rule in the shadow recorded, once, what it would do).
         if let Ok(by) = by_rule("send", &a, root, Some((&e.compartment, task))) {
-            match cpt::channel::deliver(root, state, config, &e, &by, now) {
+            match cpt::channel::deliver_in(root, state, config, &e, &by, now, compartments) {
                 Ok(posted) => sent.push(json!({ "envelope": e.id, "by": by, "posted": posted })),
                 Err(err) => sent.push(json!({ "envelope": e.id, "error": err })),
             }
         }
     }
     // What was decided before and may not have arrived, where the receiver takes an id once.
-    let (again, not_known) = cpt::channel::resend(root, state, config)?;
+    let (again, not_known) = cpt::channel::resend_in(root, state, config, compartments)?;
     sent.extend(again);
-    cpt::queue::sync(root, state, now)?;
-    let mut informed = cpt::queue::inform_holds(root, state, now)?;
+    cpt::queue::sync_in(root, state, now, compartments, scan)?;
+    let mut informed = cpt::queue::inform_holds_in(root, state, now, compartments)?;
     informed.extend(not_known);
     // A loop that stopped: its compartment's queue (and channels) hear of it.
     match cpt::loops::inform_stalled(state, config, now) {
         Ok(q) => informed.extend(q),
         Err(e) => errors.push(format!("loops: {e}")),
     }
-    let posted = cpt::queue::post(root, state, config, policy)?;
-    let reminded = cpt::queue::remind(root, state, config, policy, now)?;
-    let expired = cpt::keep::apply(root, state, now)?;
+    let posted = cpt::queue::post_in(root, state, config, policy, compartments)?;
+    let reminded = cpt::queue::remind_in(root, state, config, policy, now, compartments)?;
+    let expired = cpt::keep::apply_in(root, state, now, compartments)?;
     Ok(json!({ "read": read, "sent": sent, "posted": posted, "reminded": reminded, "informed": informed, "expired": expired, "errors": errors }))
 }

@@ -57,7 +57,6 @@ impl ExternalServer {
             return Err(format!("give path or scope, not both; {}", super::super::search::EXAMPLE));
         }
         if let Some(scope) = scope {
-            self.require_egress(live, "list", &Origin::new())?;
             let asked = std::cell::RefCell::new(std::collections::BTreeMap::<Origin, bool>::new());
             let keep = |origins: &Origin| {
                 if let Some(ok) = asked.borrow().get(origins) {
@@ -276,13 +275,10 @@ impl ExternalServer {
                 }
                 top_origins.retain(|s| &s.owner != me);
                 self.require_egress(live, "search", &top_origins)?;
-            } else {
-                self.require_egress(live, "search", &Origin::new())?;
             }
         } else {
             // Every readable folder: the destination must be allowed at all,
             // then each hit is kept only when its file's origins may go there.
-            self.require_egress(live, "search", &Origin::new())?;
         }
         // Each answer reads every label of the tree, so it is asked once per set
         // of origins; `require_egress` below checks what is returned afresh.

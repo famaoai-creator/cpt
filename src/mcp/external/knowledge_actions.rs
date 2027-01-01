@@ -5,7 +5,6 @@ impl ExternalServer {
         let s = |k: &str| required_text(a, k);
         let result: Result<String, String> = match name {
             "knowledge_health" => {
-                self.require_egress(live, "knowledge_health", &Origin::new())?;
                 let v = crate::knowledge::health_with_proposals(
                     &live.grant.root,
                     Some(&self.state_dir),
@@ -17,7 +16,6 @@ impl ExternalServer {
             }
             "flag_knowledge" => {
                 self.require_action(live, "flag_knowledge", "write")?;
-                self.require_egress(live, "flag_knowledge", &Origin::new())?;
                 let what = s("what")?;
                 crate::name::text_check("what", what, 8_000)?;
                 let opt = |k: &str| a[k].as_str().filter(|x| !x.is_empty());
@@ -43,7 +41,6 @@ impl ExternalServer {
             }
             "propose_knowledge" => {
                 self.require_action(live, "propose_knowledge", "write")?;
-                self.require_egress(live, "propose_knowledge", &Origin::new())?;
                 let note = s("note")?;
                 let why = s("why")?;
                 crate::name::text_check("why", why, 500)?;

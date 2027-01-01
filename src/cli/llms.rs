@@ -14,8 +14,9 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let (before, was) = cpt::label::edit_preview(&root, id, None, &[])?;
             let label = cpt::label::Label::parse(&before.text)?;
             let home = cpt_client::env::home().ok_or("HOME is not set")?;
-            let connections = cpt::connect::Connections::load(&config_folder()?)?;
-            let plan = cpt::detect::discover_for(&home, &label, &connections);
+            let config = config_folder()?;
+            let connections = cpt::connect::Connections::load(&config)?;
+            let plan = cpt::detect::discover_for(&home, &label, &connections, Some(&config));
             let hash = cpt::audit::sha256_hex(json!([id, was, plan.add]).to_string().as_bytes());
             let mut changed = false;
             if let Some(expected) = apply.as_deref() {
@@ -41,10 +42,11 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let home = cpt_client::env::home().ok_or("HOME is not set")?;
             let config = config_folder()?;
             let defined = cpt::connect::Connections::load(&config)?;
-            for error in cpt::adapter::inventory(Some(&config)).errors {
-                cpt::diag::Diag::new("cpt llms").warn("llms.adapter", &error);
+            let inventory = cpt::adapter::inventory(Some(&config));
+            for error in &inventory.errors {
+                cpt::diag::Diag::new("cpt llms").warn("llms.adapter", error);
             }
-            let found = cpt::detect::detect(&home);
+            let found = cpt::detect::Detection::new(&inventory).detect(&home);
             let mut missing = String::new();
             let rows: Vec<_> = found
                 .iter()

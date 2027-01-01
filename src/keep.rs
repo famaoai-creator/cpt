@@ -70,8 +70,16 @@ fn removed(root: &Path, c: &CompartmentId, what: &str, path: &Path, bytes: &[u8]
 
 /// Remove what each compartment's label no longer keeps. Returns what was removed.
 pub fn apply(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String> {
+    let compartments = crate::intake::compartments(root)?;
+    apply_in(root, state, now, &compartments)
+}
+
+/// [`apply`], using compartments the caller already found. Only what the ledgers and files
+/// say now is removed; the list decides nowhere to look, never what may be removed.
+pub fn apply_in(root: &Path, state: &Path, now: i64, compartments: &[crate::intake::Compartment]) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
-    for co in crate::intake::compartments(root)? {
+    // `[keep]` removes files, so the label that permits removal is read again here.
+    for co in crate::intake::active_now(root, compartments) {
         let Some(k) = &co.label.keep else { continue };
         if let Some(limit) = secs(&k.inbox) {
             for (name, src) in &co.label.intake {
