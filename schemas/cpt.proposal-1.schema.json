@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.proposal/1",
   "title": "proposal",
-  "description": "A proposed change of a label, the policy, an extension's registration, a compartment's definition, or one external MCP client setup (what = def: the whole definition, base_sha256 the definition it was written against; applied by the person or a live define rule; what = mcp: a cpt.mcp-setup/1 payload pinned to the validation snapshot, applied only by the person at a terminal or console; what = frame: the whole frame of the compartment's label, base_sha256 a digest of the label and the frame it was written against, applied only by the person), waiting on the decision. Read by projects/workflow.",
+  "description": "A proposed change of a label, the policy, an extension's registration, a compartment's definition, or one external MCP client setup (what = def: the whole definition, base_sha256 the definition it was written against; applied by the person or a live define rule; what = mcp: a cpt.mcp-setup/1 payload pinned to the validation snapshot, applied only by the person at a terminal or console; what = frame: the whole frame of the compartment's label, base_sha256 a digest of the label and the frame it was written against, applied only by the person), waiting on the decision; or, for a label a live frame-narrow rule narrowed at once, state applied and decided_by the rule. Read by projects/workflow.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,

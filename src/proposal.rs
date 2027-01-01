@@ -179,6 +179,7 @@ fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptErr
 
 use cpt_services::proposal::shown_in_full;
 pub use cpt_services::proposal::{changes, MAX_SHOWN};
+pub use frame::narrow_by_rule;
 pub use rules::{remove_rule, rule_text, rules_fit, save_shadow, set_rule_mode, write_rule, Saved, MAX_SAVED, MAX_SHADOW_RULES};
 
 /// Add a proposal; reuse only a waiting proposal for the same audited version.
@@ -770,7 +771,7 @@ pub(crate) fn channel_person(by: &str) -> bool {
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.
 pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by: &str, known: &dyn Fn(&str) -> bool) -> Result<Value, String> {
     // A rule's name (`policy:…`) comes only from the host, which asked the rule (`cpt def
-    // apply`); it applies a definition and nothing else.
+    // apply`, `cpt label propose`); it applies a definition, or a label it only narrows.
     let rule = by.starts_with("policy:");
     if !by.starts_with("person:") && !rule {
         return Err(format!("a proposal is the person's to apply or reject, not {by}'s"));
@@ -784,8 +785,11 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         if p.state != State::Proposed {
             return Err(format!("{id} is already {:?}", p.state).to_lowercase());
         }
-        if rule && (p.what != What::Def || word != "apply") {
-            return Err(format!("{id} is the person's to {word}: a define rule applies only a proposed definition"));
+        if rule && (!matches!(p.what, What::Def | What::Label) || word != "apply") {
+            return Err(format!("{id} is the person's to {word}: a rule applies only a proposed definition, or a label it narrows"));
+        }
+        if rule && p.what == What::Label {
+            frame::may_by_rule(root, config, state, &p, &crate::label::text_of(root, &p.compartment)?)?;
         }
         if word == "apply" && !audited(root, &p)? {
             return Err(format!("{id} changed since it was proposed or has no matching audit record: not applied; submit a fresh proposal"));

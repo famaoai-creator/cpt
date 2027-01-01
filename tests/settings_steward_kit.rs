@@ -292,6 +292,26 @@ fn the_steward_drafts_a_frame_that_the_person_sets_and_its_proposals_are_marked_
 }
 
 #[test]
+fn a_narrowing_the_persons_rule_takes_is_made_at_once_and_counted_apart_from_their_answers() {
+    let t = T::new();
+    t.answer(&json!({ "add": [{ "item": "allow", "value": ["codex"] }], "why": "x" }));
+    assert_eq!(t.run_with(&["--frame"]).0, Some(0));
+    assert!(t.cpt("", &["queue", "answer", t.queue()[0]["id"].as_str().unwrap(), "apply"]).0);
+    let rule = "owner = \"t\"\n[[rule]]\ndecision = \"label\"\ncompartment = \"company-a\"\nwhat = [\"frame-narrow\"]\nmode = \"live\"\n";
+    fs::write(t.t.config.join("autonomy.toml"), rule).unwrap();
+
+    let less = json!({ "schema": "cpt.settings-request/1", "item": "allow", "op": "remove", "value": ["claude"], "why": "not used" });
+    let (less, more) = (t.request("less", &less), t.request("more", &add(&["codex"])));
+    t.answer(&json!({ "answers": [propose(&less, json!(["claude"])), propose(&more, json!(["codex"]))] }));
+    let (code, v, all) = t.run();
+    assert_eq!(code, Some(0), "{all}");
+    let applied = |n: &str| v["proposed"].as_array().unwrap().iter().find(|p| p["request"] == n).unwrap()["applied"].clone();
+    assert_eq!((applied("less"), applied("more")), (json!(true), json!(false)), "{all}");
+    assert!(!t.label().contains("claude") && !t.label().contains("codex"), "{}", t.label());
+    assert_eq!((&v["tally"]["applied"], &v["tally"]["proposed"], &v["frames"]), (&json!(1), &json!(1), &json!({})));
+}
+
+#[test]
 fn a_steward_that_could_reach_more_is_not_started() {
     let label = example("steward.label.toml");
     let agreement = example("agreement.toml");

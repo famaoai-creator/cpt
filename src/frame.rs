@@ -10,7 +10,9 @@
 //! What the person took away since they set the frame is asked too, though the frame holds it
 //! ([`taken`]).
 //!
-//! Nothing is applied on its verdict: it is a mark the person reads beside a proposal. Whatever
+//! What a rule may be asked of a change is decided here too ([`asked`]).
+//!
+//! Nothing is applied on its verdict alone: it is a mark the person reads beside a proposal. Whatever
 //! comes to apply changes inside the frame has to be a decision of the person's of its own.
 //!
 //! Models: `docs/formal/boundaries/settings_frame.py`, `frame_taken_away.py`.
@@ -150,6 +152,30 @@ pub fn judge(frame: &Frame, before: &str, after: &str) -> Verdict {
     }
 }
 
+/// What a rule is asked of this change ([`crate::autonomy::FRAME_NARROW`], `FRAME_WIDEN`), if a
+/// rule may be asked at all. Only where the person set a frame, and the label comes out inside
+/// it.
+///
+/// A rule's narrowing has to be one that can be taken back: what ends the compartment, or hands
+/// over or backs up its data, is the person's, also where it only narrows (an earlier last day
+/// may close it, a backup place taken away keeps its last day from being made good). So is a
+/// role added, though one that only reads counts as narrowing: it may be one the person took
+/// away. Without those, steps that each narrow never add up to more than the first label.
+pub fn asked(frame: &Frame, before: &str, after: &str) -> Option<&'static str> {
+    let Frame::Set { text, .. } = frame else { return None };
+    match judge(frame, before, after) {
+        Verdict::Inside => Some(crate::autonomy::FRAME_WIDEN),
+        Verdict::Narrows if widens(text, after).is_none() => {
+            let (b, a) = (Label::parse(before).ok()?, Label::parse(after).ok()?);
+            let ends = b.until != a.until || b.warn != a.warn || b.grace != a.grace || b.end != a.end;
+            let copies = b.backup != a.backup || b.handover != a.handover;
+            let adds = a.role.keys().any(|r| !b.role.contains_key(r));
+            (!ends && !copies && !adds && !crate::proposal::changes(before, after).is_empty()).then_some(crate::autonomy::FRAME_NARROW)
+        }
+        _ => None,
+    }
+}
+
 /// What a proposal's reader sees of `v` after the change itself ("" where no frame is set:
 /// every widening is the person's then, as the change already says).
 pub fn mark(v: &Verdict) -> String {
@@ -205,6 +231,36 @@ mod tests {
         let two = label("allow = [\"claude\", \"codex\"]\n");
         assert_eq!(judge(&frame, &all, &two), Verdict::Narrows);
         assert_eq!(judge(&frame, &two, &all), Verdict::Over("allow".into()));
+    }
+
+    #[test]
+    fn a_rule_is_asked_only_of_a_narrowing_that_can_be_taken_back() {
+        use crate::autonomy::{FRAME_NARROW, FRAME_WIDEN};
+        const ROLE: &str = "[role.w]\nconnections = []\nwrite = []\nshell = false\ndevices = []\n";
+        let end = "until = \"2027-03-31\"\n";
+        let text = format!("{end}allow = [\"claude\", \"codex\"]\n{ROLE}[talk]\nmessages = 5\n");
+        let frame = set(&text);
+        let asked = |before: &str, after: &str| asked(&frame, &label(before), &label(after));
+        let two = format!("{end}allow = [\"claude\", \"codex\"]\n");
+        let one = format!("{end}allow = [\"claude\"]\n");
+        assert_eq!(asked(&two, &one), Some(FRAME_NARROW));
+        assert_eq!(asked(&one, &two), Some(FRAME_WIDEN));
+        assert_eq!(asked(&format!("{one}{ROLE}"), &one), Some(FRAME_NARROW));
+        // A role that only reads, added; the same label in other words; an end given or moved up.
+        assert_eq!(judge(&frame, &label(&one), &label(&format!("{one}{ROLE}"))), Verdict::Narrows);
+        assert_eq!(asked(&one, &format!("{one}{ROLE}")), None);
+        assert_eq!(asked(&one, &format!("# x\n{one}")), None);
+        for sooner in ["until = \"2027-01-02\"\n", "until = \"2027-03-31\"\nend = \"close\"\n", "until = \"2027-03-31\"\nwarn = \"1d\"\n"] {
+            let after = format!("{sooner}allow = [\"claude\"]\n");
+            assert_eq!(judge(&frame, &label(&two), &label(&after)), Verdict::Narrows, "{sooner}");
+            assert_eq!(asked(&two, &after), None, "{sooner}");
+        }
+        // Past the frame still, no frame, or none that can be used.
+        let past = |more: &str| format!("{end}allow = [\"claude\", \"web\"{more}]\n");
+        assert_eq!(asked(&past(", \"codex\""), &past("")), None);
+        for none in [Frame::None, Frame::Unusable("x".into())] {
+            assert_eq!(super::asked(&none, &label(&two), &label(&one)), None);
+        }
     }
 
     #[test]

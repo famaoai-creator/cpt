@@ -235,6 +235,40 @@ pub(crate) fn proposer(env_session: Option<&str>) -> String {
     }
 }
 
+/// The proposed label `p`, applied if a live rule narrows it ([`cpt::proposal::narrow_by_rule`]):
+/// for a program outside every session. What a person proposes they answer, and a session's
+/// waits on them. A rule that could not be asked or could not apply it leaves it waiting.
+pub(crate) fn narrowed_by_rule(root: &Path, state: &Path, p: cpt::proposal::Proposal, env_session: Option<&str>) -> cpt::proposal::Proposal {
+    if person(env_session) || env_session.is_some() || under_a_session() {
+        return p;
+    }
+    let tried = config_folder().and_then(|config| {
+        let c = cpt::connect::Connections::load(&config)?;
+        cpt::proposal::narrow_by_rule(root, &config, state, &p, &|n| c.kind(n).is_some(), cpt::clock::now_unix())
+    });
+    match tried {
+        Ok(applied) => applied.unwrap_or(p),
+        Err(e) => {
+            cpt::diag::note("proposal", format!("{}: no rule applied it: {}", p.id, e.message));
+            p
+        }
+    }
+}
+
+/// Say what was proposed, now that it waits in the person's queue.
+pub(crate) fn proposed(root: &Path, state: &Path, p: &cpt::proposal::Proposal) -> Result<ExitCode, CptError> {
+    cpt::queue::sync(root, state, cpt::clock::now_unix())?;
+    print_json("cpt.proposal/1", &serde_json::to_value(p).map_err(|e| e.to_string())?);
+    cpt::diag::note(
+        "proposal",
+        match &p.decided_by {
+            Some(by) => format!("applied as {} by {by}", p.id),
+            None => format!("proposed as {}: it waits in cpt queue for the person's apply or reject", p.id),
+        },
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Who records knowledge of a compartment's work (its use, a recipe adopted from its evidence):
 /// the person, or a live `knowledge` rule for that compartment.
 /// `kind`: `used` (that a Work's criterion used a note) or `adopt` (a recipe from the evidence).

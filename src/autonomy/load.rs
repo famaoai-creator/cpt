@@ -231,9 +231,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             }
         }
         // What the person answers is compared first; making it count is a decision of its own.
-        if d == "label" && r.mode == Mode::Live && r.what.iter().any(|w| w == FRAME_NARROW || w == FRAME_WIDEN) {
+        if d == "label" && r.mode == Mode::Live && r.what.iter().any(|w| w == FRAME_WIDEN) {
             return Err(format!(
-                "{}: a label rule for {FRAME_NARROW} or {FRAME_WIDEN} is in the shadow only so far (mode = \"shadow\"): it is compared with your answers, and a proposed change of a label stays yours to apply",
+                "{}: a label rule for {FRAME_WIDEN} is in the shadow only so far (mode = \"shadow\"): it is compared with your answers, and a change that widens a label stays yours to apply; write {FRAME_NARROW} in a rule of its own to have it live",
                 path.display()
             ));
         }

@@ -361,13 +361,14 @@ fn a_proposed_definition_is_applied_by_the_person_or_a_live_define_rule_and_neve
     cpt::defs::put(&t.root, &b, &suzuki.replace("Suzuki", "Sato"), cpt::defs::Put::Change { was: None }, "person:me").unwrap();
     let e = cpt::proposal::decide(&t.root, &t.state, &t.config, &id, "apply", "person:me", &|_| false).unwrap_err();
     assert!(e.contains("changed since it was read"), "{e}");
-    // A rule's name applies a definition only: not a label, and it does not reject.
+    // A rule's name applies a definition, or a label it narrows inside a frame (here there is
+    // none), and it does not reject.
     let e = cpt::proposal::decide(&t.root, &t.state, &t.config, &id, "reject", "policy:r-1 (owner P)", &|_| false).unwrap_err();
     assert!(e.contains("the person's to reject"), "{e}");
     let label = "compartment = \"company-b\"\nallow = [\"claude\"]\n";
     let l = cpt::proposal::propose_label(&t.root, &t.state, "company-b", label, "x", "agent:r1", 1).unwrap();
     let e = cpt::proposal::decide(&t.root, &t.state, &t.config, &l.id, "apply", "policy:r-1 (owner P)", &|_| true).unwrap_err();
-    assert!(e.contains("only a proposed definition"), "{e}");
+    assert!(e.contains("the person's to apply"), "{e}");
     cpt::proposal::decide(&t.root, &t.state, &t.config, &id, "reject", "person:me", &|_| false).unwrap();
 }
 
