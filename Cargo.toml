@@ -43,7 +43,7 @@ toml_edit = "0.22"
 jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 rusqlite = { version = "0.44", features = ["bundled", "limits", "hooks", "fallible_uint"] }
 image = { version = "=0.25.10", default-features = false, features = ["png","jpeg"] }
-base64 = "0.22"
+base64 = "0.23"
 ureq = { version = "3", features = ["json"] }
 # The OS's credential stores: the macOS keychain and the Windows Credential Manager,
 # called directly (a value is never a program's argument). Linux: cpt's own file, opt-in.
