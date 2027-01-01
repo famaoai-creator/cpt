@@ -68,7 +68,7 @@ pub fn parse_page_spec(spec: &str, page_count: usize) -> Result<Vec<usize>, Stri
 /// The PDF's page count, for validating a page spec before transforming.
 pub fn pdf_page_count(bytes: &[u8]) -> Result<usize, String> {
     let mut editor = open_editor(bytes)?;
-    pdf_oxide::editor::EditableDocument::page_count(&mut editor).map_err(|e| e.to_string())
+    editor.page_count().map_err(|e| e.to_string())
 }
 
 /// Resolve a page range only when supplied. None means all pages.
@@ -81,7 +81,7 @@ pub fn pdf_pages(input: &[u8], spec: Option<&str>) -> Result<Option<Vec<usize>>,
 /// reorder needs every page exactly once.
 pub fn pdf_select(input: &[u8], pages: &[usize], what: &str) -> Result<(Vec<u8>, OpReport), String> {
     let mut editor = open_editor(input)?;
-    let count = pdf_oxide::editor::EditableDocument::page_count(&mut editor).map_err(|e| e.to_string())?;
+    let count = editor.page_count().map_err(|e| e.to_string())?;
     match what {
         "reorder" => {
             let mut sorted = pages.to_vec();

@@ -3,7 +3,7 @@ use crate::render::markdown_table;
 use crate::{OcrCallback, OcrImage, MAX_OCR_IMAGES};
 use pdf_oxide::annotations::LinkAction;
 use pdf_oxide::converters::ConversionOptions;
-use pdf_oxide::editor::{DocumentEditor, EditableDocument, FormFieldValue};
+use pdf_oxide::editor::{DocumentEditor, FormFieldValue};
 use pdf_oxide::outline::{Destination, OutlineItem};
 use std::path::Path;
 
