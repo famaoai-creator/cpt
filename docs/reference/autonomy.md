@@ -6,6 +6,7 @@
   - [方針のひな形（`cpt autonomy init`）](#init)
   - [会社や役割ごとに統制のひな形を追加する](#external-templates)
   - [規則の書き方](#rules)
+  - [ラベルの枠（任せてよい設定の上限）](#frame)
   - [Cedar で書く（統制パックと gate）](#cedar)
 
 <a id="policy"></a>
@@ -279,6 +280,36 @@ cpt mcp grant company-b --destination agy --client agy --install-skill --propose
 cpt queue                       # label / policy / mcp の判断として並ぶ
 cpt queue answer <q> apply      # 人の一語で適用（reject で見送り）
 ```
+
+<a id="frame"></a>
+
+### ラベルの枠（任せてよい設定の上限）
+
+枠は、コンパートメントのラベルが、人に聞かずにどこまで変わってよいかの上限です。**今は案に印を付けるだけで、枠の中の案も人が適用します。** 枠を決めても、規則やプログラムがラベルを広げられるようにはなりません。
+
+- **決めるのは人だけです。** 案は、セッションの外のプログラムなら出せます。標準入力で、ラベルに足すものを `{"merge": "...", "why": "..."}`（`cpt label edit` と同じ形）か、枠の全文を `{"text": "...", "why": "..."}` で渡します。人は `cpt queue` で、いまのラベルから何が増えるかを見て `apply` か `reject` で答えます。増えるものは cpt が計算して示し、案を出した側の説明とは別に見せます。規則では答えられず、チャンネルでも適用しません。
+- **案を出した後にラベルか枠が変わったら、適用しません。** 同じ枠でも、任せることになる範囲が変わるためです。出し直しを求めます。答えを待つ案は、1つのコンパートメントにつき3件までです。
+- **比べるのは、変更した後のラベル全体です。** 1回の変更ごとに比べると、小さな変更を重ねて超えられるためです。
+- 枠は `<config>/controls/frames/<compartment>.toml` に、そのコンパートメントのラベルと同じ形で置きます。「いまのラベルに、足してよいものを加えたもの」と読みます。ほかの `controls/` のファイルと同じく、変更は人が受け入れます（`cpt ext accept`）。cpt を使い始めたときにすでにあった枠も、受け入れるまで働きません。`gate.cedar` の forbid も効きます。規則と同じくコンパートメントの名前で決まるので、同じ名前のコンパートメントが別の管理ツリーにもあれば、どちらにも当てはまります。
+
+案の見出しと、`cpt label check` の `frame` は次のように答えます。
+
+| `verdict` | 見出し | 意味 |
+|---|---|---|
+| `inside` | `INSIDE the frame you set` | 広げるが、変更後の全体が枠に収まる |
+| `over` | `OVER the frame you set (<超えるもの>)` | 枠に収まらない。`why` が最初の一つ |
+| `narrows` | （印なし） | 何も広げない |
+| `none` | （印なし） | 広げるが、枠が無い |
+| `unusable` | `its frame is not used: <理由>` | 枠はあるが、受け入れた内容と違う、消えた、読めないのどれか。狭める変更にも答えない |
+
+人が自分で枠を超えるラベルにしていることはあります。そのときは、狭める変更なら枠に届かなくても `narrows` です。人がラベルを狭めても枠は狭まらないので、外したものを戻させたくなければ、枠も直します。
+
+```sh
+echo '{"merge":"allow = [\"codex\"]","why":"別の AI に確かめさせることが多い"}' | cpt label frame propose company-b
+cpt label frame show company-b    # cpt.label-frame/1。beyond が、いまのラベルより増えるもの
+```
+
+枠の案を AI に作らせるには、キット [settings-steward](../../kits/settings-steward/README.md#枠の案を作らせる) の `--frame` を使います。
 
 <a id="cedar"></a>
 

@@ -78,7 +78,10 @@ Start here:
                                            conflicts reported, never overwritten  [person or label rule]
   cpt label check <compartment>            read only: would the label on stdin hold, and what it widens;
                                            the text whole ({\"text\"}) or by parts ({\"merge\", \"remove\"}:
-                                           merged text and conflicts answered)
+                                           merged text and conflicts answered), and how it stands to the frame
+  cpt label frame show <compartment>       the frame: the most the label may come to be without asking you
+  cpt label frame propose <compartment>    propose one (stdin: text or merge/remove on the label, why); the
+                                           person's apply in cpt queue sets it. It only marks proposals so far
   cpt def add <compartment> <file> | change <compartment> <file> [--was <sha256>]
                                            install one typed definition (TOML: schema = \"cpt.<type>/<n>\",
                                            name) in the compartment's defs/; cpt reads only that head

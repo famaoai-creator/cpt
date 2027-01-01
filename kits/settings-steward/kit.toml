@@ -1,7 +1,7 @@
 schema = "cpt.kit/2"
 name = "settings-steward"
-version = 1
-description = "A settings steward: the AIs of a compartment (its sessions, an external grant) ask for a change of its label in a fixed form (work/settings-requests/*.json, cpt.settings-request/1); settings-steward.py starts an agent in a compartment of its own, which an agreement lets read those requests and nothing else, shows it the requests, the label as it is and how often what kind of operation was refused, and puts what it proposes in the person's queue beside the request. It changes no setting: only the person's apply does. It counts what became of each proposal."
+version = 2
+description = "A settings steward: the AIs of a compartment (its sessions, an external grant) ask for a change of its label in a fixed form (work/settings-requests/*.json, cpt.settings-request/1); settings-steward.py starts an agent in a compartment of its own, which an agreement lets read those requests and nothing else, shows it the requests, the label as it is and how often what kind of operation was refused, and puts what it proposes in the person's queue beside the request. It can also draft the frame of that compartment (--frame): what its label may come to be without asking the person, which the person reads and sets or not. It changes no setting: only the person's apply does. It counts what became of each proposal."
 skills = ["skills/settings-request"]
 # Placed under <config>/kits/settings-steward/. The program runs outside sessions (the
 # operator, a timer), once per steward's compartment (README.md).

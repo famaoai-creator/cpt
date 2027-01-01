@@ -153,7 +153,7 @@ fn a_grant_for_another_compartment_or_every_one_is_not_proposed() {
     // One scoped to company-a alone may be: the person sees what changes.
     t.w(&t.file(), &grant("[\"company-a\"]"));
     let p = t.propose(&grant("[\"company-a\"]").replace("end_unix = 200", "end_unix = 300"), "longer meeting").unwrap();
-    let title = proposal::title(&t.root, &t.config, &p);
+    let title = proposal::title(&t.root, &t.config, &t.state, &p);
     assert!(title.contains("- [[grants]] end_unix = 200") && title.contains("+ [[grants]] end_unix = 300") && title.contains("replace"), "{title}");
     // A session of company-a, through its cpt tool, for company-b: refused.
     let server = cpt::mcp::Server {

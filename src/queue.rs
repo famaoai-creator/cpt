@@ -177,7 +177,7 @@ fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment
     let config = cpt_client::env::config_dir().unwrap_or_default();
     for p in crate::proposal::waiting(state)?.into_iter().filter(|p| p.tree == tree) {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
-        let question = Decision::Proposal { id: &p.id, decision: p.decision(), title: crate::proposal::title(root, &config, &p) };
+        let question = Decision::Proposal { id: &p.id, decision: p.decision(), title: crate::proposal::title(root, &config, state, &p) };
         out.push(question.waiting(c, digest(&p)?));
     }
     let ids: Vec<CompartmentId> = compartments.iter().map(|c| c.id.clone()).collect();

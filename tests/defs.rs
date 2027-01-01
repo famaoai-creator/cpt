@@ -329,7 +329,7 @@ fn a_proposed_definition_is_applied_by_the_person_or_a_live_define_rule_and_neve
     // It waits in the queue as a define decision, with the lines it changes.
     let waiting = cpt::proposal::waiting(&t.state).unwrap();
     assert_eq!(waiting[0].decision(), "define");
-    let title = cpt::proposal::title(&t.root, &t.config, &waiting[0]);
+    let title = cpt::proposal::title(&t.root, &t.config, &t.state, &waiting[0]);
     assert!(title.contains("change company-b's definition cpt.glossary/1 'staff'") && title.contains("say = \"Suzuki\""), "{title}");
     // A program without a rule, or with company-c's rule, does not apply it.
     let (ok, _, err) = t.cpt(&["def", "apply", &id]);

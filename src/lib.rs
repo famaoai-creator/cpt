@@ -56,6 +56,7 @@ pub mod external;
 pub mod external_setup;
 pub mod external_setup_plan;
 pub mod filter;
+pub mod frame;
 pub mod gate;
 mod generation_api;
 pub mod generation_jobs;

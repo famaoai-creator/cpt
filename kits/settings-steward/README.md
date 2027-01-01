@@ -7,7 +7,7 @@
 | 業務の AI、外部の AI | `work/settings-requests/<名前>.json` に、ラベルの1項目の変更を申請する（[形](schemas/cpt.settings-request-1.schema.json)、[例](examples/add-codex.json)） |
 | `settings-steward.py` | 申請を確かめ、設定係を起動し、答えから変更案を作って列に出す |
 | 設定係 | 申請ごとに、出す・値を減らして出す・見送る、のどれかと理由を答える |
-| 人 | 案を `apply` か `reject` で決める |
+| 人 | 案を `apply` か `reject` で決める。枠を決める |
 
 対象はラベルだけです。委任の規則（`autonomy.toml`）、拡張の許可、外部接続は扱いません。
 
@@ -21,6 +21,7 @@
 - 設定係のフォルダに、ラベルのほかのファイルが無い。
 - 設定係が読み手の契約は1件だけで、その範囲は `work/settings-requests` で、期限内である。
 - 設定係の LLM は、相手のコンパートメントも許可している。
+- 相手は、ほかの設定係のコンパートメントではない。設定係の権限と枠には、どの設定係も案を出せない。
 
 起動には `--role read-only:<コンパートメント>:steward` の形を使います。cpt の道具（MCP）は渡らず、ファイルの読み取り以外は断られます。動いている間に役割が広がっても同じです。
 
@@ -67,11 +68,26 @@ python3 <config>/kits/settings-steward/bin/settings-steward.py /absolute/bin/cpt
 
 `tally` は、これまでの申請がどうなったかの数です。`applied` と `rejected` を見れば、案がそのまま通った割合が分かります。同じ変更を求める申請が複数あれば、案は1つにまとまり、数えるのは申請ごとです。
 
+## 枠の案を作らせる
+
+枠は、人に聞かずに変わってよい設定の上限です（[ラベルの枠](../../docs/reference/autonomy.md#frame)）。次で、設定係に枠の案を作らせます。
+
+```sh
+python3 <config>/kits/settings-steward/bin/settings-steward.py --frame /absolute/bin/cpt /absolute/tree/company-a-steward
+```
+
+渡すのは、いまのラベル、いまの枠が足しているもの、これまでの申請の項目と値とその結果、断られた操作の種類と回数、選べる LLM の名前です。申請の理由の文は渡しません。設定係が答えるのは「足してよいもの」と説明の1行だけで、枠の全文は cpt が組み立てます。
+
+人の列には、いまのラベルから増えるもの（cpt が計算したもの）と、設定係の説明が並びます。人が `apply` と答えるまで、枠は決まりません。結果は [cpt.settings-steward-frame/1](schemas/cpt.settings-steward-frame-1.schema.json) です。`proposal` が null で `why` があれば、足すものが無いという答えです。`why` も null なら使える答えではなく、終了コードは1です。
+
+枠を決めても、**まだ何も自動では適用しません**。ふだんの実行の `proposed[].frame` に枠の中かどうかが、`frames` に枠の中と外それぞれの案へ人がどう答えたかが出ます。枠の中の案を人がいつも適用しているなら、その枠は合っています。
+
 ## 検証
 
 ```sh
 cargo test -p cpt --test settings_steward_kit
 python3 docs/formal/projects/settings_steward.py
+python3 docs/formal/boundaries/settings_frame.py
 ```
 
 考え方と次の段階は [設計の記録](../../docs/development/notes/settings-steward-concept.md) にあります。
