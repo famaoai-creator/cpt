@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 cpt-client = { path = "../../crates/cpt-client", features = ["extension-contracts"] }
-base64 = "0.22"
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 toml = "1.2"
