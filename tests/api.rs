@@ -486,7 +486,13 @@ fn a_local_endpoint_gets_the_role_model_without_unsupported_reasoning_fields() {
         "compartment='company-b'\nallow=['b-api']\n[role.worker]\nmodel_tier='balanced'\nreasoning='medium'\nshell=false\nsubagents=false\nwrite=['work']\n",
     )
     .unwrap();
+    let (ok, plan, _) = t.cpt(&["run", "--print", "--role", "worker"]);
+    assert!(ok && plan["connection_profile_sha256"].as_str().is_some_and(cpt_client::is_sha256));
     let (ok, out, err) = t.cpt(&["ask", "--role", "worker", "--ref", "work:company-b/w1", "write a note"]);
+    assert!(ok, "{err}");
+    let (ok, snapshot, _) = t.cpt(&["context", out["run"].as_str().unwrap()]);
+    assert!(ok && snapshot["items"][0]["ended"] == true);
+    assert_eq!(snapshot["items"][0]["connection_profile_sha256"], plan["connection_profile_sha256"]);
     assert!(ok, "{err} {out}");
     assert_eq!(fs::read_to_string(t.root.join("company-b/work/note.md")).unwrap(), "hello");
     let requests = seen.lock().unwrap();
@@ -642,4 +648,32 @@ fn an_incomplete_call_batch_never_writes_its_first_file_but_records_usage() {
     let (ok, cost, err) = t.cpt(&["cost", "--by", "llm"]);
     assert!(ok, "{err}");
     assert_eq!(cost["rows"][0]["tokens"]["input"], 50, "{cost}");
+}
+
+#[test]
+fn file_tools_only_is_explicit_and_disables_session_knowledge() {
+    for setting in ["true", "false", "1"] {
+        let t = T::new(&format!(
+            r#"[b-api]
+kind = "llm"
+agent = "api"
+model = "local-1"
+settings = {{ protocol = "openai", url = "http://127.0.0.1:11434/v1", file_tools_only = {setting} }}
+"#
+        ));
+        let (ok, plan, err) = t.cpt(&["run", "--print"]);
+        if setting == "1" {
+            assert!(!ok && err.contains("file_tools_only"), "{err}");
+            continue;
+        }
+        assert!(ok, "{err}");
+        let enabled = setting == "false";
+        assert_eq!(plan["session_knowledge_read"], enabled);
+        assert_eq!(plan["settings"]["servers"].get("cpt").is_some(), enabled);
+        assert_eq!(plan["mcp"]["mcpServers"], plan["settings"]["servers"]);
+        if !enabled {
+            assert_eq!(plan["settings"]["web"], false);
+            assert_eq!(plan["settings"]["servers"], json!({}));
+        }
+    }
 }

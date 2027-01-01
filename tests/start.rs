@@ -78,6 +78,31 @@ fn ask(what: &str) -> Ask {
 }
 
 #[test]
+fn handover_alone_does_not_mean_a_customer_is_leaving() {
+    let (tasks, _) = start::shelf(&[repo()]);
+    for goal in ["前回の調査を別のAIに引き継ぎ、根拠を確認して改善案を提出する", "担当者の引継ぎ", "引き渡し", "research handover", "customer leaves a review"]
+    {
+        assert!(start::matching(&tasks, goal).is_empty(), "{goal}");
+    }
+    for (goal, expected) in [
+        ("契約終了の引き継ぎ", "customer-offboarding"),
+        ("review contract termination clause", "contract-review"),
+        ("契約の終了条項を確認", "contract-review"),
+        ("契約終了条項を確認", "contract-review"),
+        ("contract termination handover", "customer-offboarding"),
+        ("成果物の引き渡し", "deliverable-factory"),
+        ("handover when a customer leaves", "customer-offboarding"),
+        ("CPTの改善提案書を作る", "report-writing"),
+        ("利用者インタビュー要約", "report-writing"),
+        ("CPTの利用者インタビューを要約する", "report-writing"),
+        ("draft an improvement proposal", "report-writing"),
+    ] {
+        let found: Vec<_> = start::matching(&tasks, goal).iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(found, [expected], "{goal}");
+    }
+}
+
+#[test]
 fn every_entry_of_the_shelf_holds_and_can_do_what_it_says() {
     let (tasks, problems) = start::shelf(&[repo()]);
     assert!(problems.is_empty(), "{problems:?}");
@@ -133,6 +158,12 @@ fn words_choose_a_task_and_what_is_unclear_is_asked() {
     assert_eq!(p.answer["tasks"].as_array().unwrap().len(), tasks.len());
     assert_eq!(p.answer["tasks"][0]["starts_here"], true);
     assert!(p.answer["message"].as_str().unwrap().contains("特定できません"));
+    assert!(p.answer["message"].as_str().unwrap().contains("cpt work list --compartment"));
+    let mut e = env(&t, Some(&t.root));
+    e.ja = false;
+    let english = start::plan(&e, &ask("improve CPT")).unwrap();
+    assert_eq!(english.stage(), "choose");
+    assert!(english.answer["message"].as_str().unwrap().contains("how will you check it"));
     // Planning wrote nothing.
     assert_eq!(fs::read_dir(&t.root).unwrap().count(), 1);
 }

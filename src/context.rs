@@ -339,6 +339,8 @@ pub fn conversations(usages: &[Usage], limits: &Limits) -> Vec<Conversation> {
 /// One run's context.
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_profile_sha256: Option<String>,
     pub run: String,
     pub compartment: String,
     pub llm: String,
@@ -373,6 +375,7 @@ pub fn snapshots(root: &Path, config: &Path, state: &Path, run: Option<&str>, on
             continue;
         }
         let mut s = Snapshot {
+            connection_profile_sha256: l.connection_profile_sha256.clone(),
             run: l.run.clone(),
             compartment: l.compartment.clone(),
             llm: l.llm.clone(),

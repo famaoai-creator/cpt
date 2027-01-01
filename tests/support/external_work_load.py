@@ -76,16 +76,22 @@ def scale():
             b = call('briefing', dict(compact=True, query='quarterly', limit=5))
             assert b['active_count'] == int(case) and b['matched_count'] == 1
             assert b['active'][0]['id'] == 'w1'
+        def combined():
+            # The longest term alone matches almost every open work.
+            suffix = str(int(case) - 1)
+            b = call('briefing', dict(compact=True, query=f'Draft {suffix}', all_terms=True, limit=1))
+            assert b['active_count'] == int(case) and b['matched_count'] == 1
+            assert b['active'][0]['id'] == f'w{suffix}' and b['search_hint'] == 'inspect_resume'
         def resume():
             w = call('resume', dict(id='w1', compact=True))
             assert w['work']['goal'] == 'Quarterly report'
         search()
         report(first_search_ms=round(call.ms,2), baseline_kib=baseline)
         resume()
-        times = {'search': [], 'resume': []}
+        times = {'search': [], 'combined': [], 'resume': []}
         sizes = {}
         for i in range(10):
-            for op in ((search, resume) if i%2 else (resume, search)):
+            for op in ((search, combined, resume) if i%2 else (resume, combined, search)):
                 op()
                 times[op.__name__].append(call.ms)
                 sizes[op.__name__] = call.size

@@ -95,6 +95,38 @@ def overview(call, compact):
     resume(call, compact)
 
 
+def selection_bytes(call):
+    # Same synthetic titles without CPT. Measure selection only, before resume.
+    rows = [dict(id="w1", goal="Review quarterly report")]
+    rows.extend(dict(id=f"w{i+1}", goal=f"Review draft {i}") for i in range(1, int(case)))
+    query = "report review"
+    matches = [row for row in rows if all(term in row["goal"].lower() for term in query.split())]
+    assert len(matches) == 1
+    trace.clear()
+    page = call("briefing", query=query, all_terms=True, compact=True, limit=1)
+    assert page["active_count"] == len(rows) and page["matched_count"] == 1
+    assert page["active"][0]["id"] == matches[0]["id"]
+    assert page["active"][0]["goal"] == matches[0]["goal"]
+
+    def size(data):
+        return len(json.dumps(data, separators=(",", ":")).encode())
+
+    print(json.dumps(dict(size=len(rows), scenario="selection_bytes", plain=size(rows),
+                          locally_filtered=size(matches), briefing=trace[-1][1])))
+
+
+def separated_terms(call, compact):
+    options = dict(query="report review", compact=True, limit=1)
+    page = call("briefing", all_terms=compact, **options)
+    if compact:
+        assert page["search_hint"] == "inspect_resume"
+    else:
+        assert page["matched_count"] == 0
+        page = call("briefing", query="quarterly", compact=True, limit=1)
+    assert page["matched_count"] == 1 and find(page["active"]) == "w1"
+    resume(call, True)
+
+
 def resume(call, compact):
     w = call("resume", id="w1", compact=compact)
     assert w["evidence_status"] == "gaps" and w["artifact_gaps"]
@@ -119,7 +151,7 @@ def compare(call, scenario):
     for m, times in zip(metrics, samples):
         m["median_ms"] = round(statistics.median(times), 2)
     print(json.dumps(dict(size=int(case), scenario=scenario.__name__, full=metrics[0], compact=metrics[1])))
-    assert metrics[1]["calls"] == (2 if scenario == overview else 1)
+    assert metrics[1]["calls"] == (1 if scenario == resume else 2)
     assert metrics[1]["bytes"] < metrics[0]["bytes"]
 
 
@@ -130,9 +162,11 @@ with client() as call:
         call("work_deliver", expected_error="held", id="w2")
         assert call("work_show", id="w2")["status"] == "open"
     else:
+        selection_bytes(call)
         compare(call, overview)
         if case == "100":
             compare(call, resume)
+            compare(call, separated_terms)
             err = call("work_deliver", expected_error="check_work", id="w1")
             assert err["recovery"]["tool"] == "resume"
             step = resume(call, True)

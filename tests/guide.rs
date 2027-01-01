@@ -18,6 +18,7 @@ fn first_steps_are_scoped_and_never_accept_changes() {
     assert_eq!(first["stage"], "root");
     assert!(first["next"].as_str().unwrap().contains("--json"));
     assert!(first["manual"].as_str().unwrap().contains(".cpt-root.toml"));
+    assert!(first["manual"].as_str().unwrap().contains("~/cpt"));
     t.label("common", "common", "");
     let empty = guide(&t, "", &[]);
     assert_eq!(empty["stage"], "create");

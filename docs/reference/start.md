@@ -27,7 +27,7 @@ cpt do "weekly status draft for leadership"    # some tasks only need words
 
 ### When a file and task keywords point to different workflows
 
-If the highest scoring tasks cannot take the supplied file, the planner also offers the best keyword matches that accept input. For example, a request for minutes focused on decisions may also match a decision compliance check. At `choose`, select the intended outcome. An external assistant can repeat `do_plan` with the same request and file plus the selected `task`. An explicit task takes precedence. If no keywords match, the list is the full shelf.
+If the highest scoring tasks cannot take the supplied file, the planner also offers the best keyword matches that accept input. For example, a request for minutes focused on decisions may also match a decision compliance check. At `choose`, select the intended outcome. An external assistant can repeat `do_plan` with the same request and file plus the selected `task`. An explicit task takes precedence. If no keywords match, the list is the full shelf. For ongoing work, check `cpt work list --compartment <name>` or the scoped MCP `work_list` when available. For new work, specify the problem, expected output and how to check it. See [handover routing](../changes/start-handover-routing.md).
 
 ## Plan Steps
 

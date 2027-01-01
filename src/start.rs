@@ -362,7 +362,7 @@ fn home_tree(home: &Path) -> Result<(PathBuf, bool), CptError> {
     };
     if !free {
         return Err(CptError::refused(format!(
-            "{} is there and is not cpt's: run this in an empty folder after `touch {}`, or in your managed tree",
+            "{} is not cpt's. Leave it unchanged. In a separate empty folder run `touch {}`, then retry there, or use your managed tree",
             dir.display(),
             crate::label::ROOT_FILE
         )));
@@ -534,8 +534,8 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
                     "Nothing is on the shelf: set CPT_SHELF to the folder of cpt's source.",
                 ),
                 (_, true) if !ask.what.trim().is_empty() => t(
-                    "依頼に合う仕事を特定できませんでした。近いものを選ぶか、作りたいものを言い換えてください。",
-                    "No matching task found. Choose a similar task or describe the result another way.",
+                    "依頼に合う仕事を特定できませんでした。続きなら、CLI では cpt work list --compartment <区画名>、MCP では利用可能なら work_list で確認してください。新規なら、何に困っていて、どんな成果物で解決を確認できますか？",
+                    "No matching task found. For ongoing work, use cpt work list --compartment <name> in the CLI or work_list if available over MCP. For new work, what problem should the result solve and how will you check it?",
                 ),
                 (_, true) => t("どれをしますか？", "What would you like to do?"),
                 _ if has_file && choices.iter().any(|t| t.entry.input.is_some()) && choices.iter().any(|t| t.entry.input.is_none()) => t(
