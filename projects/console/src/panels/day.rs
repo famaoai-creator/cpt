@@ -681,35 +681,8 @@ pub(super) fn activity(src: &Source, a: &Ask) -> Result<Panel, String> {
     Ok(p)
 }
 
-fn parse_utc_unix(v: &Value) -> Option<i64> {
-    if let Some(n) = v.as_i64() {
-        return Some(n);
-    }
-    let s = v.as_str()?.trim();
-    let b = s.as_bytes();
-    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
-        return None;
-    }
-    let y: i64 = s[0..4].parse().ok()?;
-    let m: i64 = s[5..7].parse().ok()?;
-    let d: i64 = s[8..10].parse().ok()?;
-    let hh: i64 = s[11..13].parse().ok()?;
-    let mm: i64 = s[14..16].parse().ok()?;
-    let ss: i64 = s[17..19].parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 59 {
-        return None;
-    }
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
-}
-
 fn elapsed_label(v: &Value, now: i64, ja: bool) -> Option<String> {
-    let ts = parse_utc_unix(v)?;
+    let ts = v.as_i64().or_else(|| cpt_client::unix_of_rfc3339(v.as_str()?))?;
     let secs = (now - ts).max(0);
     if secs < 60 {
         return Some(if ja { format!("{secs}秒") } else { format!("{secs}s") });
@@ -1162,6 +1135,17 @@ mod tests {
         // hold's at a string: both reach the face as RFC 3339).
         assert_eq!(when(&json!("2026-12-10T01:36:00Z")), json!("2026-12-10T01:36:00Z"));
         assert_eq!(when(&json!(1_796_866_551)), json!("2026-12-10T01:35:51Z"));
+    }
+
+    #[test]
+    fn elapsed_time_is_read_with_its_offset_and_never_from_a_day_that_does_not_exist() {
+        let now = 1_796_366_096 + 300; // 2026-12-04T06:34:56Z and five minutes
+        for t in [json!(1_796_366_096), json!("2026-12-04T06:34:56Z"), json!("2026-12-04T15:34:56+09:00"), json!("2026-12-04T06:34:56.789Z")] {
+            assert_eq!(elapsed_label(&t, now, false).as_deref(), Some("5m"), "{t}");
+        }
+        for t in [json!("2026-02-31T00:00:00Z"), json!("2026-12-04T06:34:56"), json!("soon"), Value::Null] {
+            assert_eq!(elapsed_label(&t, now, false), None, "{t}");
+        }
     }
 
     #[test]

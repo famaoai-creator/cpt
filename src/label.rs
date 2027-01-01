@@ -272,10 +272,9 @@ pub fn covers(entry: &str, name: &str) -> bool {
     false
 }
 
-/// A connector's name as compared: its letters and digits, in lower case.
-pub fn connector_key(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-}
+/// A connector's name as compared, the same for a label's grant and for the connector that
+/// answers: its letters and digits, in lower case.
+pub use cpt_adapter::hosted::key as connector_key;
 
 /// For a role: whether `role_entry` narrows the label's `label_entry` (a role that uses
 /// `claude-ai:Gmail` keeps the label's `claude-ai` for the launch; the hook narrows each call).
