@@ -103,6 +103,12 @@ impl SearchQuery {
     }
 }
 
+/// Whether `note` is a file of a skill. An agent loads a skill by itself, and a manual in one
+/// repeats many words, so the notes people and sessions wrote come first.
+fn of_skill(note: &str) -> bool {
+    note.split_once('/').is_some_and(|(folder, _)| folder == "skills" || folder.starts_with("skills-"))
+}
+
 /// A snapshot line is at most this long (one note's text and its provenance).
 const MAX_SNAPSHOT_LINE: usize = 16 * 1024 * 1024;
 
@@ -150,7 +156,8 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
                         let Some(rank) = search.as_ref().and_then(|query| query.rank(searchable.0, searchable.1)) else {
                             continue;
                         };
-                        let (_, score) = rank;
+                        let score = rank.1;
+                        let rank = (!of_skill(&note), rank);
                         let hit = json!({ "compartment": compartment, "note": note, "sha256": sha256,
                             "derived_from": derived_from, "score": score });
                         let position = hits.partition_point(|(other_rank, value): &(_, Value)| {
@@ -168,7 +175,7 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
                             return Err("invalid or ambiguous document revision".into());
                         }
                         hits.push((
-                            (false, 0),
+                            (false, (false, 0)),
                             json!({
                                 "schema": "cpt.knowledge-retrieval/1", "compartment": viewer,
                                 "ref": reference, "source": { "compartment": compartment, "note": note,
@@ -434,6 +441,15 @@ mod tests {
             let report = search(text, [note("team", "note.md", "契約の更新について")]).unwrap();
             assert_eq!(report["matches"], json!([]));
         }
+    }
+
+    #[test]
+    fn a_note_comes_before_the_files_of_a_skill() {
+        let manual = "renewal ".repeat(50);
+        let rows = [note("common", "skills/guide/docs/work.md", &manual), note("team", "skills-codex/x/SKILL.md", &manual), note("team", "z.md", "renewal")];
+        let report = search("renewal", rows).unwrap();
+        let found: Vec<_> = report["matches"].as_array().unwrap().iter().map(|m| m["note"].as_str().unwrap()).collect();
+        assert_eq!(found, ["z.md", "skills/guide/docs/work.md", "skills-codex/x/SKILL.md"]);
     }
 
     #[test]

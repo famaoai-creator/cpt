@@ -33,6 +33,7 @@ These files are long. Each starts with a list of its sections: read that list, t
 | Starting agents (`cpt run`, `cpt ask`, API agent), cost & isolation limits | [agents.md](reference/agents.md) |
 | Work items, intake, recipes, Scout & periodic loops | [work.md](reference/work.md) |
 | Person queue, questions (`ask_person` / `decides`), messaging & retention | [queue.md](reference/queue.md) |
+| Measuring how well queue answers went, and what each one is graded on | [queue-evaluation.md](reference/queue-evaluation.md) |
 | Autonomy policy, shadow mode, keys, templates & Cedar packs | [autonomy.md](reference/autonomy.md) |
 | Matters, declared processes, connector actions (`act`) & kits | [process.md](reference/process.md) |
 | Filters, judgments, knowledge base & decisions ledger | [records.md](reference/records.md) |
@@ -55,6 +56,7 @@ These files are long. Each starts with a list of its sections: read that list, t
 | Review contracts, decisions, and compliance controls | [contract-review](../kits/contract-review/README.md) · [decision-conformance](../kits/decision-conformance/README.md) · [compliance-evidence](../kits/compliance-evidence/README.md) |
 | Produce deliverables, knowledge, or software | [deliverable-factory](../kits/deliverable-factory/README.md) · [knowledge-factory](../kits/knowledge-factory/README.md) · [software-factory](../kits/software-factory/README.md) |
 | Run a business of one in Japan: plan, quotes, invoices, bills, books, tax estimates | [business-plan](../kits/business-plan/README.md) → [solo-office](../kits/solo-office/README.md) |
+| Give every compartment's AI these usage documents as a skill | [cpt-guide](../kits/cpt-guide/README.md) (built from `docs/`) |
 | Hand off and close a client compartment | [customer-offboarding](../kits/customer-offboarding/README.md) |
 
 To install and adopt one, see [Getting Started](getting-started.md#kits).

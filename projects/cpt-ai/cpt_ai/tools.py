@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 
 from cpt_ai import cli
 from cpt_ai import default_index_path, resolve_cpt_bin, resolve_cpt_repo
-from cpt_ai.corpus import search_current
+from cpt_ai.corpus import KINDS, search_current
 
 MAX_OUTPUT_CHARS = 8000
 MAX_READ_BYTES = 128 * 1024
@@ -75,7 +75,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "cpt_docs_search",
             "description": (
                 "Search the cpt documentation, reference manuals, kit guides, and JSON schemas "
-                "for rules, TOML formats, and operational workflows."
+                "for rules, TOML formats, and operational workflows. This is how CPT works now; "
+                "plans, decisions and change records are searched only with kind='development'."
             ),
             "parameters": {
                 "type": "object",
@@ -87,6 +88,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "top_k": {
                         "type": "integer",
                         "description": "Number of matching sections to return (1-10, default 5).",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": list(KINDS),
+                        "description": "usage (default): how CPT works now. development: what is planned, decided or changed about CPT itself; never answer from it as current behavior.",
                     },
                 },
                 "required": ["query"],
@@ -536,6 +542,7 @@ class ToolExecutor:
                 return self.cpt_docs_search(
                     query=str(arguments.get("query", "")),
                     top_k=int(arguments.get("top_k", 5)),
+                    kind=str(arguments.get("kind", "usage")),
                 )
             if name == "cpt_read_cmd":
                 raw_args = arguments.get("args", [])
@@ -599,19 +606,23 @@ class ToolExecutor:
         out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
         return _truncate(f"exit_code={proc.returncode}\n{out.strip()}")
 
-    def cpt_docs_search(self, query: str, top_k: int = 5) -> str:
+    def cpt_docs_search(self, query: str, top_k: int = 5, kind: str = "usage") -> str:
         if not query.strip():
             return "Error: `query` must not be empty."
+        if kind not in KINDS:
+            return f"Error: `kind` is one of {', '.join(KINDS)}."
         top_k = max(1, min(10, top_k))
-        hits = search_current(self.repo_dir, self.cpt_bin, self.index_path, query, top_k)
+        hits = search_current(self.repo_dir, self.cpt_bin, self.index_path, query, top_k, kind)
         if not hits:
-            return f"No documentation matches found for: {query}"
+            return f"No documentation matches found for: {query} (kind={kind})"
         parts: list[str] = []
         for idx, hit in enumerate(hits, 1):
             parts.append(
                 f"[{idx}] {hit['source']} | {hit['heading']} (score={hit['score']})\n"
                 f"{hit['content']}"
             )
+        if kind == "development":
+            parts.insert(0, "These are plans, decisions and records, not how CPT works now. Check their date and state.")
         return _truncate("\n\n---\n\n".join(parts))
 
     def _run_cpt(

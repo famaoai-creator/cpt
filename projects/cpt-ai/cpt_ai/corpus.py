@@ -23,6 +23,11 @@ JP_RUN_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fffー]+")
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
 ANCHOR_RE = re.compile(r'<a\s+id="[^"]*">\s*</a>', re.IGNORECASE)
 
+# Plans, decisions, records of changes and the rules for changing CPT itself: true of their day
+# or of the repository, not of what CPT does now.
+DEVELOPMENT = ("docs/development", "docs/changes/", "docs/formal/", "docs/reviews/", "docs/self-improvement")
+KINDS = ("usage", "development")
+
 MAX_CHUNK_CHARS = 1800
 TARGET_CHUNK_CHARS = 1200
 
@@ -317,9 +322,14 @@ def current_index(repo: Path, binary: str | None, path: Path):
         yield path
 
 
-def search_current(repo: Path, binary: str | None, path: Path, query: str, top_k: int):
+def kind_of(source: str) -> str:
+    """Whether a document says how CPT works now (`usage`) or how it is made (`development`)."""
+    return "development" if source.startswith(DEVELOPMENT) else "usage"
+
+
+def search_current(repo: Path, binary: str | None, path: Path, query: str, top_k: int, kind: str = "usage"):
     with current_index(repo, binary, path):
-        return search_index(path, query, top_k=top_k)
+        return search_index(path, query, top_k=top_k, kind=kind)
 
 
 def collect_corpus_chunks(repo_dir: Path, cpt_bin: str | None = None) -> list[CorpusChunk]:
@@ -451,8 +461,11 @@ def search_index(
     db_path: Path,
     query: str,
     top_k: int = 5,
+    kind: str = "usage",
 ) -> list[dict[str, object]]:
-    """Search the SQLite index using hybrid BM25 + heading/source boost."""
+    """Search the documents of one `kind` using hybrid BM25 + heading/source boost."""
+    if kind not in KINDS:
+        raise ValueError(f"kind is one of {', '.join(KINDS)}, not {kind!r}")
     if not db_path.is_file():
         raise FileNotFoundError(f"Index not found: {db_path}")
 
@@ -524,7 +537,8 @@ def search_index(
                     boost += 0.5
             scores[cid] = scores.get(cid, 0.0) + boost
 
-        ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
+        wanted = ((cid, score) for cid, score in scores.items() if kind_of(chunk_map[cid]["source"]) == kind)
+        ranked = sorted(wanted, key=lambda x: x[1], reverse=True)[:top_k]
         results: list[dict[str, object]] = []
         for cid, score in ranked:
             info = chunk_map[cid]
