@@ -1,0 +1,14 @@
+{
+  "schema":"cpt.compartment-request/1",
+  "what":"C社の進捗報告の資料を作って",
+  "boundary":{"owner":"client-c","access":"team","retention":"contract"},
+  "create":"customer-c",
+  "template":{
+    "schema":"cpt.compartment-template/1",
+    "compartments":[
+      {"name":"customer-c","kits":["report-writing"],"boundaries":[{"owner":"client-c","access":"team","retention":"contract"}]},
+      {"name":"accounting","kits":["solo-office"]}
+    ],
+    "handoffs":[{"owner":"customer-c","reader":"accounting","agreement":"client-c-billing"}]
+  }
+}
