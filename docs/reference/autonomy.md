@@ -2,7 +2,11 @@
 
 [入門](../../README.md) · [運用リファレンス](../operations.md) · [設計と保証範囲](../core-model.md)
 
-[初期設定](#init) · [規則の書き方](#rules) · [Cedar](#cedar)
+- [任せる判断と統制（human on the loop）](#policy)
+  - [方針のひな形（`cpt autonomy init`）](#init)
+  - [会社や役割ごとに統制のひな形を追加する](#external-templates)
+  - [規則の書き方](#rules)
+  - [Cedar で書く（統制パックと gate）](#cedar)
 
 <a id="policy"></a>
 

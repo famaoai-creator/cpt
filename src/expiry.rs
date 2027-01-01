@@ -135,10 +135,12 @@ pub fn why(l: &Label, p: Phase) -> String {
         Phase::Open => format!("compartment '{c}' is open"),
         Phase::Grace => format!(
             "compartment '{c}' ended on {until}; until {} its own sessions only read it (its grace). Tell the person \
-             if it should go on: only a person extends its until",
+             if it should go on: only the person, or a label rule with what = [\"widen\"], extends its until",
             grace_end(l).unwrap_or_default()
         ),
-        Phase::Ended => format!("compartment '{c}' ended on {until}; no session uses it. Only a person extends its until"),
+        Phase::Ended => {
+            format!("compartment '{c}' ended on {until}; no session uses it. Only the person, or a label rule with what = [\"widen\"], extends its until")
+        }
         Phase::Closing | Phase::Closed => format!("compartment '{c}' is {}; no session uses it", l.status),
     }
 }

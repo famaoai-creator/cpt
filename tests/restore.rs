@@ -158,7 +158,7 @@ fn a_closed_compartment_opens_again_only_by_replace() {
     let (agents, config) = (t.base.join("state/agents"), t.base.join("config"));
     life::close(&t.root, &T::a(), &agents, &config, true, "person:me").unwrap();
     let e = restore::plan(&t.root, t.folders(), &g, &Mode::Missing, &day(0)).unwrap_err();
-    assert!(e.to_string().contains("only a person does") && e.to_string().contains("--replace"), "{e}");
+    assert!(e.to_string().contains("only cpt restore") && e.to_string().contains("restore rule with what = [\"replace\"]"), "{e}");
     let p = restore::plan(&t.root, t.folders(), &g, &Mode::Replace, &day(0)).unwrap();
     assert!(p.reopens);
     let r = restore::restore(&t.root, t.folders(), &p, "person:me", Some(&t.accepted())).unwrap();

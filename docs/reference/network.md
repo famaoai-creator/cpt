@@ -3,6 +3,8 @@
 [入門](../../README.md) · [運用リファレンス](../operations.md) · [設計と保証範囲](../core-model.md)
 
 - [接続先：データを出してよい先](#allow)
+  - [この機械で使える LLM を調べる（`cpt llms`）](#この機械で使える-llm-を調べるcpt-llms)
+  - [検出した LLM を区画ごとに採用する](#adoption)
 - [ツール：触れる先で判定する](#tools)
 
 <a id="allow"></a>

@@ -100,7 +100,7 @@ What cpt says beside a command's answer and its error (a warning, a notice of wh
 
 `CPT_LOG=debug` adds `debug` lines (for example the start and end of each `cpt loop run`, and what an `intake poll` round found). Any other value, or none, is the default. A session started by `cpt run` does not inherit it (no `CPT_*` of the shell is inherited), and neither does a scheduled job unless its definition sets it: it is for the command the operator runs.
 
-Not in this form, as before: a command's error (`cpt: <message>`, then `cpt.error/1`), the screens a person answers at a terminal (`cpt start`, `cpt work review`), and a hook's answer to its agent. Nothing is written here that the message's author did not put in it: no arguments, payloads or environment.
+Not in this form, as before: a command's error (`cpt: <message>`, then `cpt.error/1`), the screens a person answers at a terminal (`cpt do`, `cpt work review`), and a hook's answer to its agent. Nothing is written here that the message's author did not put in it: no arguments, payloads or environment.
 
 An io error names what was tried and the file: `cannot read /work/company-a/.cpt-label.toml: Permission denied (os error 13)`.
 
@@ -122,23 +122,4 @@ An io error names what was tried and the file: `cannot read /work/company-a/.cpt
 
 For historical changes, limits, signal exit codes (`130`), and upgrade steps, see [docs/changes/](changes/README.md) and [legacy migration notes](changes/legacy-migration-notes.md).
 
-## Feature Reference
-
-- [Guided entry (`cpt do`) & `start.toml`](reference/start.md)
-- [Compartments, agreements, provenance & audit log](reference/access.md)
-- [Starting agents & isolation limits](reference/agents.md)
-- [Documents, audio & image tools](reference/media.md)
-- [Visual / window / camera capture](reference/visual-capture.md)
-- [Connections & tool permissions](reference/network.md)
-- [Work items, intake, Scout & loops](reference/work.md)
-- [Autonomy delegation & controls](reference/autonomy.md)
-- [Questions, messaging & retention](reference/queue.md)
-- [Matters, processes, connector actions (`act`) & kits](reference/process.md)
-- [Filters, judgments, knowledge & decisions ledger](reference/records.md)
-- [Agenda, typed definitions & devices](reference/agenda.md)
-- [MCP server, memory, connectors & secrets](reference/connections.md)
-- [Expiry, handover, backup, restore & budgets](reference/lifecycle.md)
-
-## Architecture & Development
-
-[Core model](core-model.md) · [Core surface contract](core-surface.md) · [Extending CPT](extending.md) · [JSON Schemas](../schemas/) · [Formal models](formal/README.md) · [Full docs hub](README.md)
+For each feature's specification, kits, companion programs and architecture, see the [documentation hub](README.md).
