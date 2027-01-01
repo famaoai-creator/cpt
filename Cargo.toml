@@ -37,7 +37,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "1.2"
 # Merging fragments into TOML documents keeping their formatting and comments (cpt label
 # edit, cpt config put); one implementation in src/merge.rs for cpt and the console.
-toml_edit = "0.22"
+toml_edit = "0.25"
 # Time zones by name (Asia/Tokyo) for the autonomy policy, from a database built into cpt
 # (the same on every machine, whatever the OS has).
 jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
