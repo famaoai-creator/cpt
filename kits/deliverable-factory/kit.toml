@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "deliverable-factory"
-version = 3
+version = 4
 description = "Generic deliverable production: a brief dropped in inbox/deliverable-briefs opens one deliverable Work; the writer makes an outline and Markdown draft by the compartment's format and cited materials, deterministic deliverable-lint checks it, render-deliverable renders reviewed Markdown through cpt document render to PPTX/DOCX/XLSX/PDF, and release or sending stays with human review or an explicit rule."
 skills = ["skills/deliverable-writer", "skills/deliverable-check"]
 programs = ["bin/cpt_client.py", "bin/deliverable-lint.py", "bin/render-deliverable.py"]

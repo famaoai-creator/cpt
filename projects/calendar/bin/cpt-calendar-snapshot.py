@@ -26,7 +26,8 @@ import sys
 import tempfile
 import time
 
-from cpt_client import Cpt, run
+sys.dont_write_bytecode = True
+from cpt_client import Cpt, run  # noqa: E402
 
 SCHEMA = "cpt.calendar-snapshot/1"
 EVENTS_SCHEMA = "cpt.calendar-events/1"

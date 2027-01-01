@@ -2,6 +2,24 @@
 
 use crate::*;
 
+/// How long the look at a compartment's files may take before a launch says what it waits for.
+const SLOW_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What `work` gives; `say` runs once, beside it, if it takes longer than `after`.
+fn saying_if_slow<T>(after: std::time::Duration, say: impl FnOnce() + Send, work: impl FnOnce() -> T) -> T {
+    let (done, waiting) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            if waiting.recv_timeout(after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                say();
+            }
+        });
+        // Dropped when the work ends, however it ends: the thread stops waiting.
+        let _done = done;
+        work()
+    })
+}
+
 /// `cpt run ...`.
 pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
@@ -264,7 +282,8 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 more.insert("task_sha256".into(), json!(hash));
             }
             // It starts no session, so no SessionEnd will come (see life::sweep).
-            if let Some(c) = extra.first().filter(|a| described.account_commands.iter().any(|c| c == *a)) {
+            let account = extra.first().filter(|a| described.account_commands.iter().any(|c| c == *a));
+            if let Some(c) = account {
                 more.insert("account_command".into(), json!(c));
             }
             // What the person's (or the operator's tool's) words carry in, declared.
@@ -318,7 +337,21 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             // What the folder holds now, so that what shell commands write can be tagged: taken
             // before the start is recorded, so whoever sees the start (a talk waiting to begin)
             // knows the folder was looked at before anything the launch could be told.
-            cpt::diff::baseline(&plan.root, &state, &run_id, &plan.dir)?;
+            // An account command runs no shell, so it does not wait for this; but one given
+            // another compartment's information is settled against it (see life::sweep).
+            if account.is_none() || !carried.is_empty() {
+                let say = || {
+                    cpt::diag::CPT.compartment(plan.compartment.as_str()).note(
+                        "run.files",
+                        format!(
+                            "still reading the files in {} before the start, to tell later what the session wrote; with gigabytes there this takes \
+                             minutes, at every launch (build output is better kept outside the compartment)",
+                            plan.dir.display()
+                        ),
+                    );
+                };
+                saying_if_slow(SLOW_LOOK, say, || cpt::diff::baseline(&plan.root, &state, &run_id, &plan.dir))?;
+            }
             cpt::life::start_with(&plan.root, &plan.compartment, &run_id, &plan.llm, std::process::id(), more)?;
             if peer_of.is_some() {
                 // The peer was started in its starter's group (see cpt::ask): it leaves that
@@ -672,5 +705,24 @@ pub(crate) fn tell_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
         }
         // cpt's own agent, for an LLM's API; started by cpt run (see cpt::agent).
         _ => Err(usage_of(&a)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_launch_says_what_it_waits_for_only_when_it_waits() {
+        // Work that ends only once it was said that it is slow.
+        let (said, heard) = std::sync::mpsc::channel();
+        let out = saying_if_slow(Duration::from_millis(1), move || said.send(()).unwrap(), || heard.recv_timeout(Duration::from_secs(20)).map(|()| 7));
+        assert_eq!(out, Ok(7));
+        // Quick work, a failure too: nothing is said, and nobody waits for the time to pass.
+        let started = Instant::now();
+        let out: Result<(), &str> = saying_if_slow(Duration::from_secs(600), || panic!("said of quick work"), || Err("failed"));
+        assert_eq!(out, Err("failed"));
+        assert!(started.elapsed() < Duration::from_secs(60));
     }
 }

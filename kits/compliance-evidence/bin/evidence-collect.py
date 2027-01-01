@@ -12,7 +12,8 @@ import sys
 import tempfile
 import time
 
-from cpt_client import Cpt, CptError, run
+sys.dont_write_bytecode = True
+from cpt_client import Cpt, CptError, run  # noqa: E402
 
 SCHEMA = "cpt.compliance-evidence/1"
 MAX_ANSWER = 16 * 1024 * 1024

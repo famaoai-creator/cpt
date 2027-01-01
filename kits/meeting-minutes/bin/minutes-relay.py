@@ -43,6 +43,7 @@ import sys
 
 # cpt's conventions (cpt_client.py, next to this one).
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 from cpt_client import Cpt, CptError, fail, run, DONE, FOUND  # noqa: E402
 

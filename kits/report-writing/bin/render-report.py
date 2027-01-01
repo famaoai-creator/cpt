@@ -28,6 +28,7 @@ import sys
 
 
 # cpt's conventions (cpt_client.py) and the page (cpt_page.py), next to this one.
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpt_client import fail, read_text, run  # noqa: E402
 from cpt_page import inline as page_inline, load_design, markdown, page, plain_title  # noqa: E402

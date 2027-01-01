@@ -27,6 +27,7 @@ import os
 import re
 import sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cpt_client import FOUND, fail, run, read_text  # noqa: E402
 from digestlib import load_plan, parse_bundle  # noqa: E402

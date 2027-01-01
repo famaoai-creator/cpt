@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "solo-office"
-version = 2
+version = 3
 description = "The back office of a business of one (Japan): anything dropped in inbox/office (a request for a quote, an order, a delivery, a bill, a receipt) opens one Work; the clerk writes only slips (cpt.office-slip/1), and office.py, outside sessions, books the accepted ones: quotes and invoices with their numbers and tax, payables, an append-only ledger, bank rows matched to invoices, one question for each payment run and its transfer file, deadlines, a daily brief; books.py closes the year and estimates its taxes. No AI computes a total, moves money or files a return."
 skills = ["skills/office-clerk", "skills/office-check"]
 # Placed under <config>/kits/solo-office/. office.py and books.py run outside sessions, as the

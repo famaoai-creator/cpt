@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "meeting-minutes"
-version = 3
+version = 4
 description = "Meeting minutes: a transcript dropped in inbox/transcripts/ opens one minutes Work; the writer drafts Markdown minutes that cite times, the checker reviews them, minutes-lint checks the minutes against the format deterministically, render-minutes turns the accepted minutes into self-contained HTML (and editions); segment-monitor warns about silent or missing segments while recording; materials-prep brings a meeting's materials in only as the compartment's source ledger says, and meeting-hint turns the glossary into the recognizer's prompt; minutes-relay hands a finished transcript from the meeting timer to inbox/transcripts/ (and says how the recording machine is doing); the person's review rounds (cpt-console, one new file per round in inbox/reviews/) rework the same minutes Work, the writer answers each round in a review log, and minutes-lint checks every comment was answered."
 # Go to common/knowledge/skills/<name>: every compartment's sessions get them.
 skills = ["skills/minutes-writer", "skills/minutes-check", "skills/materials-prep"]
