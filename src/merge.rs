@@ -505,7 +505,11 @@ fn merge_existing_value(
                     _ => value_eq(x, v),
                 });
                 if !covered {
-                    have.push(v.clone());
+                    // toml_edit 0.23 defers array formatting to rendering; a value cloned out of
+                    // the fragment otherwise keeps the place it had there (the first one has no
+                    // leading space). Give added entries the same simple shape push had before.
+                    let prefix = if have.is_empty() { "" } else { " " };
+                    have.push_formatted(v.clone().decorated(prefix, ""));
                     grew = true;
                 }
             }
@@ -815,6 +819,12 @@ mod tests {
         assert_eq!(v["rule"].as_array().unwrap().len(), 2, "irreversible makes it a different rule: added");
         let o = merged(&o.text, frag);
         assert!(!o.changed, "and not again");
+    }
+
+    #[test]
+    fn entries_added_to_an_array_keep_the_arrays_spacing() {
+        let o = merged("allow = [\"claude\"]\n", "allow = [\"codex\", \"web\"]\n");
+        assert!(o.text.contains("allow = [\"claude\", \"codex\", \"web\"]"), "{}", o.text);
     }
 
     #[test]
