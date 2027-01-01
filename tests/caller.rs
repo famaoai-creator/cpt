@@ -177,6 +177,39 @@ fn a_sign_in_is_recorded_as_ended_and_a_session_without_its_end_as_aborted() {
     assert!(String::from_utf8_lossy(&own.stdout).starts_with("cpt run"), "{own:?}");
 }
 
+/// A sign-in does not wait for the look at the compartment's files (gigabytes, with build
+/// output): no session starts that could write there. With another compartment's
+/// information carried in, the look is kept: the sweep settles that launch against it, and
+/// without it every later launch would stop.
+#[cfg(unix)]
+#[test]
+fn a_sign_in_looks_at_no_files_unless_it_carries_information_in() {
+    let t = T::new();
+    let agent = t.state.join("agent.sh");
+    tree::program(&agent, "#!/bin/sh\nexit 0\n");
+    fs::create_dir_all(t.root.join("a")).unwrap();
+    fs::write(t.root.join("a/.label.toml"), "compartment = \"company-a\"\nallow = [\"claude\"]\n").unwrap();
+    fs::write(t.root.join(cpt::AGREEMENTS_FILE), "[[agreement]]\nid = \"nda\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"share/company-b\"\n")
+        .unwrap();
+    // The snapshots there after a launch; the next launch's sweep takes those of ended ones.
+    let looks = |args: &[&str]| {
+        let out = t.command(args).env("CPT_CLAUDE", &agent).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let Ok(dir) = fs::read_dir(t.state.join("snapshots")) else { return 0 };
+        dir.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count()
+    };
+    assert_eq!(looks(&["run", "--", "auth", "login"]), 0, "a sign-in");
+    assert_eq!(looks(&["run", "--", "a prompt"]), 1, "a session");
+    assert_eq!(looks(&["run", "--carries", "company-a:nda", "--", "auth", "status"]), 1, "a sign-in that carries information in");
+    // Settled and ended, so the compartment goes on. (The one snapshot is that launch's: kept
+    // a while once other information came in, so that a crash can settle it again.)
+    assert_eq!(looks(&["run", "--", "auth", "status"]), 1);
+    let listed = t.command(&["sessions"]).output().unwrap();
+    let v: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let how: Vec<&str> = v["items"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
+    assert_eq!(how, ["ended", "aborted", "ended", "ended"], "{v}");
+}
+
 #[test]
 fn require_operator_refuses_a_session_with_kind_people_only() {
     let t = T::new();
