@@ -301,14 +301,6 @@ fn text_to_propose(root: &Path, id: &str, v: &serde_json::Value) -> Result<Strin
     Err(format!("the edit conflicts with the label as it is, so it is not proposed: {}", at.join("; ")).into())
 }
 
-/// Say what was proposed, now that it waits in the person's queue.
-fn proposed(root: &Path, state: &Path, p: &cpt::proposal::Proposal) -> Result<ExitCode, CptError> {
-    cpt::queue::sync(root, state, cpt::clock::now_unix())?;
-    print_json("cpt.proposal/1", &serde_json::to_value(p).map_err(|e| e.to_string())?);
-    cpt::diag::note("proposal", format!("proposed as {}: it waits in cpt queue for the person's apply or reject", p.id));
-    Ok(ExitCode::SUCCESS)
-}
-
 /// `cpt label ...`.
 pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
@@ -405,7 +397,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 &proposer(env_session.as_deref()),
                 cpt::clock::now_unix(),
             )?;
-            proposed(&root, &state, &p)
+            proposed(&root, &state, &narrowed_by_rule(&root, &state, p, env_session.as_deref()))
         }
         ["label", "set", id] => {
             let root = root_of(None, &cwd)?;

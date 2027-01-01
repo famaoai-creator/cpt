@@ -1,5 +1,6 @@
 //! `cpt label frame`: a compartment's frame is proposed by a program, read and set by the
-//! person alone, and marks the changes of the label that wait on them. It applies nothing.
+//! person alone, and marks the changes of the label that wait on them. Inside it, a live rule of
+//! the person's applies a proposed change that only narrows, and nothing else.
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -270,7 +271,7 @@ fn a_rule_in_the_shadow_is_compared_with_the_persons_answer_and_decides_nothing(
     let policy = t.t.config.join("autonomy.toml");
     tree::w(&policy, &rule("live"));
     let (ok, _, all) = t.cpt(true, &["autonomy", "show"], None);
-    assert!(!ok && all.contains("in the shadow only so far"), "{all}");
+    assert!(!ok && all.contains("rule for frame-widen is in the shadow only so far"), "{all}");
     tree::w(&policy, &rule("shadow"));
 
     let kept = || -> Vec<Value> {
@@ -299,4 +300,142 @@ fn a_rule_in_the_shadow_is_compared_with_the_persons_answer_and_decides_nothing(
         }
         assert_eq!(kept(), want);
     }
+}
+
+const WIDE: &str = "compartment = \"company-a\"\nallow = [\"claude\", \"codex\", \"web\"]\n";
+
+/// A tree whose label is WIDE, with a frame and a live rule that narrows.
+fn ruled(more: &str) -> T {
+    let t = T::new();
+    t.t.write("a/.label.toml", WIDE);
+    t.set("allow = [\"example.com\"]");
+    rule(&t, more);
+    t
+}
+
+fn rule(t: &T, more: &str) {
+    let text = format!("owner = \"t\"\n[[rule]]\ndecision = \"label\"\ncompartment = \"company-a\"\nwhat = [\"frame-narrow\"]\nmode = \"live\"\n{more}");
+    tree::w(&t.t.config.join("autonomy.toml"), &text);
+}
+
+impl T {
+    fn label(&self) -> String {
+        fs::read_to_string(self.t.root.join("a/.label.toml")).unwrap()
+    }
+
+    /// Propose `edit` as a program; the proposal's state.
+    fn proposes(&self, mut edit: Value) -> String {
+        edit["why"] = json!("not used");
+        let (ok, v, all) = self.cpt(false, &["label", "propose", "company-a"], Some(&edit));
+        assert!(ok, "{all}");
+        v["state"].as_str().unwrap().into()
+    }
+
+    fn open(&self) -> Vec<Value> {
+        self.cpt(true, &["queue", "list"], None).1["items"].as_array().unwrap().clone()
+    }
+}
+
+fn less(entry: &str) -> Value {
+    json!({ "remove": [{ "path": ["allow"], "entry": entry }] })
+}
+
+#[test]
+fn a_live_rule_narrows_the_label_at_once_and_the_person_is_told_and_may_have_it_back() {
+    let t = ruled("");
+    assert_eq!(t.proposes(less("web")), "applied");
+    assert_eq!(t.label(), WIDE.replace(", \"web\"", ""));
+    // What is in the queue informs: nothing waits on an answer.
+    let told = t.open();
+    let title = told[0]["title"].as_str().unwrap();
+    assert_eq!((told.len(), &told[0]["kind"]), (1, &json!("inform")), "{title}");
+    for shown in
+        ["policy:", "narrowed company-a's label", "asked (p2): not used", "- allow = [\"claude\", \"codex\", \"web\"]", "+ allow = [\"claude\", \"codex\"]"]
+    {
+        assert!(title.contains(shown), "{shown}: {title}");
+    }
+    let log = cpt::audit::read(&t.t.root, None, None).unwrap();
+    let changed = log.iter().rfind(|l| l["event"] == "label-changed").unwrap();
+    assert!(changed["by"].as_str().unwrap().starts_with("policy:"), "{changed}");
+
+    // Back is the person's to say, though the frame holds it; and once it is back, the rule does
+    // not take it away again.
+    assert_eq!(t.proposes(json!({ "merge": "allow = [\"web\"]" })), "proposed");
+    let back = t.open().into_iter().find(|q| q["kind"] != "inform").unwrap();
+    assert!(back["title"].as_str().unwrap().contains("GIVES BACK what you took away"), "{back}");
+    assert!(t.cpt(true, &["queue", "answer", back["id"].as_str().unwrap(), "apply"], None).0);
+    assert_eq!(t.label(), WIDE);
+    assert_eq!(t.proposes(less("web")), "proposed");
+    assert_eq!(t.label(), WIDE);
+}
+
+#[test]
+fn a_rule_leaves_to_the_person_what_does_not_only_narrow_or_cannot_be_taken_back() {
+    let t = ruled("");
+    let read_only = "[role.r]\nconnections = []\nwrite = []\nshell = false\ndevices = []\n";
+    for edit in [
+        json!({ "merge": "allow = [\"example.com\"]" }),
+        json!({ "merge": "until = \"2000-01-01\"\nend = \"close\"" }),
+        json!({ "merge": read_only }),
+        json!({ "text": format!("# {}\n{WIDE}", "x") }),
+        json!({ "text": WIDE.replace(", \"web\"", "") + "[talk]\nmessages = 1\n" }),
+    ] {
+        assert_eq!(t.proposes(edit.clone()), "proposed", "{edit}");
+        assert_eq!(t.label(), WIDE, "{edit}");
+    }
+}
+
+#[test]
+fn without_a_frame_a_hold_or_room_in_the_day_a_live_rule_narrows_nothing() {
+    // No frame.
+    let t = T::new();
+    t.t.write("a/.label.toml", WIDE);
+    rule(&t, "");
+    assert_eq!(t.proposes(less("web")), "proposed");
+    // A frame the person has not accepted.
+    let t = ruled("");
+    fs::write(t.file(), WIDE).unwrap();
+    assert_eq!(t.proposes(less("web")), "proposed");
+    // Held; then lifted, the same proposal is taken when it is made again.
+    let t = ruled("");
+    assert!(t.cpt(true, &["hold", "decision:label", "--reason", "look first"], None).0);
+    assert_eq!(t.proposes(less("web")), "proposed");
+    assert!(t.cpt(true, &["unhold", "decision:label"], None).0);
+    assert_eq!(t.proposes(less("web")), "applied");
+    // At most so many a day.
+    let t = ruled("daily = 1\n");
+    assert_eq!(t.proposes(less("web")), "applied");
+    assert_eq!(t.proposes(less("codex")), "proposed");
+    assert!(t.label().contains("codex"));
+}
+
+#[test]
+fn a_rule_does_not_answer_for_a_session_a_person_or_what_the_person_refused() {
+    let t = ruled("");
+    // From a session (here the library's side of its tool: the host asks no rule).
+    let text = WIDE.replace(", \"web\"", "");
+    let p = cpt::proposal::propose_label(&t.t.root, &t.t.state, "company-a", &text, "x", "agent:r1", 1).unwrap();
+    assert_eq!(p.state, cpt::proposal::State::Proposed);
+    let o = t.t.cpt("").args(["label", "propose", "company-a"]).env("CPT_SESSION", "company-a").stdin(input(&t, &less("web"))).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("\"proposed\""), "{o:?}");
+    let (ok, v, all) = t.cpt(true, &["label", "propose", "company-a"], Some(&json!({ "text": text, "why": "x" })));
+    assert!(ok && v["state"] == "proposed", "{all}");
+    assert_eq!(t.label(), WIDE);
+    let q = t.open()[0]["id"].as_str().unwrap().to_owned();
+    assert!(t.cpt(true, &["queue", "answer", &q, "reject"], None).0);
+    assert_eq!(t.proposes(less("web")), "proposed");
+    // Nor by naming a rule in the answer: it is judged again where it is applied.
+    let wider =
+        cpt::proposal::propose_label(&t.t.root, &t.t.state, "company-a", &WIDE.replace("\"web\"", "\"web\", \"example.com\""), "x", "program", 1).unwrap();
+    let said = cpt::proposal::decide(&t.t.root, &t.t.state, &t.t.config, &wider.id, "apply", "policy:r", &|_| true);
+    assert!(said.unwrap_err().contains("is the person's to apply"));
+    assert_eq!(t.label(), WIDE);
+}
+
+fn input(t: &T, v: &Value) -> fs::File {
+    let mut v = v.clone();
+    v["why"] = json!("x");
+    let file = t.t.base.join("in.json");
+    fs::write(&file, v.to_string()).unwrap();
+    fs::File::open(file).unwrap()
 }

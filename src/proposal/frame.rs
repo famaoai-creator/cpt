@@ -4,8 +4,8 @@
 //! and the frame, worked out here and not by who proposed it.
 //!
 //! Also here: what a rule in the shadow would say of a proposed change of the label
-//! ([`compare`]), beside what the person answers ([`compared`]). It is a record and applies
-//! nothing.
+//! ([`compare`]), beside what the person answers ([`compared`]): a record that applies
+//! nothing. And a live rule's answer, which applies one that only narrows ([`narrow_by_rule`]).
 use super::{add, changes, sha, shown_in_full, Proposal, What};
 use crate::frame;
 use serde_json::{json, Value};
@@ -89,23 +89,18 @@ fn subject(op: &str, id: &str) -> String {
 }
 
 /// Ask the person's rules what they would do with the proposed label `p`, and keep it: a change
-/// that only narrows (`frame-narrow`), or widens inside the frame (`frame-widen`). Anything
-/// else no rule is asked. What cannot be kept is said and stops nothing: the proposal stands.
+/// that only narrows (`frame-narrow`), or widens inside the frame (`frame-widen`), as
+/// [`frame::asked`] has it. Anything else no rule is asked. What cannot be kept is said and stops nothing: the proposal stands.
 pub(super) fn compare(root: &Path, state: &Path, p: &Proposal, before: &str, at: i64) {
-    use crate::autonomy::{consider, load, record, Ask, Considered, Mode, FRAME_NARROW, FRAME_WIDEN};
+    use crate::autonomy::{consider, load, record, Ask, Considered, Mode};
     let Some(config) = cpt_client::env::config_dir() else { return };
     let kept = || -> Result<(), String> {
-        let op = match frame::judge(&frame::of(root, &config, state, &p.compartment), before, &p.text) {
-            frame::Verdict::Narrows => FRAME_NARROW,
-            frame::Verdict::Inside => FRAME_WIDEN,
-            _ => return Ok(()),
-        };
+        let Some(op) = frame::asked(&frame::of(root, &config, state, &p.compartment), before, &p.text) else { return Ok(()) };
         let policy = load(&config)?;
         let subject = subject(op, &p.id);
         let ask = Ask { decision: "label", compartment: &p.compartment, subject: &subject, what: op, actor: Some("program"), ..Default::default() };
         match consider(state, &policy, &ask, at)? {
-            // No rule is live for these (src/autonomy/load.rs); one that were is not recorded as
-            // having decided.
+            // A live one is asked where it may apply the change ([`narrow_by_rule`]).
             Considered::Rule(r) if r.mode == Mode::Shadow => record(root, state, &policy, &ask, &r, at).map(|_| ()),
             _ => Ok(()),
         }
@@ -120,5 +115,64 @@ pub(super) fn compared(state: &Path, id: &str, applied: bool, by: &str) {
     for op in [crate::autonomy::FRAME_NARROW, crate::autonomy::FRAME_WIDEN] {
         // The change is made: a record that cannot be written does not undo it.
         let _ = crate::autonomy::person_decided(state, &["label"], &subject(op, id), if applied { op } else { "reject" }, by);
+    }
+}
+
+/// Apply the proposed label `p` on the word of a live `frame-narrow` rule, and tell the person in
+/// the queue what went and how to have it back. `None`: no live rule takes it, and it waits on
+/// the person. For a program outside every session: the host asks, and never for a session's or
+/// an external client's proposal, which is an AI that works there changing its own limits.
+///
+/// The rule's answer is recorded before the change, as everywhere; [`super::decide`] asks
+/// [`may_by_rule`] again under the proposals' lock, and the write narrows the very label the
+/// proposal was made against, or is refused.
+pub fn narrow_by_rule(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    p: &Proposal,
+    known: &dyn Fn(&str) -> bool,
+    at: i64,
+) -> Result<Option<Proposal>, crate::CptError> {
+    use crate::autonomy::{decide, load, Ask, Outcome, FRAME_NARROW};
+    if p.what != What::Label || p.state != super::State::Proposed {
+        return Ok(None);
+    }
+    let c = crate::CompartmentId::new(&p.compartment)?;
+    let before = crate::label::text_of(root, &p.compartment)?;
+    // The same label was answered before: the person said no to it, or had it put back since.
+    let again = |x: &Proposal| x.what == What::Label && x.tree == p.tree && x.compartment == p.compartment && x.text == p.text;
+    let answered = |x: &Proposal| matches!(x.state, super::State::Rejected | super::State::Applied);
+    if may_by_rule(root, config, state, p, &before).is_err() || super::stored(state)?.items.iter().any(|x| again(x) && answered(x)) {
+        return Ok(None);
+    }
+    let policy = load(config)?;
+    let subject = subject(FRAME_NARROW, &p.id);
+    let ask = Ask { decision: "label", compartment: &p.compartment, subject: &subject, what: FRAME_NARROW, actor: Some("program"), ..Default::default() };
+    let Outcome::Live { by, .. } = decide(root, state, &policy, &ask, at)? else { return Ok(None) };
+    super::decide(root, state, config, &p.id, "apply", &by, known)?;
+    let title = format!(
+        "{by} narrowed {}'s label, as {} asked ({}): {}. To have it back, have it proposed (it is asked of you) or use cpt label edit\n{}",
+        p.compartment,
+        p.by,
+        p.id,
+        p.why,
+        changes(&before, &p.text).join("\n")
+    );
+    // The change is made and in the audit log: a queue that cannot be written does not undo it.
+    let told = crate::queue::inform_once(root, state, &c, &subject, &title, at);
+    if let Err(e) = told {
+        crate::diag::note("proposal", format!("{} is applied, and the person is not told in the queue: {e}", p.id));
+    }
+    Ok(Some(Proposal { state: super::State::Applied, decided_by: Some(by), ..p.clone() }))
+}
+
+/// Whether a rule may apply the proposed label `p` to the label as it is (`before`).
+pub(super) fn may_by_rule(root: &Path, config: &Path, state: &Path, p: &Proposal, before: &str) -> Result<(), String> {
+    match frame::asked(&frame::of(root, config, state, &p.compartment), before, &p.text) {
+        Some(crate::autonomy::FRAME_NARROW) if sha(before) == p.base_sha256 => Ok(()),
+        _ => {
+            Err(format!("{} is the person's to apply: a label rule applies only a change that narrows the label inside its frame and can be taken back", p.id))
+        }
     }
 }

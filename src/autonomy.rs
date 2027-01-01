@@ -153,8 +153,9 @@ pub const OPT_IN: &[(&str, &str)] = &[
 /// person makes them live.
 pub const SAVE_SHADOW: &str = "save-shadow";
 /// `label`: what a rule would say of a proposed change that only narrows a label, and of one
-/// that widens it inside its frame ([`crate::frame`]). In the shadow only so far: compared with
-/// what the person answers, applied by nobody else.
+/// that widens it inside its frame ([`crate::frame::asked`]). A live rule applies the first
+/// ([`crate::proposal::narrow_by_rule`]); the second is in the shadow only so far: compared
+/// with what the person answers, applied by nobody else.
 pub const FRAME_NARROW: &str = "frame-narrow";
 pub const FRAME_WIDEN: &str = "frame-widen";
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of

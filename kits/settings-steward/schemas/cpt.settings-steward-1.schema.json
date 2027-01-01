@@ -16,12 +16,13 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["request", "proposal", "widens", "frame", "fewer"],
+        "required": ["request", "proposal", "widens", "frame", "fewer", "applied"],
         "properties": {
           "request": { "type": "string" },
           "proposal": { "type": "string", "description": "in cpt queue as proposal:<id>" },
           "widens": { "type": ["string", "null"], "description": "the first thing it widens (cpt label check)" },
           "frame": { "enum": ["narrows", "inside", "over", "taken", "none", "unusable"], "description": "how the whole label would stand against the frame the person set (cpt label check)" },
+          "applied": { "type": "boolean", "description": "a live frame-narrow rule applied it at once; false: it waits on the person" },
           "fewer": { "type": "boolean", "description": "the steward proposed fewer values than were asked for" }
         }
       }
@@ -35,8 +36,8 @@
       "description": "files in the folder that are no request, or may not be passed on"
     },
     "more": { "type": "boolean", "description": "more requests wait for the next run" },
-    "tally": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 }, "description": "every request so far by what became of it: asked, proposed (waits on the person), applied, rejected, ended, declined, failed. applied / (applied + rejected) is how often the person took a proposal as it was" },
-    "frames": { "type": "object", "additionalProperties": { "type": "object", "required": ["applied", "rejected"], "properties": { "applied": { "type": "integer" }, "rejected": { "type": "integer" } } }, "description": "what the person said of proposals, by how they stood to the frame when proposed: inside with many applied and none rejected is a frame that could have answered" }
+    "tally": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 }, "description": "every request so far by what became of it: asked, proposed (waits on the person), applied, rejected, ended, declined, failed. applied / (applied + rejected) is how often a proposal was taken as it was, by the person or a rule" },
+    "frames": { "type": "object", "additionalProperties": { "type": "object", "required": ["applied", "rejected"], "properties": { "applied": { "type": "integer" }, "rejected": { "type": "integer" } } }, "description": "what the person said of proposals (those a rule applied are not among them), by how they stood to the frame when proposed: inside with many applied and none rejected is a frame that could have answered" }
   },
   "$defs": { "told": { "type": "object", "required": ["request", "why"], "properties": { "request": { "type": "string" }, "why": { "type": "string" } } } }
 }

@@ -1,6 +1,6 @@
 # settings-steward
 
-業務の AI に足りない設定の変更案を、業務をしない別の AI（設定係）に作らせるキットです。案は人の列（`cpt queue`）に並び、**人が `apply` と答えたときだけ**設定が変わります。このキットは権限の決まりを何も変えません。
+業務の AI に足りない設定の変更案を、業務をしない別の AI（設定係）に作らせるキットです。案は人の列（`cpt queue`）に並び、**人が `apply` と答えたとき**に設定が変わります。例外は、人が規則を書いて任せた「狭めるだけの案」です（[下](#狭める案を自動で適用する)）。このキットは権限の決まりを何も変えません。
 
 | だれが | すること |
 |---|---|
@@ -80,7 +80,11 @@ python3 <config>/kits/settings-steward/bin/settings-steward.py --frame /absolute
 
 人の列には、いまのラベルから増えるもの（cpt が計算したもの）と、設定係の説明が並びます。人が `apply` と答えるまで、枠は決まりません。結果は [cpt.settings-steward-frame/1](schemas/cpt.settings-steward-frame-1.schema.json) です。`proposal` が null で `why` があれば、足すものが無いという答えです。`why` も null なら使える答えではなく、終了コードは1です。
 
-枠を決めても、**まだ何も自動では適用しません**。ふだんの実行の `proposed[].frame` に枠の中かどうかが、`frames` に枠の中と外それぞれの案へ人がどう答えたかが出ます。枠の中の案を人がいつも適用しているなら、その枠は合っています。あなたが外したものを戻す案は `taken` として分けて数えます。規則に任せたらどうなるかは、[影の規則](../../docs/reference/autonomy.md#frame)で比べられます。
+枠を決めただけでは、**何も自動では適用しません**。ふだんの実行の `proposed[].frame` に枠の中かどうかが、`frames` に枠の中と外それぞれの案へ人がどう答えたかが出ます。枠の中の案を人がいつも適用しているなら、その枠は合っています。あなたが外したものを戻す案は `taken` として分けて数えます。規則に任せたらどうなるかは、[影の規則](../../docs/reference/autonomy.md#frame)で比べられます。
+
+## 狭める案を自動で適用する
+
+枠を決めたうえで、`autonomy.toml` に [`frame-narrow` の live の規則](../../docs/reference/autonomy.md#frame-narrow)を書くと、設定係が出した狭めるだけの案を cpt がその場で適用し、人の列に知らせます。`proposed[].applied` が true です。`tally.applied` には数えますが、`frames`（人の答え）には数えません。広げる案は、枠の中でも人を待ちます。
 
 ## 検証
 
@@ -88,6 +92,7 @@ python3 <config>/kits/settings-steward/bin/settings-steward.py --frame /absolute
 cargo test -p cpt --test settings_steward_kit
 python3 docs/formal/projects/settings_steward.py
 python3 docs/formal/boundaries/settings_frame.py
+python3 docs/formal/boundaries/frame_narrow_by_rule.py
 ```
 
 考え方と次の段階は [設計の記録](../../docs/development/notes/settings-steward-concept.md) にあります。

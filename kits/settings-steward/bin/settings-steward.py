@@ -15,7 +15,8 @@ the access is checked and logged), the label as it is, and how often what kind o
 was refused (`cpt audit denials`: no names). What it may answer: for each request, to propose
 it, or fewer of its values, or to decline it, with one line why. This program, not the
 agent, writes the change from the request's own item, and puts it in the queue
-(`cpt label propose`) with the request beside it. Only the person's `apply` changes a label.
+(`cpt label propose`) with the request beside it. The person's `apply` changes a label, or
+cpt by a live `frame-narrow` rule of theirs, for a change that only narrows it.
 
 With `--frame` it has the steward draft the compartment's frame instead (`cpt label frame`):
 what its label may come to be without asking the person. The person reads what the frame adds
@@ -326,6 +327,10 @@ class Steward:
             # A run that died after proposing left it in the queue: that is this proposal.
             old = next((q for q in before if q.get("compartment") == self.owner and f"[{mark}]" in q.get("title", "")
                         and str(q.get("subject", "")).startswith("proposal:")), None)
+            if old is None and any(q.get("compartment") == self.owner and f"[{mark}]" in q.get("title", "")
+                                   and str(q.get("subject", "")).startswith("frame-narrow:") for q in before):
+                self.note(sha, state="applied", by_rule=True)  # cpt told the person it is made
+                continue
             if old is not None:
                 self.note(sha, state="proposed", proposal=old["subject"].split(":", 1)[1])
                 continue
@@ -342,8 +347,9 @@ class Steward:
                 self.note(sha, state="failed", why=f"cpt does not take it: {e.message}"[:300])
                 continue
             frame = held["frame"]["verdict"]
-            self.note(sha, state="proposed", proposal=p["id"], frame=frame)
-            made.append({"request": r["name"], "proposal": p["id"], "widens": held.get("widens"), "frame": frame, "fewer": r["value"] != r["request"]["value"]})
+            ruled = p["state"] == "applied"
+            self.note(sha, state="applied" if ruled else "proposed", proposal=p["id"], frame=frame, by_rule=ruled)
+            made.append({"applied": ruled, "request": r["name"], "proposal": p["id"], "widens": held.get("widens"), "frame": frame, "fewer": r["value"] != r["request"]["value"]})
         return made
 
     def recall(self):
@@ -399,7 +405,7 @@ class Steward:
         # have answered for them.
         frames = {}
         for r in self.known.values():
-            if r["state"] in ("applied", "rejected") and "frame" in r:
+            if r["state"] in ("applied", "rejected") and "frame" in r and not r.get("by_rule"):
                 said = frames.setdefault(r["frame"], {"applied": 0, "rejected": 0})
                 said[r["state"]] += 1
         mine = [self.known[s] for s in new]
