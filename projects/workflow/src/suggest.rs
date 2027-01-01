@@ -32,7 +32,7 @@ fn similarity(a: &BTreeSet<[char; 3]>, b: &BTreeSet<[char; 3]>) -> usize {
 
 fn recent(db: &dyn Db, scope: &str, compartment: &str, id: &str) -> Result<Vec<Value>> {
     Ok(db.query(
-        sql("SELECT DISTINCT a.work FROM attempts a JOIN plans p ON p.reference=a.reference
+        sql("SELECT DISTINCT a.work, length(a.work) AS work_length FROM attempts a JOIN plans p ON p.reference=a.reference
         WHERE a.compartment_path=?1 AND p.compartment=?2 AND a.work!=?3 AND a.phase='submitted'
         AND NOT EXISTS (SELECT 1 FROM plan_project j WHERE j.reference=a.reference)
         ORDER BY length(a.work) DESC, a.work DESC LIMIT 8"),

@@ -1427,7 +1427,11 @@ mod tests {
             let lookup = |w: &Work| accepted_role(&db, "/s", w, &target);
             assert!(lookup(&source).is_err());
             let hashes = json!({"0":"proof"}).to_string();
-            assert!(db.tx(&[st("UPDATE attempts SET phase='submitted', run='r1', fingerprints=?1", vec![json!(hashes)]).changed(1)]).unwrap().committed);
+            assert!(
+                db.tx(&[Statement::numbered("UPDATE attempts SET phase='submitted', run='r1', fingerprints=?1", vec![json!(hashes)]).changed(1)])
+                    .unwrap()
+                    .committed
+            );
             if project.is_some() {
                 assert!(lookup(&source).is_err());
                 continue;
