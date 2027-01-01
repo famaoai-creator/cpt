@@ -48,7 +48,7 @@ ureq = { version = "3", features = ["json"] }
 # The OS's credential stores: the macOS keychain and the Windows Credential Manager,
 # called directly (a value is never a program's argument). Linux: cpt's own file, opt-in.
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
-rpassword = "7"
+rpassword = "8"
 # Control packs and the gate as Cedar policies (forbid only), checked against cpt's schema.
 cedar-policy = "=4.15.0"
 # Proofs about those policies (cpt autonomy verify --prove): Cedar's symbolic compiler, with
