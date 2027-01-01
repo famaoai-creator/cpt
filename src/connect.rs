@@ -187,6 +187,9 @@ pub struct Connections {
     pub defs: BTreeMap<String, Kind>,
     /// Command connectors explicitly available for external, stateful reads.
     pub external_session: std::collections::BTreeSet<String>,
+    /// Seconds cpt's own call waits for a tool's answer, where a command connector says so
+    /// (`answer_within = "25m"`); else [`cpt_services::act::ANSWER_WAIT`].
+    pub answer_within: BTreeMap<String, u64>,
     /// Connectors that are the person's own (`personal = true`: a browser with the person's
     /// sign-ins, a device): only the personal compartment (`self`) may allow them; what they
     /// bring in is routed on from there.
@@ -397,6 +400,7 @@ impl Connections {
         let mut asked_by: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
         let mut personal = std::collections::BTreeSet::new();
         let mut external_session = std::collections::BTreeSet::new();
+        let mut answer_within = BTreeMap::new();
         let mut table = table;
         let mut reads = tool_patterns(&mut table, "reads")?;
         // Only where the hook answers for the person: a connector cpt starts has its bridge.
@@ -518,6 +522,22 @@ impl Connections {
                         }
                         _ => return Err(format!("connector '{name}': external_session is a boolean for command connectors").into()),
                     }
+                    if let Some(v) = t.remove("answer_within") {
+                        // A remote connector's answer passes the bridge, which has its own limit.
+                        if t.contains_key("url") {
+                            return Err(format!(
+                                "connector '{name}': answer_within is for command connectors; a url connector's exchange ends within 10 minutes"
+                            )
+                            .into());
+                        }
+                        let max = cpt_services::act::ANSWER_WITHIN_MAX;
+                        let secs = v.as_str().ok_or_else(|| "a time in quotes".to_owned()).and_then(cpt_client::duration);
+                        let secs = secs.ok().and_then(|s| u64::try_from(s).ok()).filter(|s| (1..=max).contains(s));
+                        let Some(secs) = secs else {
+                            return Err(format!("connector '{name}': answer_within is a time such as \"25m\", from 1s to {}h", max / 3600).into());
+                        };
+                        answer_within.insert(name.clone(), secs);
+                    }
                     match t.remove("personal") {
                         None | Some(toml::Value::Boolean(false)) => {}
                         Some(toml::Value::Boolean(true)) => {
@@ -574,7 +594,7 @@ impl Connections {
                 engine.generation_model = Some(Box::new(model));
             }
         }
-        Ok(Self { defs, personal, reads, effects, spend, asked_by, confirm, external_session, secret_help })
+        Ok(Self { defs, personal, reads, effects, spend, asked_by, confirm, external_session, answer_within, secret_help })
     }
 
     /// What `name` is, or `None` if nobody defines it.

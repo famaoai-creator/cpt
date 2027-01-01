@@ -59,6 +59,18 @@ fn inline_execution_requires_timeout_and_ended_launch() {
 }
 
 #[test]
+fn a_call_is_left_behind_only_after_the_time_recorded_with_it() {
+    let of = |within: u64| -> Fate { serde_json::from_value(json!({"status":"executing","at":0,"answer_within":within})).unwrap() };
+    // 600 for initialize, its own time for the answer, 300 of room.
+    for (within, over) in [(1, 901), (600, 1500), (1500, 2400), (7200, 8100)] {
+        assert!(!of(within).left(over, None, |_| true), "{within}: may still be under way");
+        assert!(of(within).left(over + 1, None, |_| true), "{within}");
+    }
+    // A number nobody could have declared does not keep a write from ever being told.
+    assert!(of(u64::MAX).left(8101, None, |_| true));
+}
+
+#[test]
 fn sync_reissues_changed_decisions_and_never_adopts_an_unbound_legacy_id() {
     let mut store: Store<String> = serde_json::from_value(json!({"next":2,"questions":[{
         "id":"q1","compartment":"b","kind":"decide","decision":"accept","subject":"work:b:w1",
