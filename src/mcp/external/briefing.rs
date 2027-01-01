@@ -28,6 +28,7 @@ pub(super) fn compact_option() -> Value {
 pub(super) fn filters() -> Value {
     json!({
         "query":{"type":"string","description":"Case-insensitive substring of goal or local id, up to 256 UTF-8 bytes.","maxLength":QUERY_BYTES},
+        "all_terms":{"type":"boolean","default":false,"description":"Require all 1–8 whitespace-separated query terms in the goal or local id, in any order."},
         "status":{"type":"string","enum":work::Standing::ALL.map(work::Standing::word)},
         "limit":{"type":"integer","minimum":1,"maximum":PAGE_MAX},
         "offset":{"type":"integer","minimum":0,"maximum":u32::MAX},
@@ -122,7 +123,8 @@ impl BriefingOrder {
 }
 
 struct Filter {
-    query: Option<String>,
+    terms: Vec<String>,
+    all_terms: bool,
     status: Option<work::Standing>,
     limit: usize,
     offset: usize,
@@ -140,6 +142,16 @@ impl Filter {
                 Ok(q.trim().to_lowercase())
             })
             .transpose()?;
+        let all_terms = args.get("all_terms").map(|v| v.as_bool().ok_or("all_terms must be boolean")).transpose()?.unwrap_or(false);
+        let terms = if all_terms {
+            let terms: Vec<_> = query.as_deref().unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+            if !(1..=8).contains(&terms.len()) {
+                return Err("all_terms requires 1 through 8 query terms".into());
+            }
+            terms
+        } else {
+            query.into_iter().collect()
+        };
         let status = args.get("status").map(|v| work::Standing::ALL.into_iter().find(|s| v == s.word()).ok_or("invalid work status")).transpose()?;
         let number = |key: &str| {
             args.get(key).map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).map(|n| n as usize).ok_or_else(|| format!("invalid {key}"))).transpose()
@@ -148,12 +160,20 @@ impl Filter {
         if limit.is_some_and(|n| !(1..=PAGE_MAX).contains(&n)) {
             return Err(format!("limit must be 1 through {PAGE_MAX}"));
         }
-        Ok(Self { query, status, limit: limit.unwrap_or(default_limit), offset: number("offset")?.unwrap_or(0) })
+        Ok(Self { terms, all_terms, status, limit: limit.unwrap_or(default_limit), offset: number("offset")?.unwrap_or(0) })
     }
 
     fn matches(&self, w: &work::Work) -> bool {
-        self.status.is_none_or(|s| w.standing().matches(s.word()))
-            && self.query.as_ref().is_none_or(|q| w.id.to_lowercase().contains(q) || w.goal.to_lowercase().contains(q))
+        self.status.is_none_or(|s| w.standing().matches(s.word())) && self.matches_text(&w.id, &w.goal)
+    }
+
+    fn matches_text(&self, id: &str, goal: &str) -> bool {
+        if self.terms.is_empty() {
+            return true;
+        }
+        let id = id.to_lowercase();
+        let goal = goal.to_lowercase();
+        self.terms.iter().all(|term| id.contains(term) || goal.contains(term))
     }
 }
 
@@ -200,7 +220,7 @@ impl ExternalServer {
             let mut error = recovery.details(None);
             if matches!(name, "work_list" | "briefing") {
                 let mut options = json!({"compact":true,"limit":args["limit"].as_u64().unwrap_or(5).min(5)});
-                for key in ["query", "status", "offset", "order", "since"] {
+                for key in ["query", "all_terms", "status", "offset", "order", "since"] {
                     if matches!(key, "order" | "since") && name != "briefing" {
                         continue;
                     }
@@ -280,10 +300,11 @@ impl ExternalServer {
         let index = crate::index::load(root)?;
         let selection = if let Some(id) = selected {
             Some((vec![id.to_owned()], 0))
-        } else if let Some(query) = &filter.query {
-            index.work_candidates(c.as_str(), query)?
-        } else {
+        } else if filter.terms.is_empty() {
             None
+        } else {
+            // A common term alone can exceed the replay threshold even for a unique match.
+            index.work_candidates(c.as_str(), |id, goal| filter.matches_text(id, goal))?
         };
         let skipped = selection.as_ref().map_or(0, |(_, n)| *n);
         let works = work::load_selected(&index, c, selection.as_ref().map(|(ids, _)| ids.as_slice()))?;
@@ -427,6 +448,25 @@ impl ExternalServer {
                 "inbox_count":inbox_count,"rework_count":rework_count,"act_attention_count":act_attention_count,
                 "pending_count":pending.len(),"pending_decisions":pending.iter().take(PREVIEW).map(|i|json!({"case":i.case,"issue":i.issue,"state":i.state,"title":cpt_client::clip(&i.title,200)})).collect::<Vec<_>>(),
                 "agenda_count":items.len(),"agenda":items.iter().take(PREVIEW).map(|i|json!({"id":i.id,"start":i.start,"title":i.title})).collect::<Vec<_>>()});
+            if filter.all_terms {
+                // One visible row is not necessarily the only candidate.
+                let (hint, mut actions) = match active.len() {
+                    0 if self.profile.allows("work_list") => ("check_work_list", vec![json!({"action":"work_list"})]),
+                    0 => ("rephrase_or_ask", vec![json!({"action":"rephrase"})]),
+                    _ if preview.is_empty() => ("reset_offset", vec![json!({"action":"reset_offset","offset":0})]),
+                    1 => ("inspect_resume", vec![json!({"action":"resume","id":preview[0]["id"]})]),
+                    _ if preview.len() == active.len() && !preview.iter().any(|row| row["goal_truncated"] == true) => {
+                        ("narrow_or_ask", vec![json!({"action":"select","ids":preview.iter().map(|row| &row["id"]).collect::<Vec<_>>()})])
+                    }
+                    _ => ("narrow_or_ask", vec![json!({"action":"narrow"})]),
+                };
+                if end < active.len() {
+                    actions.push(json!({"action":"next_page","offset":end}));
+                }
+                actions.push(json!({"action":"clarify"}));
+                out["search_hint"] = json!(hint);
+                out["search_actions"] = json!(actions);
+            }
             if let Some(cutoff) = since {
                 let mut reworked_entries: Vec<(i64, Value)> = Vec::new();
                 let index_for_rework = crate::index::load(root)?;

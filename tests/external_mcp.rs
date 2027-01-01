@@ -173,7 +173,8 @@ fn bridge2_tools_enforce_egress_provenance_and_role_and_audit() {
     let (ok, text) = call(&s, "do_plan", json!({ "what": "something", "lang": "en" }));
     assert!(ok, "{text}");
     let plan: Value = serde_json::from_str(&text).unwrap();
-    assert!(plan.get("stage").is_some(), "{plan}");
+    assert_eq!(plan["stage"], "choose");
+    assert!(plan["message"].as_str().unwrap().contains("work_list"), "{plan}");
 
     let (ok, text) = call(&s, "do_plan", json!({"what":"議事録に決定事項だけを英語でまとめて","file":"work/notes.md"}));
     assert!(ok, "{text}");
@@ -2575,6 +2576,10 @@ fn external_review_large_listing_explains_how_to_page() {
     let rows = work_reply(&s, "work_list", recovery["arguments"].clone());
     assert_eq!(rows.as_array().unwrap().len(), 5);
     assert_eq!(rows[0]["goal_truncated"], true);
+    let err = refusal(&s, "work_list", json!({"query":"gg g","all_terms":true}));
+    let retry = &err["recovery"]["arguments"];
+    assert_eq!(retry["all_terms"], true);
+    assert_eq!(work_reply(&s, "work_list", retry.clone()).as_array().unwrap().len(), 5);
 }
 
 #[test]
@@ -3812,4 +3817,142 @@ fn a_program_installs_skills_and_takes_entries_out_only_by_a_rule_that_names_it(
         let row = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).rfind(|l| l["event"] == event).unwrap();
         assert!(row["by"].as_str().unwrap().starts_with("policy:r-"), "{row}");
     }
+}
+
+#[test]
+fn work_search_combines_separated_terms_only_when_requested() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    for (i, goal) in ["CPTの利用調査", "調査結果をCPTで評価", "CPTの設定", "調査"].iter().enumerate() {
+        assert!(call(&s, "work_open", json!({"goal":goal,"artifacts":[format!("work/{i}.md")]})).0);
+    }
+    let mut args = json!({"query":"cpt　調査","compact":true,"limit":1});
+    assert_eq!(work_reply(&s, "briefing", args.clone())["active"], json!([]));
+    args["all_terms"] = json!(true);
+    let page = work_reply(&s, "briefing", args.clone());
+    assert_eq!(page["active"][0]["id"], "w2", "{page}");
+    assert_eq!(page["search_hint"], "narrow_or_ask");
+    assert_eq!(page["search_actions"], json!([{"action":"narrow"},{"action":"next_page","offset":1},{"action":"clarify"}]));
+    assert!(work_reply(&s, "briefing", json!({})).get("search_actions").is_none());
+    let none = json!({"query":"unknown","all_terms":true});
+    assert_eq!(work_reply(&s, "briefing", none.clone())["search_actions"][0]["action"], "work_list");
+    let minimal = cpt::mcp::ExternalServer::new(
+        cpt::external::TokenSource::Inline(token.clone()),
+        Some(t.config.clone()),
+        t.state.clone(),
+        cpt::external::Profile::Minimal,
+    );
+    let empty = work_reply(&minimal, "briefing", none);
+    assert_eq!(empty["search_hint"], "rephrase_or_ask");
+    assert_eq!(empty["search_actions"], json!([{"action":"rephrase"},{"action":"clarify"}]));
+    for (query, offset, hint) in
+        [("CPT 設定", 0, "inspect_resume"), ("CPT 設定", 1, "reset_offset"), ("CPT 調査", 2, "reset_offset"), ("CPT 新規", 0, "check_work_list")]
+    {
+        assert_eq!(work_reply(&s, "briefing", json!({"all_terms":true,"query":query,"offset":offset}))["search_hint"], hint);
+    }
+    let complete = work_reply(&s, "briefing", json!({"query":"CPT 調査","all_terms":true}));
+    assert_eq!(complete["search_actions"], json!([{"action":"select","ids":["w2","w1"]},{"action":"clarify"}]));
+    assert_eq!(page["next_offset"], 1);
+    args["offset"] = json!(1);
+    assert_eq!(work_reply(&s, "briefing", args)["active"][0]["id"], "w1");
+    let single = work_reply(&s, "briefing", json!({"query":"W1 調査","all_terms":true,"compact":true}));
+    assert_eq!(single["search_actions"], json!([{"action":"resume","id":"w1"},{"action":"clarify"}]));
+    assert_eq!(single["active_count"], 4);
+    assert_eq!(single["matched_count"], 1);
+    assert_eq!(single["active"][0]["id"], "w1");
+    let list = work_reply(&s, "work_list", json!({"query":"調査 cPt","all_terms":true}));
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(call(&s, "work_open", json!({"goal":format!("{} CPT 調査","a".repeat(400)),"asks":["ready?"]})).0);
+    let clipped = work_reply(&s, "briefing", json!({"query":"CPT 調査","all_terms":true,"compact":true}));
+    assert_eq!(clipped["active"][0]["goal_truncated"], true);
+    assert_eq!(clipped["search_actions"], json!([{"action":"narrow"},{"action":"clarify"}]));
+    for bad in [json!({"all_terms":true}), json!({"query":"a","all_terms":1}), json!({"query":"a b c d e f g h i","all_terms":true})] {
+        assert!(!call(&s, "briefing", bad).0);
+    }
+}
+
+#[test]
+fn improvement_loop_reuses_a_reviewed_search_lesson_after_handoff() {
+    use cpt::{
+        intake,
+        work::{self, Verdict},
+    };
+    let t = setup_tree();
+    let (kit, _) = cpt::kit::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/knowledge-factory")).unwrap();
+    t.label("dev", "dev", &format!("allow = [\"agy\", \"codex\"]\n{}", kit.request.label.unwrap()));
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let p = work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev.clone() };
+    let connect = |dest| {
+        let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, dest, None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+        server(&t, &token)
+    };
+    let first = connect("agy");
+    let path = "work/search.md";
+    assert!(call(&first, "work_open", json!({"goal":"CPTの調査を再開する検索の改善","artifacts":[path]})).0);
+    let base = json!({"query":"CPT 調査","compact":true});
+    assert_eq!(work_reply(&first, "briefing", base.clone())["matched_count"], 0);
+    let mut search = base;
+    search["all_terms"] = json!(true);
+    assert_eq!(work_reply(&first, "briefing", search.clone())["matched_count"], 1);
+    assert!(
+        call(&first, "work_checkpoint", json!({"id":"w1","checkpoint":{"reason":"literal search missed","tried":"all_terms","next":"verify ambiguity"}})).0
+    );
+    drop(first);
+    let second = connect("codex");
+    let found = work_reply(&second, "briefing", search.clone());
+    let resume = found["active"][0]["resume"]["arguments"].clone();
+    assert_eq!(work_reply(&second, "resume", resume.clone())["work"]["checkpoint"]["next"], "verify ambiguity");
+    let submit = || {
+        assert!(call(&second, "work_evidence", json!({"id":"w1","criterion":0,"note":"search replay"})).0);
+        assert!(call(&second, "work_deliver", json!({"id":"w1","note":"review search results"})).0);
+    };
+    assert!(call(&second, "work_write", json!({"path":path,"content":"literal 0, all_terms 1"})).0);
+    submit();
+    work::verdict(&p, "w1", Verdict::Rework, "test a second match", "person:test").unwrap();
+    let state = work_reply(&second, "resume", resume);
+    assert_eq!(state["work"]["rework_note"], "test a second match", "{state}");
+    assert!(call(&second, "work_open", json!({"goal":"CPTの利用調査を再開","artifacts":["work/usage.md"]})).0);
+    assert_eq!(work_reply(&second, "briefing", search.clone())["matched_count"], 2);
+    let lesson = "CPT 調査 利用";
+    search["query"] = json!(lesson);
+    let narrowed = work_reply(&second, "briefing", search.clone());
+    assert_eq!(narrowed["matched_count"], 1);
+    assert_eq!(narrowed["active"][0]["id"], "w2");
+    assert!(call(&second, "work_write", json!({"path":path,"append":true,"content":format!("; two matches, narrow to {lesson}")})).0);
+    submit();
+    work::verdict(&p, "w1", Verdict::Accept, "verified", "person:test").unwrap();
+
+    assert!(call(&second, "flag_knowledge", json!({"kind":"missing","target":"missing","what":"w1: ambiguous search","suggestion":lesson})).0);
+    let ctx = intake::Ctx { root: &t.root, state: &t.state, now: cpt::clock::now_unix(), force: true };
+    for _ in 0..2 {
+        intake::poll(&ctx, Some(&dev), &intake::SignIns).unwrap();
+    }
+    let works = work::load(&t.root, &dev).unwrap();
+    assert_eq!(works.len(), 3);
+    let curator = &works["w3"];
+    let flag = curator.goal.split_whitespace().find(|s| s.starts_with("inbox/flags/")).unwrap().trim_end_matches(',');
+    // Simulate the authorized curator and reviewer only in the disposable tree.
+    let text = std::fs::read_to_string(p.dir.join(flag)).unwrap();
+    let query = text.split_once("## Suggestion\n\n").unwrap().1.trim();
+    assert_eq!(query, lesson);
+    t.write("dev/knowledge/search.md", query);
+    let work::Criterion::Artifact(report) = &curator.criteria[0] else { panic!() };
+    tree::write(&p.dir, report.to_str().unwrap(), "checked search.md against w1");
+    work::evidence(&p, "w3", 0, "note checked", "curator").unwrap();
+    work::deliver(&p, "w3", "updated", "curator").unwrap();
+    work::verdict(&p, "w3", Verdict::Accept, "checked", "person:test").unwrap();
+    assert!(call(&second, "work_open", json!({"goal":"CPTの別の調査","artifacts":["work/other.md"]})).0);
+    let fresh = connect("agy");
+    assert_eq!(work_reply(&fresh, "briefing", json!({"query":"CPT 調査","all_terms":true}))["search_hint"], "narrow_or_ask");
+    let (ok, note) = call(&fresh, "read", json!({"path":"knowledge/search.md"}));
+    assert!(ok);
+    let learned = note.lines().last().unwrap();
+    assert_eq!(learned, lesson);
+    search["query"] = json!(learned);
+    let next = work_reply(&fresh, "briefing", search);
+    assert_eq!(next["matched_count"], 1, "{next}");
+    let next_work = work_reply(&fresh, "resume", next["active"][0]["resume"]["arguments"].clone());
+    assert_eq!(next_work["work"]["id"], "w2");
 }

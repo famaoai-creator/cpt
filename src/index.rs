@@ -85,6 +85,7 @@ const KEPT_OF_START: &[&str] = &[
     "ref",
     "peer_of",
     "protected_sha256",
+    "connection_profile_sha256",
     "key_sha256",
 ];
 /// What of a usage event the index keeps.
@@ -992,7 +993,7 @@ impl Index {
     /// Return a small replay set and the number of known active nonmatches.
     /// A group with multiple events always goes through the regular fold, so
     /// the metadata columns are only consulted for single-row groups.
-    pub(crate) fn work_candidates(&self, compartment: &str, query: &str) -> Result<Option<(Vec<String>, usize)>, String> {
+    pub(crate) fn work_candidates(&self, compartment: &str, matches_text: impl Fn(&str, &str) -> bool) -> Result<Option<(Vec<String>, usize)>, String> {
         let cutoff = self.lines();
         self.with(|c| {
             let mut s = c
@@ -1010,7 +1011,7 @@ impl Index {
                 if row.get::<_, i64>(1).map_err(sql)? == 1
                     && row.get_ref(2).map_err(sql)?.as_str() == Ok("open")
                     && row.get_ref(3).map_err(sql)?.as_str().is_ok_and(|by| !by.starts_with("matter:"))
-                    && row.get_ref(4).map_err(sql)?.as_str().is_ok_and(|goal| !id.to_lowercase().contains(query) && !goal.to_lowercase().contains(query))
+                    && row.get_ref(4).map_err(sql)?.as_str().is_ok_and(|goal| !matches_text(id, goal))
                 {
                     skipped += 1;
                 } else {

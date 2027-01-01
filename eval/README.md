@@ -357,3 +357,18 @@ python3 eval/solo-business-pilot.py target/debug --claude claude-sonnet-5-6   # 
 ```
 
 開業の期限、事業計画と資金繰り、見積、日程調整とオンライン会議の参加リンク、契約書の確認、受注、請求、支払いの承認と振込データ、経費、銀行の明細、入金の遅れ、年の締めと税の見込みまでを、`business-plan`・`solo-office`・`contract-review` と `projects/calendar`・`meeting`・`mail` を使って実バイナリで通します。口座を差し替える詐欺、承認前の振込、同じ明細の二重取り込みが止まることも確かめます。外部サービスには接続しません。録音・文字起こし・議事録は含みません（`meeting-pilot.py`）。`--claude` はこの機械でサインイン済みの `claude` を使い、費用がかかります。
+
+## 作業再開と改善の循環を再現する
+
+```sh
+cargo test --locked --test external_mcp improvement_loop
+cargo test --locked --test external_mcp work_search_combines
+```
+
+一時区画で外部 MCP を使い、検索の失敗を Work に記録し、別の接続で再開します。候補が増えた場合の確認を差し戻し、追加の語で対象を1件に絞って再提出します。受理後に flag_knowledge で知識の不足を伝え、knowledge-factory の取り込みを2回実行しても担当作業が1件だけ開くことを確認します。新しい接続でその知識を読み、再び2件ある候補から目的の Work を再開します。レビューと知識の編集はテスト内で模擬します。実モデルや実運用の権限は使いません。
+
+上記の Codex 試験の separated_terms では、100件から語順の異なる依頼を探します。full は連続一致で見つからず別の語で再検索する手順、compact は all_terms を使う手順です。両方とも軽量表示で同じ作業を再開します。単語を既に知っていて初回で一致する場合の短縮を保証する測定ではありません。
+
+selection_bytes は同じ合成 ID・件名から1件を選ぶまでの応答本文のバイト数です。CPT を使わず全件を JSON で渡す場合（plain）、手元で全語一致の1件に絞る場合（locally_filtered）、権限や予定も含む briefing の場合を比較します。再開、推論、品質や運用コストは含みません。
+
+負荷試験は `cargo test --locked --test external_work_load scale -- --ignored --nocapture --test-threads=1` で再現できます。combined はほぼ全件に共通する Draft と1件を特定する数字で検索し、100、1,000、10,000、20,000件の各段階で件数と ID を検査します。RSS は測定終了時のプロセス全体の値です。

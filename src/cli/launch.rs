@@ -136,9 +136,12 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 let files: Vec<_> = plan.files.iter().map(|(p, text)| json!({ "path": p, "text": text })).collect();
                 let skills: Vec<_> = plan.skills.iter().map(|s| json!({ "name": s.name, "from": s.from, "path": s.src, "sha256": s.sha256 })).collect();
                 let retained = plan.adapter.generated_skill_dir().map(|_| cpt::skills::retained(&plan.agent_home));
+                // Some adapters configure MCP internally and return no server map.
+                let session_knowledge_read = !plan.scoped_read_only && plan.mcp["mcpServers"].as_object().is_none_or(|servers| servers.contains_key("cpt"));
                 print_json(
                     "cpt.run-plan/1",
-                    &json!({ "retained_skills": retained, "session_knowledge_read": !plan.scoped_read_only, "agent": plan.agent, "llm": plan.llm, "model": plan.model, "effort": plan.effort,
+                    &json!({ "connection_profile_sha256": plan.connection_profile_sha256,
+                                    "retained_skills": retained, "session_knowledge_read": session_knowledge_read, "agent": plan.agent, "llm": plan.llm, "model": plan.model, "effort": plan.effort,
                                     "notes": plan.notes, "settings": plan.settings, "mcp": plan.mcp,
                                     "env": plan.env, "args": plan.args, "files": files, "skills": skills }),
                 );
@@ -261,6 +264,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             }
             let mut more = serde_json::Map::new();
             more.insert("agent".into(), json!(described.name));
+            more.insert("connection_profile_sha256".into(), json!(plan.connection_profile_sha256));
             more.insert("agent_home".into(), json!(plan.agent_home));
             if let Some(m) = &plan.model {
                 more.insert("model".into(), json!(m));
