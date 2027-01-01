@@ -72,6 +72,8 @@ which          work
 
 `cpt label edit <compartment> [--in <file>]` はラベルの変更を部分で書きます。標準入力または `--in` のファイル（最大 1 MiB）に `{"merge": TOML 断片, "remove": [{"path": [key, ...], "entry": ...}], "was": sha256}`（merge と remove の少なくとも一方）。マージは add-only・冪等で、すでにある値を上書きしません。断片が求めるのにラベルが違うことを言っている箇所は [cpt.label-edit/1](../schemas/cpt.label-edit-1.schema.json) の `conflicts` に返し、その分は人が解決します。書き込みはラベルのロックの内側でマージを計算するため、読んでからの変更を失いません。拡大の検査と監査は `label set` と同じです。
 
+`cpt label frame show <compartment>` は、人が決めたラベルの[枠](reference/autonomy.md#frame)を [cpt.label-frame/1](../schemas/cpt.label-frame-1.schema.json) で返します。`set` が false なら枠は働いていません。`cpt label frame propose <compartment>` は枠の案を [cpt.proposal/1](../schemas/cpt.proposal-1.schema.json)（`what` は `frame`）で人の列に出します。どちらもセッションの外から呼びます。`cpt label check` は、変更後のラベルが枠に収まるかを `frame.verdict` で返します。これは印で、適用してよいという意味ではありません。
+
 `cpt config put` のリクエスト ([cpt.config-put/1](../schemas/cpt.config-put-1.schema.json)) は、全文 (`text`) のほか、edit 形 (`merge`: TOML 断片、`remove`: キーや配列の要素) を受け付けます。`cpt label edit` と同じマージで、ファイルのロックの内側で計算します。
 
 プログラムが中核に渡す引数（`--` で始まるもの）も、コマンドごとにここで固定します。消すと使う側が壊れるからです。

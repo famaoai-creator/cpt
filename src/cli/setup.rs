@@ -285,6 +285,30 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
     }
 }
 
+/// The whole label text a proposal of compartment `id` is for: as given, or the edit form, which
+/// cpt merges into the label as it is (the proposer need not write it whole). A conflict is
+/// refused, not proposed: the person reading the change could not tell what was never merged.
+fn text_to_propose(root: &Path, id: &str, v: &serde_json::Value) -> Result<String, CptError> {
+    let (fragment, removals) = match edit_form(v)? {
+        EditForm::Text(text) => return Ok(text),
+        EditForm::Parts(fragment, removals) => (fragment, removals),
+    };
+    let (outcome, _) = cpt::label::edit_preview(root, id, fragment, &removals)?;
+    if outcome.conflicts.is_empty() {
+        return Ok(outcome.text);
+    }
+    let at: Vec<String> = outcome.conflicts.iter().map(|c| format!("{} (the label says {}, the fragment asks {})", c.path, c.existing, c.requested)).collect();
+    Err(format!("the edit conflicts with the label as it is, so it is not proposed: {}", at.join("; ")).into())
+}
+
+/// Say what was proposed, now that it waits in the person's queue.
+fn proposed(root: &Path, state: &Path, p: &cpt::proposal::Proposal) -> Result<ExitCode, CptError> {
+    cpt::queue::sync(root, state, cpt::clock::now_unix())?;
+    print_json("cpt.proposal/1", &serde_json::to_value(p).map_err(|e| e.to_string())?);
+    cpt::diag::note("proposal", format!("proposed as {}: it waits in cpt queue for the person's apply or reject", p.id));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `cpt label ...`.
 pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     // As `run` holds them, so the arms read as they did there.
@@ -311,34 +335,51 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             // Either the whole text as given, or the edit form computed against the label as
             // it is (what `cpt label edit` would write, read only): the answer adds the text
             // and what of the fragment it still would not say.
-            match edit_form(&v)? {
-                EditForm::Text(text) => {
-                    let r = cpt::label::check(&root, id, &text, &|n| c.kind(n).is_some());
-                    print_json(
-                        "cpt.label-check/1",
-                        &match r {
-                            Ok(w) => json!({ "compartment": id, "ok": true, "widens": w }),
-                            Err(e) => json!({ "compartment": id, "ok": false, "error": e.to_string() }),
-                        },
-                    );
-                }
+            let (text, mut out) = match edit_form(&v)? {
+                EditForm::Text(text) => (text, json!({})),
                 EditForm::Parts(fragment, removals) => {
                     let (outcome, before) = cpt::label::edit_preview(&root, id, fragment, &removals)?;
-                    let r = cpt::label::check(&root, id, &outcome.text, &|n| c.kind(n).is_some());
-                    print_json(
-                        "cpt.label-check/1",
-                        &match r {
-                            Ok(w) => {
-                                json!({ "compartment": id, "ok": true, "widens": w, "text": outcome.text, "conflicts": outcome.conflicts, "before_sha256": before })
-                            }
-                            Err(e) => {
-                                json!({ "compartment": id, "ok": false, "error": e.to_string(), "text": outcome.text, "conflicts": outcome.conflicts, "before_sha256": before })
-                            }
-                        },
-                    );
+                    let more = json!({ "text": outcome.text, "conflicts": outcome.conflicts, "before_sha256": before });
+                    (outcome.text, more)
+                }
+            };
+            out["compartment"] = json!(id);
+            match cpt::label::check(&root, id, &text, &|n| c.kind(n).is_some()) {
+                Ok(w) => {
+                    out["ok"] = json!(true);
+                    out["widens"] = json!(w);
+                    let before = cpt::label::text_of(&root, id)?;
+                    out["frame"] = json!(cpt::frame::judge(&cpt::frame::of(&config, &state_folder()?, id), &before, &text));
+                }
+                Err(e) => {
+                    out["ok"] = json!(false);
+                    out["error"] = json!(e.to_string());
                 }
             }
+            print_json("cpt.label-check/1", &out);
             Ok(ExitCode::SUCCESS)
+        }
+        // The frame of a compartment (see cpt::frame): what it says, and a proposal of one.
+        ["label", "frame", "show", id] => {
+            let root = root_of(None, &cwd)?;
+            operator_program("cpt label frame", env_session.as_deref())?;
+            print_json("cpt.label-frame/1", &cpt::frame::show(&root, &config_folder()?, &state_folder()?, id)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["label", "frame", "propose", id] => {
+            let root = root_of(None, &cwd)?;
+            operator_program("cpt label frame", env_session.as_deref())?;
+            let input = stdin_request("cpt label frame propose")?;
+            let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| {
+                format!("cpt label frame propose reads {{\"text\": ..., \"why\": ...}} or the edit form of the label ({{\"merge\": ..., \"remove\": [...], \"why\": ...}}): {e}")
+            })?;
+            let text = text_to_propose(&root, id, &v)?;
+            let (config, state) = (config_folder()?, state_folder()?);
+            let c = cpt::connect::Connections::load(&config)?;
+            let why = v["why"].as_str().unwrap_or_default();
+            let known = |n: &str| c.kind(n).is_some();
+            let p = cpt::proposal::propose_frame(&root, &config, &state, id, &text, why, &known, &proposer(None), cpt::clock::now_unix())?;
+            proposed(&root, &state, &p)
         }
         ["label", "propose", id] => {
             // A change of a label, for the person to apply with one word in the queue. A
@@ -354,24 +395,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 format!("cpt label propose reads {{\"text\": ..., \"why\": ...}} or the edit form ({{\"merge\": ..., \"remove\": [...], \"why\": ...}}): {e}")
             })?;
             let state = state_folder()?;
-            // The whole text as given, or the edit form: cpt computes the merged text (the
-            // proposer need not regenerate the label whole). A conflict is refused, not
-            // proposed: the person reviewing the diff could not tell what was never merged.
-            let text = match edit_form(&v)? {
-                EditForm::Text(text) => text,
-                EditForm::Parts(fragment, removals) => {
-                    let (outcome, _) = cpt::label::edit_preview(&root, id, fragment, &removals)?;
-                    if !outcome.conflicts.is_empty() {
-                        let at: Vec<String> = outcome
-                            .conflicts
-                            .iter()
-                            .map(|c| format!("{} (the label says {}, the fragment asks {})", c.path, c.existing, c.requested))
-                            .collect();
-                        return Err(format!("the edit conflicts with the label as it is, so it is not proposed: {}", at.join("; ")).into());
-                    }
-                    outcome.text
-                }
-            };
+            let text = text_to_propose(&root, id, &v)?;
             let p = cpt::proposal::propose_label(
                 &root,
                 &state,
@@ -381,10 +405,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 &proposer(env_session.as_deref()),
                 cpt::clock::now_unix(),
             )?;
-            cpt::queue::sync(&root, &state, cpt::clock::now_unix())?;
-            print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
-            cpt::diag::note("proposal", format!("proposed as {}: it waits in cpt queue for the person's apply or reject", p.id));
-            Ok(ExitCode::SUCCESS)
+            proposed(&root, &state, &p)
         }
         ["label", "set", id] => {
             let root = root_of(None, &cwd)?;

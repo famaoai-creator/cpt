@@ -37,7 +37,12 @@
 //! `define`, which a rule may take: so this proposal, unlike the others, is applied by the
 //! person or by a live `define` rule for that compartment (`cpt def apply`; the host asks the
 //! rule and passes its `policy:` name), never by a session.
+//!
+//! A **frame** (`<config>/controls/frames/<compartment>.toml`, see [`crate::frame`]) is proposed
+//! from outside sessions only (`cpt label frame propose`) and set by the person alone, as an
+//! extension grant is.
 mod def;
+mod frame;
 mod mcp_setup;
 mod rules;
 
@@ -49,6 +54,7 @@ use std::path::Path;
 
 use def::def_relative;
 pub use def::propose_def;
+pub use frame::propose_frame;
 pub use mcp_setup::propose_mcp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +70,8 @@ pub enum What {
     Def,
     /// An external MCP client grant and host setup.
     Mcp,
+    /// The whole new text of a compartment's frame (`<config>/controls/frames/<compartment>.toml`).
+    Frame,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +114,7 @@ impl Proposal {
             What::Ext => "ext",
             What::Def => "def",
             What::Mcp => "mcp",
+            What::Frame => "frame",
         }
     }
 
@@ -114,6 +123,9 @@ impl Proposal {
     pub fn decision(&self) -> &'static str {
         match self.what {
             What::Def => crate::defs::ACCESS,
+            // A file that says what rules may do: accepted as `cpt ext accept` does, by the
+            // person alone, and not asked on a channel.
+            What::Frame => "ext",
             _ => self.what_word(),
         }
     }
@@ -201,6 +213,7 @@ fn add(
         let waiting_cap = match what {
             What::Ext => Some((MAX_EXT_WAITING, "extension grants")),
             What::Mcp => Some((MAX_MCP_WAITING, "external MCP setups")),
+            What::Frame => Some((MAX_FRAME_WAITING, "frames")),
             _ => None,
         };
         if let Some((cap, kind)) = waiting_cap {
@@ -384,6 +397,8 @@ pub const MAX_EXT_BYTES: usize = 16 << 10;
 pub const MAX_EXT_WAITING: usize = 3;
 /// At most this many external MCP setups of one compartment wait on the person at once.
 pub const MAX_MCP_WAITING: usize = 3;
+/// At most this many frames of one compartment wait on the person at once.
+pub const MAX_FRAME_WAITING: usize = 3;
 
 fn ext_relative(name: &str) -> String {
     format!("{}/{name}.toml", crate::store::EXT_DIR)
@@ -529,6 +544,7 @@ fn proposal_event(root: &Path, p: &Proposal) -> Result<Value, String> {
             }
             What::Policy => crate::autonomy::POLICY_FILE.into(),
             What::Mcp => "external-mcp".into(),
+            What::Frame => crate::frame::relative(&p.compartment).into(),
             What::Ext => unreachable!("extension grants are handled above"),
         };
     }
@@ -561,11 +577,11 @@ pub fn waiting(state: &Path) -> Result<Vec<Proposal>, String> {
 }
 
 /// What the person reads in the queue: what changes, who asks, why.
-pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
+pub fn title(root: &Path, config: &Path, state: &Path, p: &Proposal) -> String {
     let name = p.ext.as_deref().unwrap_or_default();
     let before = match p.what {
         What::Label => label_dir(root, &p.compartment).ok().and_then(|d| crate::label::read_text(&d).ok()),
-        What::Policy | What::Mcp => None,
+        What::Policy | What::Mcp | What::Frame => None,
         What::Ext => Some(fs::read_to_string(config.join(ext_relative(name))).unwrap_or_default()),
         // None: the definition cannot be read now (a proposal that cannot be applied).
         What::Def => crate::defs::check(&p.text).ok().and_then(|h| {
@@ -574,7 +590,9 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
             Some(before.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
         }),
     };
+    let mut framed = (p.what == What::Frame).then(|| frame::shown(root, config, p));
     let mut lines = match (p.what, &before) {
+        (What::Frame, _) => framed.as_mut().map(|f| std::mem::take(&mut f.1)).unwrap_or_default(),
         (What::Def, Some(b)) => cpt_services::proposal::definition_changes(b, &p.text),
         (What::Label | What::Ext, Some(b)) => changes(b, &p.text),
         (What::Def, None) => vec!["(the definition cannot be read now: the proposal cannot be applied)".into()],
@@ -589,10 +607,14 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
         lines.push(format!("… and {more} more lines (the file changed since: reject it)"));
     }
     let head = match p.what {
-        What::Label => match before.as_deref().and_then(|b| crate::label::widens(b, &p.text)) {
-            Some(what) => format!("change {}'s label — it WIDENS {what}", p.compartment),
-            None => format!("change {}'s label (narrows it)", p.compartment),
-        },
+        What::Label => {
+            let label = before.as_deref().unwrap_or_default();
+            let mark = crate::frame::mark(&crate::frame::judge(&crate::frame::of(config, state, &p.compartment), label, &p.text));
+            match before.as_deref().and_then(|b| crate::label::widens(b, &p.text)) {
+                Some(what) => format!("change {}'s label — it WIDENS {what}{mark}", p.compartment),
+                None => format!("change {}'s label (narrows it){mark}", p.compartment),
+            }
+        }
         What::Policy => format!("add to your policy ({})", config.join(crate::autonomy::POLICY_FILE).display()),
         What::Ext => format!(
             "{} the extension grant {} for {} and accept it (sha256 {}): yours alone, at the terminal",
@@ -606,6 +628,7 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
             let verb = if p.base_sha256.is_empty() { "add" } else { "change" };
             format!("{verb} {}'s definition {kind} '{name}' (every session of {} reads it)", p.compartment, p.compartment)
         }
+        What::Frame => framed.map(|f| f.0).unwrap_or_default(),
         What::Mcp => format!("set up external MCP access for {}: yours alone, at the terminal or console", p.compartment),
     };
     let named = if p.what == What::Ext { paths_in(&settings_of(&p.text), host_program) } else { Named::default() };
@@ -772,6 +795,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                 What::Policy => Some("a rule of the policy".to_owned()),
                 What::Ext => Some("an extension grant".to_owned()),
                 What::Mcp => Some("an external MCP grant".to_owned()),
+                What::Frame => Some("a frame".to_owned()),
                 // Narrow: it gives no access; the filters look at it before it is written.
                 What::Def => None,
                 What::Label => {
@@ -832,6 +856,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                     json!({ "proposal": id, "extension": name, "file": path, "sha256": h, "accepted": true })
                 }
                 What::Mcp => mcp_setup::apply_mcp(&p, root, state, config, by, &p.id)?,
+                What::Frame => frame::apply(&p, root, config, state, by)?,
                 What::Def => {
                     let c = CompartmentId::new(&p.compartment)?;
                     let (_, file) = def_relative(root, &p)?;

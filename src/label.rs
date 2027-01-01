@@ -534,6 +534,12 @@ fn holds(cid: &CompartmentId, before: &str, text: &str, known: &dyn Fn(&str) -> 
     Ok(l)
 }
 
+/// Compartment `id`'s label as it is now.
+pub fn text_of(root: &std::path::Path, id: &str) -> Result<String, crate::CptError> {
+    let (_, dir) = compartment(root, id)?;
+    Ok(read_text(&dir).map_err(unread(&dir))?)
+}
+
 /// Read only (`cpt label check`): would `text` hold as `id`'s label, and what would it
 /// widen (`None`: it widens nothing)? `set` decides the same way.
 pub fn check(root: &std::path::Path, id: &str, text: &str, known: &dyn Fn(&str) -> bool) -> Result<Option<String>, crate::CptError> {

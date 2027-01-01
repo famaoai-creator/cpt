@@ -383,6 +383,11 @@ pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Re
     check_accepted_file(&accepted_manifest(state), relative, expected)
 }
 
+/// Whether the person accepted a file `relative`, as it is or as it was.
+pub fn knows_file(state: &Path, relative: &str) -> bool {
+    accepted_manifest(state)["files"][relative].is_string()
+}
+
 fn check_accepted_file(manifest: &Value, relative: &str, expected: &str) -> Result<(), crate::CptError> {
     if manifest["files"][relative].as_str() != Some(expected) {
         return Err(crate::CptError::refused(format!("{relative}: manifest is pending approval; run cpt ext accept from an operator terminal")));
@@ -448,8 +453,10 @@ fn compare_files(root: Option<&Path>, config: &Path, state: &Path, record_change
                     at: None,
                 });
             }
-            // A solver controls proof verdicts and must be explicitly accepted by the operator.
-            let added = now.remove(crate::analyze::SOLVERS_FILE).map(|_| crate::analyze::SOLVERS_FILE.into()).into_iter().collect::<Vec<_>>();
+            // A solver controls proof verdicts, and a frame says what need not be asked: each
+            // must be explicitly accepted by the operator.
+            let added: Vec<String> = now.keys().filter(|f| *f == crate::analyze::SOLVERS_FILE || crate::frame::compartment_of(f).is_some()).cloned().collect();
+            now.retain(|f, _| !added.contains(f));
             record(root, config, state, &now, "first use")?;
             return Ok(Standing { fingerprint, accepted: added.is_empty(), added, changed: vec![], removed: vec![], by: Some("first use".into()), at: None });
         }
@@ -735,6 +742,7 @@ pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
         _ => match file.strip_prefix(&format!("{}/", crate::store::EXT_DIR)).and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) {
             Some(name) => crate::store::parse_registration(name, text.as_bytes(), file.into()).map(|_| ()),
             None if file.starts_with("controls/") && file.ends_with(".cedar") => crate::cedar::Forbids::parse(crate::cedar::Kind::Pack, text, file).map(|_| ()),
+            None if crate::frame::compartment_of(file).is_some() => crate::frame::check(crate::frame::compartment_of(file).unwrap_or_default(), text),
             None if file.ends_with(".toml") => toml::from_str::<toml::Table>(text).map(|_| ()).map_err(|e| e.to_string()),
             None if file.ends_with(".json") => serde_json::from_str::<Value>(text).map(|_| ()).map_err(|e| e.to_string()),
             None => Ok(()),

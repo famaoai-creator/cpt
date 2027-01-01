@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.label-frame/1",
+  "title": "cpt label frame show result",
+  "description": "Read only: a compartment's frame, the most its label may come to be without asking the person. Written as a label in <config>/controls/frames/<compartment>.toml; the person alone accepts it. Nothing is applied on it: it marks proposals. Read by kits/settings-steward.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "file", "set", "error", "text", "beyond", "past"],
+  "properties": {
+    "schema": { "const": "cpt.label-frame/1" },
+    "compartment": { "type": "string" },
+    "file": { "type": "string", "description": "in cpt's config folder" },
+    "set": { "type": "boolean", "description": "there is one and it counts" },
+    "error": { "type": ["string", "null"], "description": "why the one that is there does not count" },
+    "text": { "type": ["string", "null"], "description": "the frame, when it counts" },
+    "beyond": { "type": "array", "items": { "type": "string" }, "description": "what it says otherwise than the label as it is: - a line of the label, + a line of the frame" },
+    "past": { "type": ["string", "null"], "description": "what of the label as it is the frame does not hold (the person widened it since)" }
+  }
+}

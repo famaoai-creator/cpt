@@ -29,8 +29,8 @@ checked: 2027-01-01
 
 | 項目 | いまの状態と次にすること | 出典 |
 |---|---|---|
-| 設定を任せる枠と、その判定 | 設定係が案を作る段階まである。枠の置き場所（統制パックか）を決め、変更後の全体を枠と比べる判定を1つの関数にし、モデルで確かめる。枠の案は AI が作り、人が文で決める。最初は枠を超える案に印を付けるだけにする | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md) |
-| 枠の中の設定の変更を任せる | 枠の後。確認係、変更ごとの期限、影モードでの比較を足し、狭める変更から順に任せる。規則を有効にすることも枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md) |
+| 枠をラベルの外へ広げる | ラベルの枠と、案への印まである。委任の規則、金額と回数、期限の長さにも、変更後の全体に対する上限を書けるようにする。規則を任せる前に要る | [記録](notes/settings-steward-concept.md)、[決定](decisions/frame-written-as-a-label.md) |
+| 枠の中の設定の変更を任せる | ラベルの枠の判定はある。人がラベルから外したものを戻してよいかを決め、確認係、変更ごとの期限、影モードでの比較を足し、狭める変更から順に任せる。規則を有効にすることも枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md) |
 | 人への質問と取り込みの運用を測る | 合成した案件でしか試していない。同種の実案件で、初稿までの時間、人の回答回数、差し戻し、期限超過を比べる。 | [note](notes/actor-delegation-concept.md) |
 | コンパートメントをまたぐ案件（v2） | 未実装。A 社の案件が契約に沿った封筒を出し、B 社が受信箱で受けて自分の案件を開く形で設計する。 | [note](notes/case-draft.md) |
 | キュレーターの定期点検と直す順番 | 退役の候補を報告する手順は skill にあるが、レシピ `curate` は旗が来たときしか開かない。定期に開く入口と、計測で順番を決める手順を足す。 | [note](notes/knowledge-factory-plan.md) |

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.settings-steward-frame/1",
+  "title": "A draft of a compartment's frame by the settings steward",
+  "description": "Written by kits/settings-steward/bin/settings-steward.py --frame: the frame it put in the person's queue, or that the steward would add nothing.",
+  "x-owner": "kits/settings-steward",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "steward", "run", "proposal", "added", "why"],
+  "properties": {
+    "schema": { "const": "cpt.settings-steward-frame/1" },
+    "compartment": { "type": "string", "description": "the compartment served" },
+    "steward": { "type": "string", "description": "the steward's own compartment" },
+    "run": { "type": ["string", "null"] },
+    "proposal": { "type": ["string", "null"], "description": "in cpt queue as proposal:<id>; null: nothing was proposed" },
+    "added": {
+      "type": "array",
+      "items": { "type": "object", "required": ["item", "value"], "properties": { "item": { "type": "string" }, "value": {} } },
+      "description": "what the frame holds beyond the label as it is"
+    },
+    "why": { "type": ["string", "null"], "description": "the steward's words; null: its answer was not one to use" }
+  }
+}

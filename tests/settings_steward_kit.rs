@@ -69,10 +69,10 @@ impl T {
         text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
-    fn command(&self) -> Command {
+    fn command(&self, options: &[&str]) -> Command {
         let mut c = Command::new("python3");
         tree::without_cpt_env(&mut c);
-        c.arg("-B").arg(kit_dir().join("bin/settings-steward.py")).arg(env!("CARGO_BIN_EXE_cpt")).arg(self.t.root.join("s"));
+        c.arg("-B").arg(kit_dir().join("bin/settings-steward.py")).args(options).arg(env!("CARGO_BIN_EXE_cpt")).arg(self.t.root.join("s"));
         let path = std::env::join_paths(std::iter::once(self.t.base.join("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
         c.current_dir(&self.t.root).env("PATH", path).env("HOME", &self.t.base);
         c.env("CPT_CONFIG_DIR", &self.t.config).env("CPT_STATE_DIR", &self.t.state).stdin(Stdio::null());
@@ -81,7 +81,11 @@ impl T {
 
     /// One run: its exit code, its answer and all it printed.
     fn run(&self) -> (Option<i32>, Value, String) {
-        let o = self.command().output().unwrap();
+        self.run_with(&[])
+    }
+
+    fn run_with(&self, options: &[&str]) -> (Option<i32>, Value, String) {
+        let o = self.command(options).output().unwrap();
         let out = String::from_utf8_lossy(&o.stdout).into_owned();
         (o.status.code(), serde_json::from_str(&out).unwrap_or(Value::Null), format!("{out}{}", String::from_utf8_lossy(&o.stderr)))
     }
@@ -229,6 +233,65 @@ fn from_the_stewards_compartment_only_the_requests_can_be_read() {
 }
 
 #[test]
+fn the_steward_drafts_a_frame_that_the_person_sets_and_its_proposals_are_marked_by_it() {
+    let t = T::new();
+    let id = t.request("web", &add(&["web"]));
+    t.answer(&json!({ "answers": [propose(&id, json!(["web"]))] }));
+    assert_eq!(t.run().1["proposed"][0]["frame"], "none");
+    let q = t.queue()[0]["id"].as_str().unwrap().to_owned();
+    assert!(t.cpt("", &["queue", "answer", &q, "reject"]).0);
+
+    // An answer that is not a draft as asked proposes nothing, whole.
+    let codex = json!({ "item": "allow", "value": ["codex"] });
+    for bad in [
+        json!("set it"),
+        json!({ "add": [codex], "why": "" }),
+        json!({ "add": [codex, { "item": "compartment", "value": "company-b" }], "why": "x" }),
+        json!({ "add": [codex, codex], "why": "x" }),
+        json!({ "add": [{ "item": "allow = []\nallow", "value": ["codex"] }], "why": "x" }),
+    ] {
+        t.answer(&bad);
+        let (code, v, all) = t.run_with(&["--frame"]);
+        assert_eq!((code, &v["proposal"], t.queue().len()), (Some(1), &Value::Null, 0), "{bad}: {all}");
+    }
+    t.answer(&json!({ "add": [], "why": "足すものはありません" }));
+    let (code, v, all) = t.run_with(&["--frame"]);
+    assert_eq!((code, &v["proposal"], t.queue().len()), (Some(0), &Value::Null, 0), "{all}");
+
+    t.answer(&json!({ "add": [codex, { "item": "talk.messages", "value": 3 }], "why": "確かめる AI を足せるようになります" }));
+    let (code, v, all) = t.run_with(&["--frame"]);
+    assert_eq!((code, v["added"].as_array().map(Vec::len)), (Some(0), Some(2)), "{all}");
+    // It saw what was asked before and what the person said, not the reason an AI gave.
+    let asked = t.asked().pop().unwrap();
+    assert!(asked.contains("\"became\": \"rejected\"") && asked.contains("\"web\""), "{asked}");
+    assert!(!asked.contains("second model") && !asked.contains("BUSINESS"), "{asked}");
+    let queue = t.queue();
+    let title = queue[0]["title"].as_str().unwrap();
+    for shown in ["set the frame of company-a", "設定係（AI）の言葉: 確かめる AI", "+ allow = [\"claude\", \"codex\"]"] {
+        assert!(title.contains(shown), "{shown}: {title}");
+    }
+    // One draft at a time, and nothing is set until the person does.
+    assert_eq!(t.run_with(&["--frame"]).0, Some(2));
+    assert_eq!(t.cpt("", &["label", "frame", "show", "company-a"]).1["set"], false);
+    let (ok, _, all) = t.cpt("", &["queue", "answer", queue[0]["id"].as_str().unwrap(), "apply"]);
+    assert!(ok, "{all}");
+
+    let (inside, over) = (t.request("codex", &add(&["codex"])), t.request("local", &add(&["example.com"])));
+    t.answer(&json!({ "answers": [propose(&inside, json!(["codex"])), propose(&over, json!(["example.com"]))] }));
+    let (_, v, all) = t.run();
+    let stands = |n: &str| v["proposed"].as_array().unwrap().iter().find(|p| p["request"] == n).unwrap_or_else(|| panic!("{n}: {all}"))["frame"].clone();
+    assert_eq!((stands("codex"), stands("local")), (json!("inside"), json!("over")));
+    // Inside or not, each waits on the person.
+    assert_eq!(t.label(), format!("compartment = \"company-a\"\n{SERVED}"));
+    for q in t.queue() {
+        let word = if q["title"].as_str().unwrap().contains("INSIDE the frame") { "apply" } else { "reject" };
+        assert!(t.cpt("", &["queue", "answer", q["id"].as_str().unwrap(), word]).0);
+    }
+    let want = json!({ "none": { "applied": 0, "rejected": 1 }, "inside": { "applied": 1, "rejected": 0 }, "over": { "applied": 0, "rejected": 1 } });
+    assert_eq!(t.run().1["frames"], want);
+}
+
+#[test]
 fn a_steward_that_could_reach_more_is_not_started() {
     let label = example("steward.label.toml");
     let agreement = example("agreement.toml");
@@ -280,6 +343,14 @@ fn a_steward_that_could_reach_more_is_not_started() {
             }),
         ),
         (
+            "is a steward's compartment itself",
+            Box::new(|t: &T| {
+                let served = agreement.replace("company-a-steward", "READER").replace("company-a", "company-b").replace("READER", "company-a");
+                let served = served.replace("id = \"", "id = \"b-");
+                t.t.label("b", "company-b", SERVED).write(cpt::AGREEMENTS_FILE, &format!("{agreement}\n{served}"));
+            }),
+        ),
+        (
             "does not allow the LLM claude",
             Box::new(|t: &T| {
                 t.t.label("a", "company-a", "allow = [\"codex\"]\n");
@@ -298,7 +369,7 @@ fn a_steward_that_could_reach_more_is_not_started() {
     // And never by a session.
     let t = T::new();
     t.request("one", &add(&["codex"]));
-    let o = t.command().env("CPT_SESSION", "company-a").output().unwrap();
+    let o = t.command(&[]).env("CPT_SESSION", "company-a").output().unwrap();
     assert!(!o.status.success() && t.asked().is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
