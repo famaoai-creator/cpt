@@ -193,10 +193,34 @@ impl<'a> Detection<'a> {
                 crate::diag::warn("llms.adapter", format!("{why}; its detection signs are not used"));
                 continue;
             }
-            signs.extend(declared.into_iter().map(|sign| Declared { sign, wasm: wasm.clone() }));
+            // A module built from a built-in adapter declares the same signs. Each thing is
+            // found once, as the built-in adapter declares it.
+            let builtin: Vec<&Sign> = signs.iter().filter(|d: &&Declared| wasm.is_some() && d.wasm.is_none()).map(|d| &d.sign).collect();
+            let (known, own): (Vec<Sign>, Vec<Sign>) = declared.into_iter().partition(|s| builtin.iter().any(|b| b.name() == s.name()));
+            for sign in known.iter().filter(|s| !builtin.contains(s)) {
+                crate::diag::warn(
+                    "llms.adapter",
+                    format!(
+                        "adapter '{}' declares the sign '{}', a built-in adapter's name with another meaning: the built-in one is used; rename the module's",
+                        a.describe().name,
+                        sign.name()
+                    ),
+                );
+            }
+            signs.extend(own.into_iter().map(|sign| Declared { sign, wasm: wasm.clone() }));
         }
         signs.extend(detect::others().into_iter().map(|sign| Declared { sign, wasm: None }));
         Self { inventory, signs }
+    }
+
+    /// Whether `connection` is one that a sign of the module `wasm` suggests: what that sign
+    /// finds is the evidence for it, not that the module's program is here.
+    fn suggested(&self, wasm: &WasmRef, connection: &str) -> bool {
+        self.signs.iter().filter(|d| d.wasm.as_ref() == Some(wasm)).any(|d| match &d.sign {
+            Sign::Program { .. } => false,
+            Sign::Env { name, .. } => connection == name,
+            Sign::Profiles { name, .. } | Sign::Server { name, .. } => connection.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with('-')),
+        })
     }
 
     /// Agent programs the adapters and their signs name.
@@ -209,6 +233,7 @@ impl<'a> Detection<'a> {
             allow_name: Option<String>,
             defined_wasm: Option<WasmRef>,
             adapter: Option<crate::adapter::Handle>,
+            note: String,
         }
         let mut rows = Vec::new();
         for (i, a) in self.inventory.adapters.iter().enumerate() {
@@ -227,16 +252,17 @@ impl<'a> Detection<'a> {
                 );
                 continue;
             }
-            let (name, usable, allow_name) = if wasm.is_some() {
+            let (name, usable, allow_name, note) = if let Some(w) = &wasm {
                 let names = self.inventory.connection_names.get(i).map(Vec::as_slice).unwrap_or_default();
-                match names {
-                    [one] => (one.clone(), true, Some(one.clone())),
-                    _ => (d.name.clone(), false, None),
+                let own: Vec<&String> = names.iter().filter(|n| !self.suggested(w, n)).collect();
+                match own[..] {
+                    [one] => (one.clone(), true, Some(one.clone()), String::new()),
+                    _ => (d.name.clone(), false, None, format!("; used by the connections {}: allow the one you mean by its name", names.join(", "))),
                 }
             } else {
-                (d.name.clone(), true, Some(d.name.clone()))
+                (d.name.clone(), true, Some(d.name.clone()), String::new())
             };
-            rows.push(Row { name, program: d.program, probe: d.probe, usable, allow_name, defined_wasm: wasm, adapter: Some(a.clone()) });
+            rows.push(Row { name, program: d.program, probe: d.probe, usable, allow_name, defined_wasm: wasm, adapter: Some(a.clone()), note });
         }
         for declared in &self.signs {
             let Sign::Program { name, program, probe } = &declared.sign else { continue };
@@ -248,11 +274,14 @@ impl<'a> Detection<'a> {
                 allow_name: None,
                 defined_wasm: None,
                 adapter: None,
+                note: String::new(),
             });
         }
 
         let mut out: Vec<Found> = Vec::new();
         let mut seen: Vec<PathBuf> = Vec::new();
+        // Adapters may share a program: each is asked its version once.
+        let mut versions: std::collections::HashMap<(PathBuf, Vec<String>), Option<String>> = Default::default();
         for row in rows {
             if out.iter().any(|f| f.name == row.name) {
                 continue;
@@ -263,11 +292,16 @@ impl<'a> Detection<'a> {
             if let Some(a) = &row.adapter {
                 candidates.extend(crate::adapter::installed_at(&**a, Some(home)));
             }
-            let Some((bin, ver)) = candidates.iter().find_map(|b| version(b, &args, Duration::from_secs(5)).map(|v| (b.clone(), v))) else {
+            let Some((bin, ver)) = candidates.into_iter().find_map(|b| {
+                let asked = versions.entry((b.clone(), row.probe.clone())).or_insert_with(|| version(&b, &args, Duration::from_secs(5)));
+                asked.clone().map(|v| (b, v))
+            }) else {
                 continue;
             };
             let real = bin.canonicalize().unwrap_or_else(|_| bin.clone());
-            if seen.contains(&real) {
+            // The same program under another name is not told twice; a loaded adapter is, as
+            // its connection is another thing to allow.
+            if row.defined_wasm.is_none() && seen.contains(&real) {
                 continue;
             }
             seen.push(real);
@@ -275,7 +309,7 @@ impl<'a> Detection<'a> {
                 advertised_generation: Vec::new(),
                 name: row.name,
                 kind: Kind::AgentCli,
-                detail: format!("{} ({})", if ver.is_empty() { "available" } else { &ver }, bin.display()),
+                detail: format!("{} ({}){}", if ver.is_empty() { "available" } else { &ver }, bin.display(), row.note),
                 usable_by_cpt_run: row.usable,
                 connection: None,
                 allow_name: row.allow_name,
@@ -544,6 +578,23 @@ pub struct AdoptionPlan {
     pub skipped: Vec<(String, &'static str)>,
 }
 
+/// Whether every address `connection` writes in its settings and environment is this machine,
+/// and it writes one. That a server answers here says nothing of where a connection sends.
+fn stays_here(connection: &crate::connect::Kind) -> bool {
+    fn urls(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) if s.contains("://") => out.push(s.clone()),
+            serde_json::Value::Array(a) => a.iter().for_each(|v| urls(v, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|v| urls(v, out)),
+            _ => (),
+        }
+    }
+    let crate::connect::Kind::Llm { env, settings, .. } = connection else { return false };
+    let mut found: Vec<String> = env.values().filter(|v| v.contains("://")).cloned().collect();
+    settings.values().for_each(|v| urls(v, &mut found));
+    !found.is_empty() && found.iter().all(|u| cpt_adapter::endpoint::on_this_machine(u))
+}
+
 pub fn adoption(label: &crate::label::Label, connections: &crate::connect::Connections, found: &[Found]) -> AdoptionPlan {
     use crate::connect::{Connections, Kind as Connection};
     use crate::label::Adoption;
@@ -564,7 +615,9 @@ pub fn adoption(label: &crate::label::Label, connections: &crate::connect::Conne
             "already_allowed"
         } else if label.llms.adoption == Adoption::Manual {
             "manual"
-        } else if label.llms.adoption == Adoption::LocalOnly && f.kind != Kind::LocalServer {
+        } else if label.llms.adoption == Adoption::LocalOnly
+            && (f.kind != Kind::LocalServer || connections.defs.get(n).is_some_and(|actual| !stays_here(actual)))
+        {
             "not_local"
         } else if names.as_ref().is_some_and(|ns| !ns.contains(n)) {
             "outside_names"

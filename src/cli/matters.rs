@@ -868,7 +868,7 @@ pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 /// inbox), deliver the envelopes live rules decide, and post the questions that wait.
 pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt::autonomy::Policy) -> Result<serde_json::Value, CptError> {
     let scan = cpt::run::CompartmentScan::scan(root)?;
-    let compartments = cpt::intake::compartments_from_scan(&scan)?;
+    let compartments = cpt::intake::compartments_from_scan(&scan);
     flows_tick_in(root, config, state, policy, &compartments, &scan)
 }
 
@@ -945,7 +945,7 @@ pub(crate) fn flows_tick_in(
             }
         };
         let a = e.ask(&subject, matter.as_ref(), e.flags(state));
-        let Ok((dir, _)) = cpt::channel::channel_of_in(compartments, &e.compartment, &e.channel) else { continue };
+        let Ok((dir, _)) = cpt::channel::channel_of_in(root, compartments, &e.compartment, &e.channel) else { continue };
         // Held by a filter: the person's (cpt queue), before any rule is asked.
         if e.held(state).is_some() {
             continue;

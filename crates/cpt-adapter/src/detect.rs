@@ -51,6 +51,15 @@ pub enum Sign {
     Server { name: String, port: u16, path: String, detail: String, connection: String },
 }
 
+impl Sign {
+    /// What the sign is found as, or the start of it.
+    pub fn name(&self) -> &str {
+        match self {
+            Sign::Program { name, .. } | Sign::Env { name, .. } | Sign::Profiles { name, .. } | Sign::Server { name, .. } => name,
+        }
+    }
+}
+
 /// Fill `${key}` and `${key:-default}` in `text` with `value(key)` (the default, or
 /// nothing, when it has none).
 pub fn fill(text: &str, value: &dyn Fn(&str) -> Option<String>) -> String {

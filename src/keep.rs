@@ -79,7 +79,7 @@ pub fn apply(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String> 
 pub fn apply_in(root: &Path, state: &Path, now: i64, compartments: &[crate::intake::Compartment]) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
     // `[keep]` removes files, so the label that permits removal is read again here.
-    for co in crate::intake::active_now(compartments) {
+    for co in crate::intake::active_now(root, compartments) {
         let Some(k) = &co.label.keep else { continue };
         if let Some(limit) = secs(&k.inbox) {
             for (name, src) in &co.label.intake {

@@ -3,20 +3,29 @@
 Code: src/run.rs `CompartmentScan::scan`, src/intake.rs `compartment_here`,
 `compartments_from_scan`, `active_compartment_from_scan`, src/cli/autonomy.rs
 `autonomy_tick`, and the `_in` entry points of expiry, backups, flows, acts,
-matters, review and answer rules
+matters, review and answer rules; src/run.rs `reached_without_symlink`;
+src/intake.rs `broken_label`; src/queue.rs `sync_in`, `covers`
 Property: C (complete) a valid compartment is a candidate even in a hidden or
 deep folder; R (revalidated) a compartment closed, relabelled or removed after
-the scan, or replaced by a symlink, is not acted on from the scan's stale
+the scan, or replaced (it or a folder above it) by a symlink, is not acted on from the scan's stale
 evidence; N (next tick) a compartment created after the scan can be found by
 the next tick, never by a scan object kept across ticks; F (fail closed) a
 duplicate or unreadable discovery aborts the scan rather than becoming a
-partial silent success
+partial silent success; Q (queue) the queue sync of the tick ends a question
+exactly when a walk of its own would: one of a compartment made, moved or
+repaired after the scan stays, one of a compartment that is gone ends; T (told)
+a label that stops any of its compartment's work is told as broken, also when
+it still makes a compartment (a scout's cadence alone is wrong)
 Result: holds exhaustively for plain/hidden/deep locations, unchanged/closed/
-relabelled/removed/symlinked/created compartments, no/duplicate/unreadable
-discovery errors, and two ticks (54 meaningful cases). Five faulty variants
+relabelled/removed/symlinked/parent-symlinked/created compartments,
+no/duplicate/unreadable discovery errors, and two ticks (63 meaningful cases),
+and for every question and label case. Eight faulty variants
 have counterexamples: "stale" acts after a close, "reuse" never finds the
 created compartment, "partial" acts despite a discovery error, "skip-hidden"
-misses a valid hidden compartment, and "follow-links" acts through the symlink
+misses a valid hidden compartment, "follow-links" acts through the symlink,
+"leaf-only" acts through a symlink above the folder, "stale-sync" ends the
+question of a compartment the scan does not have, and "unlocated-only" does not
+tell of a label that still makes a compartment
 
 The model is deliberately small: one scan, one side-effecting action that
 stands for the tick's label-dependent actions, and a second tick. It does not
@@ -32,8 +41,10 @@ import sys
 from itertools import product
 
 LOCATIONS = ("plain", "hidden", "deep")
-EVENTS = ("unchanged", "closed", "relabelled", "removed", "symlinked", "created")
+EVENTS = ("unchanged", "closed", "relabelled", "removed", "symlinked", "parent-symlinked", "created")
 ERRORS = (None, "duplicate", "unreadable")
+LINKS = ("symlinked", "parent-symlinked")
+GONE = ("relabelled", "removed") + LINKS
 
 
 def meaningful(initial, event):
@@ -48,8 +59,8 @@ def one_tick(initial, location, event, error, variant):
     failed = error is not None
     if failed and variant == "partial":
         failed = False
-    current_valid = event not in ("relabelled", "removed", "symlinked")
-    if variant == "follow-links" and event == "symlinked":
+    current_valid = event not in GONE
+    if variant == "follow-links" and event in LINKS or variant == "leaf-only" and event == "parent-symlinked":
         current_valid = True
     current_active = event != "closed"
     if variant == "stale":
@@ -70,7 +81,7 @@ def two_ticks(initial, location, event, error, variant):
     else:
         # The second scan sees the tree as it is after the event. A created
         # compartment is initial evidence then; a removed, relabelled or symlinked one is not.
-        later_initial = event == "created" or (initial and event not in ("relabelled", "removed", "symlinked"))
+        later_initial = event == "created" or (initial and event not in GONE)
         later_event = "unchanged" if later_initial else event
         second_scan = one_tick(later_initial, location, later_event, None, "new")
         second = second_scan[:3]
@@ -84,6 +95,29 @@ def cases():
                 yield initial, location, event, error
 
 
+def sync_ends(in_scan, active_now, cause_stands, variant):
+    """Whether the sync ends an open question, given the scan's list read again now."""
+    listed = in_scan and active_now
+    if not listed and variant != "stale-sync":
+        listed = active_now  # not covered: the tree is walked again
+    return not (listed and cause_stands)
+
+
+def told(makes_compartment, parses, variant):
+    return not parses and not (variant == "unlocated-only" and makes_compartment)
+
+
+def check_reads(variant):
+    for case in product((False, True), repeat=3):
+        in_scan, active_now, cause_stands = case
+        if sync_ends(in_scan, active_now, cause_stands, variant) != (not (active_now and cause_stands)):
+            return ("Q", case)
+    for case in product((False, True), repeat=2):
+        if told(*case, variant) != (not case[1]):
+            return ("T", case)
+    return None
+
+
 def check(variant):
     """The first broken invariant, if any, and how many meaningful cases ran."""
     n = 0
@@ -94,13 +128,13 @@ def check(variant):
         case = (initial, location, event, error)
         if initial and not failed and not candidate:
             return ("C", case), n
-        if event in ("closed", "relabelled", "removed", "symlinked") and acted:
+        if event in ("closed",) + GONE and acted:
             return ("R", case), n
         if event == "created" and not second[1]:
             return ("N", case), n
         if error is not None and (not failed or acted):
             return ("F", case), n
-    return None, n
+    return check_reads(variant), n
 
 
 def main():
@@ -108,8 +142,8 @@ def main():
     if bad:
         print(f"the new scan breaks {bad[0]} in {bad[1]}")
         return 1
-    print(f"new: C, R, N and F hold in {n} meaningful cases")
-    expected = {"stale": "R", "reuse": "N", "partial": "F", "skip-hidden": "C", "follow-links": "R"}
+    print(f"new: C, R, N, F, Q and T hold in {n} meaningful cases")
+    expected = {"stale": "R", "reuse": "N", "partial": "F", "skip-hidden": "C", "follow-links": "R", "leaf-only": "R", "stale-sync": "Q", "unlocated-only": "T"}
     ok = True
     for variant, want in expected.items():
         bad, _ = check(variant)

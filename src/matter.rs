@@ -1133,7 +1133,7 @@ fn lift_ended(
 /// pass edges whose causes are recorded, hold what overstays. What it did, as JSON.
 pub fn tick(root: &Path, config: &Path, state: &Path, now: i64, accepted: &crate::ext::Accepted) -> Result<Value, String> {
     let scan = crate::run::CompartmentScan::scan(root)?;
-    let compartments = crate::intake::compartments_from_scan(&scan)?;
+    let compartments = crate::intake::compartments_from_scan(&scan);
     tick_in(root, config, state, now, accepted, &compartments, &scan)
 }
 
@@ -1156,7 +1156,7 @@ pub fn tick_in(
     let srcs = sources(config);
     // A process can start work and writes: use the label as it is now, not the shared
     // listing's copy from earlier in a long tick.
-    for c in crate::intake::active_now(compartments) {
+    for c in crate::intake::active_now(root, compartments) {
         for name in c.label.process.keys() {
             let r = tick_one(root, config, state, &c, name, srcs.as_ref().map_err(Clone::clone), now, accepted);
             out.push(match r {

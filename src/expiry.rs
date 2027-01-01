@@ -252,7 +252,7 @@ pub fn tick_in(
         // `dir` was a compartment when the walk found it. Before an expiry acts there,
         // establish that it still resolves to this compartment and that the label did not
         // change between the two reads.
-        let Ok(current) = crate::intake::compartment_here(dir, id) else { continue };
+        let Ok(current) = crate::intake::compartment_here(root, dir, id) else { continue };
         if current.label != l {
             continue;
         }

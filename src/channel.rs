@@ -701,11 +701,8 @@ fn folder(root: &Path, c: &CompartmentId) -> Result<(PathBuf, Label), crate::Cpt
 
 /// The channel `name` of the compartment in `dir`, read again now. Finding the folder is
 /// the caller's work; the label that decides the channel is not taken from a listing.
-fn channel_at(dir: &Path, c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
-    let co = crate::intake::compartment_here(dir, c)?;
-    if co.label.status != crate::label::Status::Active {
-        return Err(format!("'{c}' is not an active compartment"));
-    }
+fn channel_at(root: &Path, dir: &Path, c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
+    let co = crate::intake::active_here(root, dir, c)?;
     let ch = co.label.channel.get(name).cloned().ok_or_else(|| {
         let known: Vec<&str> = co.label.channel.keys().map(String::as_str).collect();
         format!("compartment '{c}' has no channel '{name}' (channels: {})", if known.is_empty() { "none".into() } else { known.join(", ") })
@@ -716,14 +713,14 @@ fn channel_at(dir: &Path, c: &CompartmentId, name: &str) -> Result<(PathBuf, Cha
 /// The channel `name` of compartment `c`.
 pub fn channel_of(root: &Path, c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
     let (dir, _) = folder(root, c)?;
-    channel_at(&dir, c, name)
+    channel_at(root, &dir, c, name)
 }
 
 /// [`channel_of`], using a compartment list the caller already has only to find the folder.
 /// The label is read again at that folder before the channel is used.
-pub fn channel_of_in(compartments: &[crate::intake::Compartment], c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
+pub fn channel_of_in(root: &Path, compartments: &[crate::intake::Compartment], c: &CompartmentId, name: &str) -> Result<(PathBuf, Channel), String> {
     let dir = &compartments.iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not an active compartment"))?.dir;
-    channel_at(dir, c, name)
+    channel_at(root, dir, c, name)
 }
 
 pub fn envelope_path(dir: &Path, id: &str) -> PathBuf {
@@ -1008,7 +1005,7 @@ pub fn refusal(root: &Path, e: &Envelope) -> Result<Option<String>, String> {
 
 /// [`refusal`], using a compartment list the caller already has only to find the folder.
 pub fn refusal_in(root: &Path, compartments: &[crate::intake::Compartment], e: &Envelope) -> Result<Option<String>, String> {
-    let (dir, ch) = channel_of_in(compartments, &e.compartment, &e.channel)?;
+    let (dir, ch) = channel_of_in(root, compartments, &e.compartment, &e.channel)?;
     refusal_at(root, e, &dir, &ch)
 }
 
@@ -1051,7 +1048,7 @@ fn lock_bound_artifact(root: &Path, e: &Envelope) -> Result<Option<crate::platfo
 }
 
 fn lock_bound_artifact_in(root: &Path, compartments: &[crate::intake::Compartment], e: &Envelope) -> Result<Option<crate::platform::Locked>, String> {
-    let (dir, _) = channel_of_in(compartments, &e.compartment, &e.channel)?;
+    let (dir, _) = channel_of_in(root, compartments, &e.compartment, &e.channel)?;
     lock_bound_artifact_at(root, e, dir)
 }
 
@@ -1099,7 +1096,7 @@ pub fn resend(root: &Path, state: &Path, config: &Path) -> Result<(Vec<Value>, V
 /// read the label again before a channel is used.
 pub fn resend_in(root: &Path, state: &Path, config: &Path, compartments: &[crate::intake::Compartment]) -> Result<(Vec<Value>, Vec<String>), crate::CptError> {
     let (mut sent, mut informed) = (Vec::new(), Vec::new());
-    let current = crate::intake::active_now(compartments);
+    let current = crate::intake::active_now(root, compartments);
     for c in &current {
         for (id, f) in fates(state, &c.id)? {
             let now = crate::clock::now_unix();
@@ -1229,7 +1226,7 @@ fn deliver_checked_impl(
         return Err(crate::CptError::refused(why));
     }
     let (_, ch) = match compartments {
-        Some(cs) => channel_of_in(cs, &e.compartment, &e.channel)?,
+        Some(cs) => channel_of_in(root, cs, &e.compartment, &e.channel)?,
         None => channel_of(root, &e.compartment, &e.channel)?,
     };
     let transport = match (e.exact_review || ch.exact_review, because) {
@@ -1469,7 +1466,7 @@ fn say_impl(
     compartments: Option<&[crate::intake::Compartment]>,
 ) -> Result<String, String> {
     let (_, ch) = match compartments {
-        Some(cs) => channel_of_in(cs, c, channel)?,
+        Some(cs) => channel_of_in(root, cs, c, channel)?,
         None => channel_of(root, c, channel)?,
     };
     if ch.exact_review {
@@ -1670,7 +1667,7 @@ pub fn poll_in(
     compartments: &[crate::intake::Compartment],
 ) -> Result<Read, String> {
     let mut r = Read::default();
-    let current = crate::intake::active_now(compartments);
+    let current = crate::intake::active_now(root, compartments);
     let shared = contested(&current);
     let today = crate::clock::today(root)?;
     // A compartment past its until reads no channel (see crate::expiry).
