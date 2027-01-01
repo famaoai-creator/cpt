@@ -190,12 +190,18 @@ max_items = 3
         self.assertEqual(pay("status", id="x", card="unexpected")["error"], "invalid_request")
         self.assertEqual(call(PAY, data="x" * 65537)["error"], "input_limit")
         self.env["CPT_SHELF"] = str(ROOT)
+        for question in ("ブラウザ連携を設定する", "Set up the browser bridge"):
+            preview = call(CPT, "do", "--what", question, "--json")
+            self.assertEqual(preview["stage"], "setup")
+            self.assertEqual(preview["program"]["args"], ["onboard"])
+            self.assertEqual(Path(preview["program"]["found"]).resolve(), BROWSER.resolve())
         for question in ("固定資産税の納付", "固定資産税の支払い", "Prepare a property tax payment"):
             preview = call(CPT, "do", "--what", question, "--json")
             self.assertEqual(preview["stage"], "setup")
             self.assertEqual(preview["task"]["task"], "tax-payment")
             self.assertFalse(preview["task"]["starts_here"])
             self.assertIn("cpt-browser doctor", json.dumps(preview))
+            self.assertIn("cpt-browser onboard", json.dumps(preview))
 
         document, payment, planned = self.tax("00000000001")
         self.assertEqual(planned.get("state"), "planned", planned)

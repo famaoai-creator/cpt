@@ -1,0 +1,10 @@
+schema = "cpt.start/1"
+title = { ja = "ブラウザ連携を設定する", en = "Set up the browser bridge" }
+gives = { ja = "本人のブラウザとの接続確認と保留中の設定の確認", en = "Verify the personal browser connection and review pending changes" }
+words = ["ブラウザ連携", "ブラウザ拡張", "Chrome拡張", "browser bridge", "browser extension"]
+setup = { ja = "管理ツリーで下のコマンドを実行してください。途中からも再開できます。診断だけなら cpt-browser doctor を使います。", en = "Run the command below in your managed tree to start or resume. For diagnostics alone, run cpt-browser doctor." }
+
+[program]
+name = "cpt-browser"
+args = ["onboard"]
+install = "cargo install --locked --path projects/browser"
