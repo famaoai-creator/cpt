@@ -21,7 +21,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PACKAGE_ROOT))
 
 from cpt_ai import resolve_cpt_bin, resolve_cpt_repo
-from cpt_ai.corpus import build_index, is_index_stale, search_index
+from cpt_ai.corpus import KINDS, build_index, is_index_stale, kind_of, search_index
 from cpt_ai.dataset import discover_cpt_subcommands, validate_example
 from cpt_ai.prompts import SYSTEM_PROMPT, build_system_prompt
 from cpt_ai.runner import append_trace_record, format_endpoint_error, run_conversation_turn, strip_thinking
@@ -96,6 +96,21 @@ class CorpusSearchTests(unittest.TestCase):
                 any("autonomy.md" in str(h["source"]) for h in hits_auto),
                 f"Expected autonomy.md in {[h['source'] for h in hits_auto]}",
             )
+
+            # A plan is not an answer about how CPT works now, whatever its words.
+            for query in ("承認を任せる", "復元 replace", "通知が来ない"):
+                for kind in KINDS:
+                    hits = search_index(db_path, query, top_k=10, kind=kind)
+                    self.assertTrue(hits, (query, kind))
+                    self.assertEqual({kind_of(str(h["source"])) for h in hits}, {kind}, (query, hits))
+            with self.assertRaises(ValueError):
+                search_index(db_path, "承認", kind="all")
+
+    def test_documents_about_making_cpt_are_not_how_it_works(self) -> None:
+        for source in ("docs/development/roadmap.md", "docs/development-policy.md", "docs/changes/README.md", "docs/formal/README.md"):
+            self.assertEqual(kind_of(source), "development", source)
+        for source in ("README.md", "docs/reference/work.md", "docs/operations.md", "schemas/cpt.kit-2.schema.json", "cpt --help"):
+            self.assertEqual(kind_of(source), "usage", source)
 
 
 class ToolsSafetyTests(unittest.TestCase):

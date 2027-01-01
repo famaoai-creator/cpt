@@ -10,7 +10,7 @@ description: Guide a user through initial setup, compartment/agreement configura
 ## 利用する MCP ツール
 
 - `cpt_env_status(cwd)`: 作業ディレクトリの管理ルート・既存区画・セッション環境・監査ログ・検出したエージェント実行ファイル を 1 回で一括取得
-- `cpt_docs_search(query, top_k)`: 仕様・設計・TOML 形式・エラー対処を公式ドキュメントから検索
+- `cpt_docs_search(query, top_k, kind)`: 今の仕様・TOML 形式・エラー対処を公式ドキュメントから検索。予定・決定・変更の記録は `kind="development"` のときだけ返る（今の仕様として答えない）
 - `cpt_help(subcommand)`: 最新の `cpt` サブコマンド構文とオプションを確認
 - `cpt_read_cmd(args, cwd)`: 読み取り専用の確認コマンド（`check`, `which`, `label show`, `agreement list`, `audit snapshot`, `autonomy verify`, `queue` 等）を実行
 - `cpt_validate_toml(content, filename)`: 書き込む前に `.label.toml` / `.cpt-agreements.toml` / `connections.toml` / `autonomy.toml` の構文と構造を検証

@@ -17,6 +17,7 @@ checked: 2027-01-01
 | git の索引への公開 | `cpt-kit-index-git` は publish を断る。認証の設計が要る | [変更](../changes/kit-publish.md) |
 | 工程の再ピンを規則に任せるか | 進行中の案件の振る舞いが変わるので、`label` の判断に乗せるか別の判断にするかを決める | [記録](notes/kit-sharing-concept.md) の6 |
 | キットの fetch と install を規則の判断に乗せるか | どちらも任せる判断を通らず、セッションの外のプログラムなら動かせる（フィルタの印が付いたものの fetch は人だけ）。どこまで任せるかを決める | [記録](notes/kit-sharing-concept.md) の6 |
+| 設定を変える役を業務から切り離し、枠の中を任せるか | 未実装。人、業務の AI、外部の AI、設定係、確認係の関係と、枠の考え方をまとめた。まず設定係が案を作る段階から始めるか、枠の中の規則を有効にすることまで任せるかを決める | [記録](notes/settings-steward-concept.md) |
 | バックアップの世代の場所を節約する | 構想にあるハードリンクは未実装で、世代ごとにすべて写す。要るかどうかを決める | [記録](notes/compartment-backup-restore-concept.md) の1 |
 | 6-3（C4）合意の読み取りの、確認と読み取りの隙間 | フックが許可してからツールが読むまでに内容が変わり得る（5手の反例）。検査したバイトを直接渡す方式と、管理外の読み取りを防ぐ統合を検討する。 | [handoff](notes/formal-handoff.md)、[boundaries](../formal/boundaries/README.md) |
 | 8-2（A3）起動元との関係を失ったプロセス | 変数を消し、親プロセスの鎖からも外れて端末を持つプロセスは、人と区別できない。OS ごとの隔離と実行権限の分離を検討する。 | [handoff](notes/formal-handoff.md)、[autonomy](../formal/autonomy/README.md) |
@@ -57,7 +58,6 @@ checked: 2027-01-01
 | 音声プロバイダーの機能の申告 | 設定の `modes` だけを照合している。部分・確定結果、時刻、取消・再開、待機復帰をアダプターが申告し、待機・収音停止・終了を別の状態にする。 | [voice](notes/voice-concept.md) |
 | 全二重の推論委譲とツール実行 | モデルからの委譲の要求は今はエラー。cpt の gate と任せる判断を通して操作できるようにする。 | [voice](notes/voice-concept.md) |
 | 音声セッションへの映像入力 | Voice は映像を受け取らない。音声とは別の許可で足す。 | [voice](notes/voice-concept.md) |
-| 使い方の文書をナレッジとして配る | リポジトリを正とし、キットの skill として `common` に配る。写しと原本のずれ、検索に仕様と開発文書が混ざらないことを確かめる。 | [開発文書](README.md) |
 
 ## 条件がそろえば
 
