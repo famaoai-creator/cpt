@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.settings-steward/1",
+  "title": "What one run of the settings steward did",
+  "description": "Written by kits/settings-steward/bin/settings-steward.py: the proposals it put in the person's queue, the requests it did not propose, and what became of every request so far.",
+  "x-owner": "kits/settings-steward",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "steward", "run", "proposed", "declined", "failed", "unanswered", "unusable", "more", "tally"],
+  "properties": {
+    "schema": { "const": "cpt.settings-steward/1" },
+    "compartment": { "type": "string", "description": "the compartment served" },
+    "steward": { "type": "string", "description": "the steward's own compartment" },
+    "run": { "type": ["string", "null"], "description": "the steward's launch; null: there was nothing to ask" },
+    "proposed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["request", "proposal", "widens", "fewer"],
+        "properties": {
+          "request": { "type": "string" },
+          "proposal": { "type": "string", "description": "in cpt queue as proposal:<id>" },
+          "widens": { "type": ["string", "null"], "description": "the first thing it widens (cpt label check)" },
+          "fewer": { "type": "boolean", "description": "the steward proposed fewer values than were asked for" }
+        }
+      }
+    },
+    "declined": { "type": "array", "items": { "$ref": "#/$defs/told" } },
+    "failed": { "type": "array", "items": { "$ref": "#/$defs/told" }, "description": "cpt does not take the change, or the steward never answered" },
+    "unanswered": { "type": "array", "items": { "type": "string" }, "description": "asked, no usable answer: asked again by the next run, at most 3 times" },
+    "unusable": {
+      "type": "array",
+      "items": { "type": "object", "required": ["file", "why"], "properties": { "file": { "type": "string" }, "why": { "type": "string" } } },
+      "description": "files in the folder that are no request, or may not be passed on"
+    },
+    "more": { "type": "boolean", "description": "more requests wait for the next run" },
+    "tally": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 }, "description": "every request so far by what became of it: asked, proposed (waits on the person), applied, rejected, ended, declined, failed. applied / (applied + rejected) is how often the person took a proposal as it was" }
+  },
+  "$defs": { "told": { "type": "object", "required": ["request", "why"], "properties": { "request": { "type": "string" }, "why": { "type": "string" } } } }
+}

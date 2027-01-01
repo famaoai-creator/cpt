@@ -771,6 +771,37 @@ pub fn show(root: &Path, only: &Only, last: Option<usize>, f: &mut dyn FnMut(Val
     }
 }
 
+/// How many refusals of each kind the log of compartment `c` holds (since the date, where
+/// given), the most frequent first: the kind of access and the tool, never what was asked
+/// for. For a reader who may know what is often refused but not the compartment's files.
+/// At most [`MAX_DENIAL_KINDS`] kinds are listed; `total` counts all of them.
+pub fn denials(root: &Path, c: &crate::CompartmentId, since: Option<&str>) -> Result<Value, CptError> {
+    let mut only = Only::default().compartment(c.clone()).denied();
+    if let Some(d) = since {
+        only = only.since(d)?;
+    }
+    let mut counts: std::collections::BTreeMap<(String, String), u64> = Default::default();
+    let mut total = 0u64;
+    // A name that is not one (the agent said it) is counted, not repeated.
+    let word = |v: &Value| v.as_str().filter(|w| !w.is_empty() && crate::name::line_ok(w, 128)).unwrap_or("other").to_owned();
+    show(root, &only, None, &mut |v| {
+        total += 1;
+        let kind = (word(&v["access"]), word(&v["tool"]));
+        // A log with endless tool names does not grow the table without end.
+        let kind = if counts.contains_key(&kind) || counts.len() < MAX_DENIAL_KINDS * 10 { kind } else { ("other".to_owned(), "other".to_owned()) };
+        *counts.entry(kind).or_default() += 1;
+        Ok(())
+    })?;
+    let mut items: Vec<_> = counts.into_iter().collect();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    items.truncate(MAX_DENIAL_KINDS);
+    let items: Vec<Value> = items.into_iter().map(|((access, tool), count)| serde_json::json!({ "access": access, "tool": tool, "count": count })).collect();
+    Ok(serde_json::json!({ "compartment": c, "since": since, "total": total, "items": items }))
+}
+
+/// The kinds of refusal [`denials`] lists.
+pub const MAX_DENIAL_KINDS: usize = 50;
+
 /// Read the log as JSON, optionally keeping only the lines of one agreement and the last
 /// `last` lines (which are found without reading the segments before them).
 pub fn read(root: &Path, agreement: Option<&str>, last: Option<usize>) -> Result<Vec<Value>, String> {

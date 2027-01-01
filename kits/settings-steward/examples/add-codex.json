@@ -1,0 +1,9 @@
+{
+  "schema": "cpt.settings-request/1",
+  "item": "allow",
+  "op": "add",
+  "value": ["codex"],
+  "until": "2027-03-31",
+  "work": "w12",
+  "why": "The review of w12 asks for a second model."
+}

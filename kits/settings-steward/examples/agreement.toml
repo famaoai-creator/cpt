@@ -1,0 +1,8 @@
+# In <tree>/.cpt-agreements.toml: the steward's compartment may read the requests of one
+# compartment, and nothing else of it. Writing this is what puts company-a in the
+# steward's care; taking it away ends that.
+[[agreement]]
+id = "company-a-settings"
+owner = "company-a"
+reader = "company-a-steward"
+path = "work/settings-requests"

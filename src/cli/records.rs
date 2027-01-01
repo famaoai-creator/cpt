@@ -143,6 +143,17 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             cpt::audit::follow_checked(&root, from, previous, only.as_ref(), &mut std::io::stdout(), go_on)?;
             Ok(ExitCode::SUCCESS)
         }
+        ["audit", "denials", c, rest @ ..] => {
+            let since = match rest {
+                [] => None,
+                ["--since", d] => Some(*d),
+                _ => return Err(usage_of(&a)),
+            };
+            let root = root_of(None, &cwd)?;
+            known_compartment(c, &cwd)?;
+            print_json("cpt.audit-denials/1", &audit::denials(&root, &cpt::CompartmentId::new(c)?, since)?);
+            Ok(ExitCode::SUCCESS)
+        }
         ["audit", "show", rest @ ..] => {
             let (mut only, mut last, mut dir) = (audit::Only::default(), None, None);
             let mut it = rest.iter();

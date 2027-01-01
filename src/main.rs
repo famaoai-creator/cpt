@@ -415,6 +415,9 @@ The audit log:
                                            the disclosure ledger, --compartment one compartment's lines, --run one launch, --tool lines of that tool,
                                            --denied refusals, --since that day (UTC) and later; -n: the last N
                                            of them (100000 at most)
+  cpt audit denials <compartment> [--since YYYY-MM-DD]
+                                           how often what kind of operation was refused there: counts
+                                           by access and tool, no names
   cpt audit stats [<dir>]                  sizes: lines, segments, the index, launches
   cpt audit seal [<dir>]                   seal the open segment now (cpt run seals it past 64 MiB)
   cpt gate replay [--cedar <file>] [--since <days>]

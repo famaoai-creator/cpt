@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.audit-denials/1",
+  "title": "cpt audit denials: how often what kind of operation was refused in one compartment",
+  "description": "Counts only: the kind of access and the tool, never the file, the address or the reason. Read by kits/settings-steward.",
+  "x-owner": "core",
+  "type": "object",
+  "required": ["schema", "compartment", "since", "total", "items"],
+  "properties": {
+    "schema": { "const": "cpt.audit-denials/1" },
+    "compartment": { "type": "string" },
+    "since": { "type": ["string", "null"], "description": "from this day on (UTC)" },
+    "total": { "type": "integer", "minimum": 0, "description": "every refusal, also of kinds not listed" },
+    "items": {
+      "type": "array",
+      "maxItems": 50,
+      "description": "the most frequent first",
+      "items": {
+        "type": "object",
+        "required": ["access", "tool", "count"],
+        "properties": { "access": { "type": "string" }, "tool": { "type": "string" }, "count": { "type": "integer", "minimum": 1 } },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

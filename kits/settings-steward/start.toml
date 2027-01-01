@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "AI に足りない設定の変更案を、別の AI に作らせる", en = "Have a separate AI propose the settings your AIs need" }
+gives = { ja = "あなたが適用か却下を選ぶだけの変更案", en = "Changes you only apply or reject" }
+words = ["設定", "権限", "許可", "settings", "permission", "label"]
+setup = { ja = "設定係だけが使うコンパートメントを先に作ります。", en = "First make a compartment only the steward uses." }
