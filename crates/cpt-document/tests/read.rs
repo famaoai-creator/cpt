@@ -140,7 +140,6 @@ fn pdf_reads_japanese_text_title_and_tables() {
 
 #[test]
 fn pdf_marks_multiple_pages_with_page_comments() {
-    use pdf_oxide::editor::EditableDocument;
     let dir = tempfile::tempdir().unwrap();
     let one = dir.path().join("one.pdf");
     let two = dir.path().join("two.pdf");

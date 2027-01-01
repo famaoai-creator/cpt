@@ -108,7 +108,7 @@ fn pdf_image_png(image: &pdf_oxide::extractors::PdfImage) -> Result<Vec<u8>, Str
 
 fn pdf_images(path: &Path) -> Result<ExtractedImages, String> {
     let mut editor = DocumentEditor::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let pages = pdf_oxide::editor::EditableDocument::page_count(&mut editor).map_err(|e| format!("{}: {e}", path.display()))?;
+    let pages = editor.page_count().map_err(|e| format!("{}: {e}", path.display()))?;
     let mut out = ExtractedImages::default();
     for page in 0..pages {
         let images = editor.source_mut().extract_images(page).unwrap_or_default();

@@ -45,7 +45,7 @@ pub fn pdf_replace_text(input: &[u8], pairs: &[(String, String)], pages: Option<
     }
 
     let mut editor = open_editor(input)?;
-    let count = pdf_oxide::editor::EditableDocument::page_count(&mut editor).map_err(|e| e.to_string())?;
+    let count = editor.page_count().map_err(|e| e.to_string())?;
     let targets: Vec<usize> = match pages {
         Some(pages) => pages.to_vec(),
         None => (0..count).collect(),
@@ -357,7 +357,7 @@ pub fn pdf_watermark_text(
     let height = watermark.bbox.height;
 
     let mut editor = open_editor(input)?;
-    let count = pdf_oxide::editor::EditableDocument::page_count(&mut editor).map_err(|e| e.to_string())?;
+    let count = editor.page_count().map_err(|e| e.to_string())?;
     let targets = pages.resolve(count)?;
     let radians = degrees.to_radians();
     let (sin, cos) = radians.sin_cos();
