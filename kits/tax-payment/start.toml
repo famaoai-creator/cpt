@@ -2,4 +2,4 @@ schema = "cpt.start/1"
 title = { ja = "固定資産税の納付を準備する", en = "Prepare a property tax payment" }
 gives = { ja = "納付予定の確認用 Work とカード納付の手順", en = "A tax review work item and instructions for card payment" }
 words = ["固定資産税", "固定資産税の支払", "都税の納付", "納税準備", "property tax", "tax payment"]
-setup = { ja = "納付書と未納状況を確認し、cpt-payment・cpt-tax-slip と予定の取り込みを設定してください。ブラウザ連携は本人用 self で cpt-browser doctor を実行し、未登録なら cpt-browser setup で設定します。ここでは課金しません。", en = "Check the slip and prior payments, then configure cpt-payment, cpt-tax-slip and scheduled intake. For browser payments run cpt-browser doctor in your personal self compartment, then cpt-browser setup if unregistered. This setup does not charge a card." }
+setup = { ja = "納付書と未納状況を確認し、cpt-payment・cpt-tax-slip と予定の取り込みを設定してください。ブラウザ連携は管理ツリーで cpt-browser onboard を実行します。診断のみなら cpt-browser doctor を使います。ここでは課金しません。", en = "Check the slip and prior payments, then configure cpt-payment, cpt-tax-slip and scheduled intake. Run cpt-browser onboard in your managed tree, or cpt-browser doctor for diagnostics only. This setup does not charge a card." }

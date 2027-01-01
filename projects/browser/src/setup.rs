@@ -1,4 +1,5 @@
 //! Operator setup through the public CPT client. Never edit core files directly.
+pub mod guided;
 use crate::bridge;
 use cpt_client::{files, Cpt};
 use serde_json::{json, Value};
@@ -44,7 +45,7 @@ fn assets() -> Vec<(&'static str, Vec<u8>)> {
     )
 }
 
-fn io(e: std::io::Error) -> String {
+fn io(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
@@ -285,7 +286,7 @@ fn registrations(host: &Path, cmd: &str) -> Result<(), String> {
         }
         let manifest = files::read_file_at_most(&path, 65536).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         if manifest.as_ref() != Some(&expected) {
-            return Err("別の Browser Bridge ホストが登録されています。移行する場合は登録を確認し、cpt-browser uninstall-host で解除してください".into());
+            return Err("別の Browser Bridge ホストが登録されています。解除せず、設定先と登録先を確認してください。".into());
         }
         found = true;
     }
@@ -373,6 +374,10 @@ fn setup_lock(base: &Path) -> Result<files::Locked, String> {
 }
 
 fn diagnose_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<Diagnosis, String> {
+    diagnose_with_timeout(cmd, c, config, exe, Duration::from_secs(5))
+}
+
+fn diagnose_with_timeout(cmd: &str, c: &Cpt, config: &Path, exe: &Path, timeout: Duration) -> Result<Diagnosis, String> {
     let base = config.join("browser-bridge");
     let extension = base.join("extension");
     let mailbox = config.join("secrets/self/browser-bridge");
@@ -439,10 +444,7 @@ fn diagnose_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<Diagno
 
     match c.call_bounded(&["ext", "status"], "cpt.ext-status/1", LIMIT) {
         Ok(answer) if answer.value["accepted"] == true => checks.push(Check::ok("cpt-acceptance", "CPT に未承認の拡張変更はありません")),
-        Ok(_) => checks.push(Check::warning(
-            "cpt-acceptance",
-            "CPT の承認が保留です。cpt ext status で変更全体を確認し、承認する場合のみ cpt ext accept を実行してください",
-        )),
+        Ok(_) => checks.push(Check::warning("cpt-acceptance", "CPT の承認が保留です。cpt-browser onboard で全変更を確認できます。")),
         Err(e) => checks.push(Check::warning("cpt-acceptance", format!("cpt ext status を確認できません: {e}"))),
     }
 
@@ -452,7 +454,7 @@ fn diagnose_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<Diagno
     } else if guard.is_none() {
         checks.push(Check::problem("extension-connection", "診断中に設定が作成されました。再実行してください"));
     } else {
-        checks.push(checked(probe(&mailbox, Duration::from_secs(5)), "extension-connection", "拡張との双方向通信を確認しました").0);
+        checks.push(checked(probe(&mailbox, timeout), "extension-connection", "拡張との双方向通信を確認しました").0);
     }
 
     let ready = checks.iter().all(|check| check.state != CheckState::Problem);
@@ -474,6 +476,12 @@ ID {ID}
 }
 
 fn run_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<(), String> {
+    if cmd == "doctor" {
+        guided::paths(c, config);
+        if guided::home_registered(c, config) {
+            println!("ホーム側に登録があります。解除せず cpt-browser doctor --home で確認できます。 / Home registration found. Try cpt-browser doctor --home.");
+        }
+    }
     let diagnosis = diagnose_read(cmd, c, config, exe)?;
     println!("{}", render_report(cmd, &diagnosis.checks, diagnosis.ready));
     if cmd == "doctor" {
@@ -495,6 +503,10 @@ pub fn run(cmd: &str) -> Result<(), String> {
         let exe = std::env::current_exe().map_err(io)?;
         return run_read(cmd, &c, &config, &exe);
     }
+    install(cmd, &c, &config, false)
+}
+
+fn install(cmd: &str, c: &Cpt, config: &Path, guided: bool) -> Result<(), String> {
     let base = config.join("browser-bridge");
     let extension = base.join("extension");
     let mailbox = config.join("secrets/self/browser-bridge");
@@ -503,7 +515,7 @@ pub fn run(cmd: &str) -> Result<(), String> {
     if !write && cmd != "uninstall" {
         return Err("cpt-browser setup | repair | status | doctor | uninstall".into());
     }
-    for p in [&config, &base, &exe, &config.join("secrets"), &config.join("secrets/self"), &mailbox, &mailbox.join("host")] {
+    for p in [config, &base, &exe, &config.join("secrets"), &config.join("secrets/self"), &mailbox, &mailbox.join("host")] {
         safe(p)?;
     }
     if write {
@@ -519,7 +531,7 @@ pub fn run(cmd: &str) -> Result<(), String> {
         println!("拡張はブラウザで削除し、ブラウザを終了してください。CPT の設定・受信データは保持しています。");
         return Ok(());
     }
-    let inbox = settings(&c, &exe, true)?;
+    let inbox = settings(c, &exe, true)?;
     let (name, content) = bridge::launcher(&exe, &mailbox, &inbox);
     let script = host.join(name);
     let existing = files::read_text_at_most(&script, 65536);
@@ -531,6 +543,10 @@ pub fn run(cmd: &str) -> Result<(), String> {
         println!("登録 {registration}");
     }
     println!("chrome://extensions または edge://extensions でデベロッパーモードを有効にし、「パッケージ化されていない拡張機能を読み込む」で次のフォルダを選択してください。導入済みの場合は拡張を再読み込みしてください。\n{}\n接続確認中（120秒）。",extension.display());
+    if guided {
+        guided::open(&extension);
+        return probe(&mailbox, Duration::from_secs(120));
+    }
     let standing = c.call_bounded(&["ext", "status"], "cpt.ext-status/1", LIMIT);
     if !standing.is_ok_and(|a| a.value["accepted"] == true) {
         println!("CPT の承認を確認できません。cpt ext status で変更全体を確認し、承認する場合のみ cpt ext accept を実行してください。");
