@@ -17,7 +17,6 @@ checked: 2027-01-01
 | git の索引への公開 | `cpt-kit-index-git` は publish を断る。認証の設計が要る | [変更](../changes/kit-publish.md) |
 | 工程の再ピンを規則に任せるか | 進行中の案件の振る舞いが変わるので、`label` の判断に乗せるか別の判断にするかを決める | [記録](notes/kit-sharing-concept.md) の6 |
 | キットの fetch と install を規則の判断に乗せるか | どちらも任せる判断を通らず、セッションの外のプログラムなら動かせる（フィルタの印が付いたものの fetch は人だけ）。どこまで任せるかを決める | [記録](notes/kit-sharing-concept.md) の6 |
-| 設定を変える役を業務から切り離し、枠の中を任せるか | 未実装。人、業務の AI、外部の AI、設定係、確認係の関係と、枠の考え方をまとめた。まず設定係が案を作る段階から始めるか、枠の中の規則を有効にすることまで任せるかを決める | [記録](notes/settings-steward-concept.md) |
 | バックアップの世代の場所を節約する | 構想にあるハードリンクは未実装で、世代ごとにすべて写す。要るかどうかを決める | [記録](notes/compartment-backup-restore-concept.md) の1 |
 | 6-3（C4）合意の読み取りの、確認と読み取りの隙間 | フックが許可してからツールが読むまでに内容が変わり得る（5手の反例）。検査したバイトを直接渡す方式と、管理外の読み取りを防ぐ統合を検討する。 | [handoff](notes/formal-handoff.md)、[boundaries](../formal/boundaries/README.md) |
 | 8-2（A3）起動元との関係を失ったプロセス | 変数を消し、親プロセスの鎖からも外れて端末を持つプロセスは、人と区別できない。OS ごとの隔離と実行権限の分離を検討する。 | [handoff](notes/formal-handoff.md)、[autonomy](../formal/autonomy/README.md) |
@@ -30,6 +29,8 @@ checked: 2027-01-01
 
 | 項目 | いまの状態と次にすること | 出典 |
 |---|---|---|
+| 設定を任せる枠と、その判定 | 設定係が案を作る段階まである。枠の置き場所（統制パックか）を決め、変更後の全体を枠と比べる判定を1つの関数にし、モデルで確かめる。枠の案は AI が作り、人が文で決める。最初は枠を超える案に印を付けるだけにする | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md) |
+| 枠の中の設定の変更を任せる | 枠の後。確認係、変更ごとの期限、影モードでの比較を足し、狭める変更から順に任せる。規則を有効にすることも枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md) |
 | 人への質問と取り込みの運用を測る | 合成した案件でしか試していない。同種の実案件で、初稿までの時間、人の回答回数、差し戻し、期限超過を比べる。 | [note](notes/actor-delegation-concept.md) |
 | コンパートメントをまたぐ案件（v2） | 未実装。A 社の案件が契約に沿った封筒を出し、B 社が受信箱で受けて自分の案件を開く形で設計する。 | [note](notes/case-draft.md) |
 | キュレーターの定期点検と直す順番 | 退役の候補を報告する手順は skill にあるが、レシピ `curate` は旗が来たときしか開かない。定期に開く入口と、計測で順番を決める手順を足す。 | [note](notes/knowledge-factory-plan.md) |

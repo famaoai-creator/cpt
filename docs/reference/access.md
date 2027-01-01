@@ -122,6 +122,8 @@ cpt audit show [--agreement <id>] [--run <id>] [--tool <name>] [--denied] [--sin
                                                    # ログを表示。条件は重ねて絞る。--agreement はその契約の開示台帳、--run は1つの起動、
                                                    # --tool はそのツールの行、--denied は拒否（allowed が false）、--since はその日（UTC）以降。
                                                    # -n は条件に合う行の最後の N 行（10 万行まで）
+cpt audit denials <compartment> [--since YYYY-MM-DD]
+                                                   # 断られた操作の回数を、アクセスの種類と道具ごとに（名前や理由は出さない）
 ```
 
 <a id="agreement"></a>

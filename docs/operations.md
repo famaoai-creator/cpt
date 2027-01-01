@@ -114,7 +114,7 @@ An io error names what was tried and the file: `cannot read /work/company-a/.cpt
 | Compartment or rule paused unexpectedly | `cpt hold list` and `cpt autonomy doubtful` |
 | Unexpected model spend or blocked budget | `cpt cost --by compartment,month` (check `total.complete` and `total.unpriced`) |
 | `the audit log's index was damaged and is written again` on stderr | Nothing to do: the index is a copy of the log, the log verified, and the damaged file is kept as `.cpt/index.damaged.db`. If it repeats, check the disk. If instead the error says the log itself does not verify, run `cpt audit verify` |
-| What did one launch, one tool or the gate refuse? | `cpt audit show --run <id>`, `--tool <name>`, `--denied`, `--since YYYY-MM-DD` (combine them; `-n N` for the last N that match) |
+| What did one launch, one tool or the gate refuse? | `cpt audit show --run <id>`, `--tool <name>`, `--denied`, `--since YYYY-MM-DD` (combine them; `-n N` for the last N that match). How often each kind was refused, without names: `cpt audit denials <compartment>` |
 | A loop's or the poll's log grew large | Nothing to do: past 8 MiB the log is moved to `<log>.1` at the start of a run, and three old files are kept. Each run is one JSON line with `at` (and for a loop `run.id`, the `loop_run` of its audit line) |
 | The console's page is blank or refused | `cpt-console`'s stderr has one line for each refused or failed request (status, method, path; never the key, the query or the body). `GET /api/health` with the console's key answers `{"ok":true}`, or `503` when the console must be restarted |
 | Need to revoke external AI MCP access | `cpt mcp revoke <id>`, `cpt mcp revoke --compartment <c>`, or `cpt mcp revoke --all` |

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.settings-request/1",
+  "title": "A request for one change of a compartment's label",
+  "description": "Written by a compartment's AI (a session, or an external grant that may write files) as work/settings-requests/<name>.json, at most 8 KiB. Read by kits/settings-steward/bin/settings-steward.py. It asks; it changes nothing.",
+  "x-owner": "kits/settings-steward",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "item", "op", "value", "why"],
+  "properties": {
+    "schema": { "const": "cpt.settings-request/1" },
+    "item": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}(\\.[A-Za-z0-9_-]{1,64}){0,3}$", "description": "the one key of the label to change, with dots (allow, role.reviewer.write); not compartment" },
+    "op": { "enum": ["add", "remove"], "description": "add: the value joins what is there; remove: the listed entries go" },
+    "value": {
+      "oneOf": [
+        { "type": "array", "minItems": 1, "maxItems": 10, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        { "type": "string", "minLength": 1, "maxLength": 128 },
+        { "type": "integer" },
+        { "type": "boolean" }
+      ],
+      "description": "remove takes a list only"
+    },
+    "until": { "type": "string", "format": "date", "description": "the day the change stops being needed: shown to the person; nothing is taken back by itself" },
+    "work": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,40}$", "description": "the work it is for" },
+    "why": { "type": "string", "minLength": 1, "maxLength": 300, "description": "one line, for reference: a claim, never an approval" }
+  }
+}

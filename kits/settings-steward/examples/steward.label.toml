@@ -1,0 +1,13 @@
+# The label of the steward's own compartment, one for each compartment it serves.
+# settings-steward.py refuses to start it with anything more than this.
+compartment = "company-a-steward"
+allow = ["claude"]            # the one LLM below; the served compartment must allow it too
+
+[role.steward]
+llms = ["claude"]
+connections = []
+write = []
+shell = false
+devices = []
+skills = []
+subagents = false

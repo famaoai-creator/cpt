@@ -57,6 +57,7 @@ These files are long. Each starts with a list of its sections: read that list, t
 | Produce deliverables, knowledge, or software | [deliverable-factory](../kits/deliverable-factory/README.md) · [knowledge-factory](../kits/knowledge-factory/README.md) · [software-factory](../kits/software-factory/README.md) |
 | Run a business of one in Japan: plan, quotes, invoices, bills, books, tax estimates | [business-plan](../kits/business-plan/README.md) → [solo-office](../kits/solo-office/README.md) |
 | Give every compartment's AI these usage documents as a skill | [cpt-guide](../kits/cpt-guide/README.md) (built from `docs/`) |
+| Have a separate AI propose the settings your AIs need, for your one-word answer | [settings-steward](../kits/settings-steward/README.md) |
 | Hand off and close a client compartment | [customer-offboarding](../kits/customer-offboarding/README.md) |
 
 To install and adopt one, see [Getting Started](getting-started.md#kits).
