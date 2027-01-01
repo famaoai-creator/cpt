@@ -38,7 +38,7 @@ def check_live(note):
 
 
 # These agents sign in through CPT itself. An empty tuple opens the interactive UI.
-LOGIN_ARGS = {"agy": (), "claude": ("--", "auth", "login"), "grok": (), "cursor": ("--", "login"), "devin": ("--", "auth", "login")}
+LOGIN_ARGS = {"agy": (), "claude": ("--", "auth", "login"), "grok": ("--", "login"), "cursor": ("--", "login"), "devin": ("--", "auth", "login")}
 
 
 def check_programs(producer, agent):
@@ -94,6 +94,28 @@ def claude_signed_in(command, scope, env):
     return known
 
 
+def grok_signed_in(command, scope, env):
+    """Ask through CPT. Grok 2.0.31's whoami exits 0 even when signed out, so JSON decides."""
+    result = subprocess.run(
+        [*command, "--", "whoami", "--format", "json"], cwd=scope, env=env, timeout=60,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    try:
+        data = json.loads(result.stdout)
+        known = data["isAuthenticated"]
+        status = data["status"]
+    except (ValueError, KeyError, TypeError):
+        known = None
+        status = None
+    # `1 in (True, False)` is true in Python, so a numeric 1 would otherwise pass as signed in.
+    if (known is not True and known is not False) or status not in ("authenticated", "unauthenticated") or known is not (status == "authenticated"):
+        raise ValueError("Grok login status failed. Check the CLI version with grok whoami --format json")
+    # A refusal by CPT exits 1. Signed-out whoami still exits 0.
+    if result.returncode != 0:
+        raise ValueError("Grok login status failed. Check the CLI version with grok whoami --format json")
+    return known
+
+
 def managed_login(state, agent, plan, interactive):
     """Use the actual adapter home from the scoped plan, including suffix-free homes."""
     env = dict(plan["env"])
@@ -110,6 +132,8 @@ def managed_login(state, agent, plan, interactive):
         return None
     if agent == "claude" and env.get("CLAUDE_CONFIG_DIR") != str(home):
         raise ValueError("Claude login and launch directories differ")
+    if agent == "grok" and (env.get("HOME") != str(home) or env.get("GROK_HOME") != str(home / ".grok")):
+        raise ValueError("Grok login and launch directories differ")
     return LOGIN_ARGS[agent] if interactive else None
 
 
@@ -121,8 +145,8 @@ def require_terminal():
 def interactive_login(agent, state, cpt, interactive=True):
     """Let the provider read directly from the local terminal, outside the test data tree.
 
-    With interactive false, only check the sign-in (Claude)."""
-    if agent not in ("codex", "claude"):
+    With interactive false, only check the sign-in (Claude, Grok)."""
+    if agent not in ("codex", "claude", "grok"):
         require_terminal()
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
@@ -155,6 +179,18 @@ def interactive_login(agent, state, cpt, interactive=True):
                     raise ValueError("Claude sign-in was not confirmed. Managed test stopped")
             print("Claude is signed in for this test directory.", flush=True)
             return
+        if agent == "grok":
+            if not grok_signed_in(command, scope, env):
+                if not interactive:
+                    raise ValueError("Grok test account is signed out. Add --login to sign in via browser")
+                require_terminal()
+                print("Complete the Grok sign-in in the browser to continue.", flush=True)
+                # Whatever it exits with, the account's status decides.
+                subprocess.run([*command, *extra], cwd=scope, env=env, timeout=600)
+                if not grok_signed_in(command, scope, env):
+                    raise ValueError("Grok sign-in was not confirmed. Managed test stopped")
+            print("Grok is signed in for this test directory.", flush=True)
+            return
         if agent == "agy":
             print("Google OAuth を選択してください。ブラウザに認証コードが表示されたら、"
                   "この画面の Antigravity の認証コード入力欄にだけ貼り付けてください。"
@@ -172,7 +208,7 @@ if __name__ == "__main__":
                         help="use a dedicated disposable CPT state folder")
     parser.add_argument("--agent", choices=["codex", *LOGIN_ARGS], default="codex")
     parser.add_argument("--producer", choices=["codex", *LOGIN_ARGS], help="have a separate curator session save the verified excerpt first")
-    parser.add_argument("--login", action="store_true", help="check Codex or Claude login, or open the selected agent's sign-in session")
+    parser.add_argument("--login", action="store_true", help="check Codex, Claude or Grok login, or open the selected agent's sign-in session")
     args, unknown = parser.parse_known_args()
     if unknown:
         parser.error("unexpected arguments. Never pass authentication codes on the command line")
@@ -201,8 +237,8 @@ if __name__ == "__main__":
         check_programs(args.producer, args.agent)
         sign_in = args.login or args.login_only
         for name in dict.fromkeys([args.agent, args.producer]):
-            # Claude is checked even without --login: signed out, no model work starts.
-            if name and (sign_in or name == "claude"):
+            # Claude and Grok are checked even without --login: signed out, no model work starts.
+            if name and (sign_in or name in ("claude", "grok")):
                 working = name
                 interactive_login(name, state, CPT, sign_in)
         working = args.agent

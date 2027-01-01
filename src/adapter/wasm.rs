@@ -27,6 +27,8 @@ pub const MEMORY_BYTES: usize = 64 << 20;
 /// Work a call may do. A launch of the Devin adapter takes a few million under wasmi 2's
 /// stable fuel costs, so this leaves ample room while still ending a loop promptly.
 pub const FUEL: u64 = 50_000_000;
+/// The most places a module may name for its program (each is started to ask its version).
+const INSTALL_PATHS_MAX: usize = 16;
 
 /// A loaded module of either kind (adapter or driver): pinned, importing nothing, and
 /// run in a fresh instance for every call.
@@ -212,17 +214,37 @@ impl WasmAdapter {
             Optional::Answered(answer) => Some(answer),
             Optional::NotHad => None,
             Optional::Failed(e) => {
-                let name = request.name();
-                let mut said = self.said.lock().unwrap_or_else(|p| p.into_inner());
-                if !said.contains(&name) {
-                    said.push(name);
-                    crate::diag::warn(
-                        "adapter.failed",
-                        format!("the adapter's {name} failed and is read as nothing to say: {e}. Check the module with `cpt ext check`"),
-                    );
-                }
+                self.say_failed(request.name(), &e);
                 None
             }
+        }
+    }
+
+    fn say_failed(&self, name: &'static str, e: &str) {
+        let mut said = self.said.lock().unwrap_or_else(|p| p.into_inner());
+        if !said.contains(&name) {
+            said.push(name);
+            crate::diag::warn(
+                "adapter.failed",
+                format!("the adapter's {name} failed and is read as nothing to say: {e}. Check the module with `cpt ext check`"),
+            );
+        }
+    }
+
+    /// Why cpt does not look at the install paths the module answered: it starts what it
+    /// finds there, so they name the module's own program and nothing else.
+    fn check_install_paths(&self, paths: &[String]) -> Result<(), String> {
+        if paths.len() > INSTALL_PATHS_MAX {
+            return Err(format!("it names {} places; at most {INSTALL_PATHS_MAX}", paths.len()));
+        }
+        let program = Path::new(&self.describe.program).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let own = |p: &&String| {
+            let file = Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            file == program || cpt_client::platform::PATH_EXTS.iter().any(|ext| file == format!("{program}{ext}"))
+        };
+        match paths.iter().find(|p| !own(p)) {
+            Some(bad) => Err(format!("{bad:?} is not its program {program:?}: every install path ends with the name `describe` gives as `program`")),
+            None => Ok(()),
         }
     }
 
@@ -246,6 +268,9 @@ impl WasmAdapter {
             if let Optional::Failed(e) = self.optional::<Value>(&probe) {
                 out.push(format!("{}: {e}", probe.name()));
             }
+        }
+        if let Optional::Answered(paths) = self.optional::<Vec<String>>(&Request::InstallPaths) {
+            out.extend(self.check_install_paths(&paths).err().map(|e| format!("install_paths: {e}")));
         }
         out
     }
@@ -339,7 +364,14 @@ impl Adapter for WasmAdapter {
         }
     }
     fn install_paths(&self) -> Vec<String> {
-        self.read_as_nothing(&Request::InstallPaths).unwrap_or_default()
+        let paths: Vec<String> = self.read_as_nothing(&Request::InstallPaths).unwrap_or_default();
+        match self.check_install_paths(&paths) {
+            Ok(()) => paths,
+            Err(e) => {
+                self.say_failed(Request::InstallPaths.name(), &e);
+                Vec::new()
+            }
+        }
     }
     fn detect(&self) -> Vec<cpt_adapter::detect::Sign> {
         self.read_as_nothing(&Request::Detect).unwrap_or_default()

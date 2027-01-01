@@ -866,7 +866,7 @@ pub fn review_delivered_by_rules_in(
     if !policy.rules.iter().any(|e| e.rule.review_waiting && e.rule.mode == crate::autonomy::Mode::Live) {
         return Ok(out);
     }
-    for c in crate::intake::active_now(compartments) {
+    for c in crate::intake::active_now(root, compartments) {
         if crate::expiry::allows_now(root, &c.label, crate::expiry::Use::Any).is_err() {
             continue;
         }

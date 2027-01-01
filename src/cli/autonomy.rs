@@ -401,7 +401,7 @@ pub(crate) fn autonomy_tick(root: &Path, accepted: &cpt::ext::Accepted) -> Resul
         Ok(b) => done.extend(b),
         Err(e) => done.push(json!({ "decision": "backup", "error": e.to_string() })),
     }
-    let flow_compartments = cpt::intake::compartments_from_scan(&scan)?;
+    let flow_compartments = cpt::intake::compartments_from_scan(&scan);
     let flows = flows_tick_in(root, &config, &state, &policy, &flow_compartments, &scan)?;
     // The keys' records, where rules read them (key_record, context.keys_weakest).
     cpt::judgment::refresh(root, &state)?;

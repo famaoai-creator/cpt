@@ -150,7 +150,7 @@ pub(crate) fn backups_tick_in(
             Err(_) => String::new(),
         };
         let Ok(label) = cpt::Label::parse(&text) else { continue };
-        let Ok(current) = cpt::intake::compartment_here(dir, c) else { continue };
+        let Ok(current) = cpt::intake::compartment_here(root, dir, c) else { continue };
         if current.label != label || label.status != cpt::label::Status::Active || !covered(c.as_str()) {
             continue;
         }

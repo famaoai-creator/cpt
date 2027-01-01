@@ -499,7 +499,7 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>, ex
         return Ok(Vec::new());
     }
     let scan = cpt::run::CompartmentScan::scan(root)?;
-    let compartments = cpt::intake::compartments_from_scan(&scan)?;
+    let compartments = cpt::intake::compartments_from_scan(&scan);
     answer_by_rules_in(root, only, explain, &compartments)
 }
 
@@ -552,8 +552,7 @@ pub(crate) fn answer_by_rules_in(
             continue;
         }
         let authority_current = || {
-            cpt::intake::compartment_here(&c_dir, &q.compartment)
-                .is_ok_and(|current| current.label.status == cpt::label::Status::Active && current.label == label)
+            cpt::intake::active_here(root, &c_dir, &q.compartment).is_ok_and(|current| current.label == label)
                 && (source.is_none() || cpt::dialog::delegated_text_registration(root, &state, &config, &q) == accepted)
         };
         let mut started = false;

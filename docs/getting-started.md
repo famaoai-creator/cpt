@@ -77,7 +77,7 @@ The work item is now `accepted`, the accepted artifact is in `out/summary.md`, t
 
 Run `cpt llms` to inspect available LLMs, read [connections and `allow`](reference/network.md#allow) and [isolation limits](reference/agents.md#limits), then add only the connection names this compartment should use to `.label.toml` (for example, `allow = ["codex"]`).
 
-Inspect the launch plan with `cpt run --print`, then sign in inside the compartment's isolated agent home: run `cpt run` and sign in there, or use the agent's own command (Claude Code: `cpt run --llm claude -- auth login`). (Detection and `--print` alone do not verify login or model access.)
+Inspect the launch plan with `cpt run --print`, then sign in inside the compartment's isolated agent home: run `cpt run` and sign in there, or use the agent's own command (Claude Code: `cpt run --llm claude -- auth login`; Grok Build: `cpt run --llm grok -- login`, then `whoami` — its exit code stays 0 when signed out). (Detection and `--print` alone do not verify login or model access.)
 
 Open a new work item targeting `work/next.md` and ask the running agent to write the summary there, then deliver and review as above. Once you define roles, you can dispatch tasks directly via [`cpt work run --role`](reference/work.md#run-work) or route conversations through [Desk](../projects/desk/README.md).
 
