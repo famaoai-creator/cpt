@@ -551,30 +551,7 @@ impl Drop for Agent {
 /// WebFetch, once the hook has allowed `web`: (text, is_error).
 fn web_fetch(a: &Value) -> Result<(String, bool), String> {
     let url = a["url"].as_str().ok_or("WebFetch needs url")?;
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).ok_or("WebFetch takes http and https addresses")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let (host, port) = match host_port.strip_prefix('[') {
-        Some(v6) => {
-            let (h, p) = v6.split_once(']').ok_or("bad address")?;
-            (h.to_owned(), p.strip_prefix(':').and_then(|p| p.parse().ok()))
-        }
-        None => match host_port.rsplit_once(':') {
-            Some((h, p)) => (h.to_owned(), p.parse().ok()),
-            None => (host_port.to_owned(), None),
-        },
-    };
-    let port = port.unwrap_or(if url.starts_with("https") { 443 } else { 80 });
-    use std::net::ToSocketAddrs;
-    let addrs: Vec<_> = (host.as_str(), port).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.collect();
-    if addrs.is_empty() || addrs.iter().any(|s| crate::egress::internal(s.ip())) {
-        return Err(format!("{host} is on this machine or a private network; WebFetch reaches public addresses only"));
-    }
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false).build();
-    // Connect to the addresses just checked, not to what a second lookup returns (a host
-    // that answers with a public address, then a private one).
-    let http = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), crate::egress::Pinned(addrs));
-    let mut resp = http.get(url).header("user-agent", "cpt-agent").call().map_err(|e| format!("{url}: {e}"))?;
+    let mut resp = crate::webread::get_public(url, "cpt-agent", "WebFetch")?;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
         let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");

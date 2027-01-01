@@ -1,7 +1,7 @@
-//! Fetching a document URL for `cpt read`: public addresses only, every redirect hop
-//! checked again, a pinned resolver so the connection goes to the addresses that were
-//! checked, and a byte limit. The fetch itself is permitted (or not) by the caller —
-//! this module only makes the connection safe to make.
+//! Fetching a public URL, for `cpt read` and the agent's WebFetch: public addresses only, a
+//! pinned resolver so the connection goes to the addresses that were checked, and a byte
+//! limit. `cpt read` follows redirects, each hop checked again. The fetch itself is permitted
+//! (or not) by the caller — this module only makes the connection safe to make.
 
 use std::net::ToSocketAddrs;
 use std::time::Duration;
@@ -52,17 +52,23 @@ fn host_port(url: &str) -> Result<(String, u16), String> {
     Ok((host, port.unwrap_or(if url.starts_with("https") { 443 } else { 80 })))
 }
 
-/// One GET against addresses checked to be public. Redirects come back for the caller
-/// to re-check: a redirect is never followed to an unchecked host.
-fn one_get(url: &str) -> Result<(u16, Option<String>, String, Vec<u8>), String> {
+/// One GET against addresses checked to be public. The connection goes to those addresses,
+/// not to what a second lookup returns (a host that answers with a public address, then a
+/// private one). Redirects come back for the caller to re-check: a redirect is never
+/// followed to an unchecked host. `what` is asking, as the refusal names it.
+pub(crate) fn get_public(url: &str, user_agent: &str, what: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
     let (host, port) = host_port(url)?;
     let addrs: Vec<_> = (host.as_str(), port).to_socket_addrs().map_err(|e| format!("{host}: {e}"))?.collect();
     if addrs.is_empty() || addrs.iter().any(|s| crate::egress::internal(s.ip())) {
-        return Err(format!("{host} is on this machine or a private network; URL reading reaches public addresses only"));
+        return Err(format!("{host} is on this machine or a private network; {what} reaches public addresses only"));
     }
     let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(60))).max_redirects(0).http_status_as_error(false).build();
     let http = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::default(), crate::egress::Pinned(addrs));
-    let mut resp = http.get(url).header("user-agent", "cpt-document-reader").call().map_err(|e| format!("{url}: {e}"))?;
+    http.get(url).header("user-agent", user_agent).call().map_err(|e| format!("{url}: {e}"))
+}
+
+fn one_get(url: &str) -> Result<(u16, Option<String>, String, Vec<u8>), String> {
+    let mut resp = get_public(url, "cpt-document-reader", "URL reading")?;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
         let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();

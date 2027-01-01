@@ -3,27 +3,17 @@
 use serde_json::{json, Value};
 use std::error::Error;
 use std::io::{self, Read, Write};
-use std::net::IpAddr;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+/// The endpoint the channel's token may go to: cpt's one check of that. The refusal does not
+/// repeat the URL, which may hold the credentials it is refused for.
 fn endpoint(raw: &str) -> Result<ureq::http::Uri> {
-    let uri: ureq::http::Uri = raw.parse()?;
-    let host = uri.host().ok_or("channel endpoint has no host")?;
-    let authority = uri.authority().ok_or("channel endpoint has no authority")?;
-    if authority.as_str().contains('@') || uri.query().is_some() || raw.contains('#') {
-        return Err("put channel credentials in the CPT secret store".into());
-    }
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let literal_loopback = host.parse::<IpAddr>().is_ok_and(|addr| addr.is_loopback());
-    match uri.scheme_str() {
-        Some("https") => Ok(uri),
-        Some("http") if literal_loopback => Ok(uri),
-        _ => Err("channel endpoint requires HTTPS, or HTTP on a loopback IP for local transport".into()),
-    }
+    cpt_client::endpoint::api_base(raw).map_err(|why| format!("channel endpoint: {why} (credentials go in the CPT secret store)"))?;
+    Ok(raw.parse()?)
 }
 
 fn backend(url: &str) -> Result<()> {
@@ -130,4 +120,27 @@ fn run() -> Result<ExitCode> {
 
 fn main() -> Result<ExitCode> {
     run()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_token_goes_only_where_cpt_sends_secrets() {
+        for ok in ["https://gateway.example/cpt", "http://localhost:8080/cpt", "http://127.0.0.1:8080", "http://[::1]:8080/cpt"] {
+            assert!(super::endpoint(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://gateway.example/cpt",
+            "http://localhost.evil.example/cpt",
+            "http://127.0.0.1@evil.example/cpt",
+            "http://127.0.0.2:8080/cpt",
+            "https://user:pass@gateway.example/cpt",
+            "https://gateway.example/cpt?token=x",
+            "https://gateway.example/cpt#x",
+            "ftp://127.0.0.1/cpt",
+        ] {
+            let error = super::endpoint(bad).unwrap_err().to_string();
+            assert!(error.contains("127.0.0.1") && !error.contains("user:pass"), "{bad}: {error}");
+        }
+    }
 }

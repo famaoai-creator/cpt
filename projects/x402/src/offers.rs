@@ -1,6 +1,6 @@
 //! What may be bought: the operator's file. A seller's own words never add to it.
 use crate::evm::{Address, Domain};
-use cpt_client::{files, name};
+use cpt_client::{endpoint, files, name};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -87,17 +87,13 @@ impl Offer {
     }
 }
 
+/// A URL a signed payment may be sent to: where cpt sends secrets, without credentials or a
+/// fragment. An offer's own query is part of what is bought.
 fn url_ok(url: &str) -> bool {
-    let Ok(u) = url.parse::<ureq::http::Uri>() else { return false };
-    let local = matches!(u.host(), Some("127.0.0.1" | "localhost"));
     name::word_ok(url, 2048)
         && !url.contains('#')
-        && u.authority().is_some_and(|a| !a.as_str().contains('@'))
-        && match u.scheme_str() {
-            Some("https") => true,
-            Some("http") => local,
-            _ => false,
-        }
+        && url.parse::<ureq::http::Uri>().is_ok_and(|u| u.authority().is_some_and(|a| !a.as_str().contains('@')))
+        && endpoint::may_carry_secret(url)
 }
 
 pub struct Offers(BTreeMap<String, Offer>);
@@ -177,5 +173,9 @@ pay_to = "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
             assert!(Offers::read(&FILE.replacen(from, to, 1)).is_err(), "{to}");
         }
         assert!(Offers::read(&FILE.replace("https://api.example.com", "http://127.0.0.1:8402")).is_ok());
+        assert!(Offers::read(&FILE.replace("https://api.example.com", "http://[::1]:8402")).is_ok());
+        for bad in ["http://api.example.com", "http://localhost.evil.example", "http://127.0.0.1@evil.example", "https://u:p@api.example.com"] {
+            assert!(Offers::read(&FILE.replace("https://api.example.com", bad)).is_err(), "{bad}");
+        }
     }
 }

@@ -207,6 +207,12 @@ pub fn rfc3339_unix(unix: i64) -> String {
     cpt_core::clock::rfc3339(unix)
 }
 
+/// Unix seconds of an RFC 3339 time, in UTC or with an offset, or of a date (its start in
+/// UTC); `None` for a day that does not exist or a time without a zone. cpt's own reading.
+pub fn unix_of_rfc3339(time: &str) -> Option<i64> {
+    cpt_core::clock::parse(time)
+}
+
 /// Bytes as lowercase hexadecimal, without separators.
 pub fn hex(bytes: impl AsRef<[u8]>) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
