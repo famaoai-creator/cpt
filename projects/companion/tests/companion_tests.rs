@@ -1,3 +1,4 @@
+use cpt_client::settings_check::answer;
 use cpt_companion::bridge::{FusionEngine, MAX_WAV_EVENTS};
 use cpt_companion::pack::{
     init_custom_pack, init_starter_pack, load_and_verify, rehash_pack, resolve_compartment_pack, CharacterKind, CharacterSummary, CustomPackSpec, RendererKind,
@@ -8,7 +9,7 @@ use cpt_companion::server::{
     build_shared_state, handle, parse_desk_reply, read_http_request, read_http_request_from, validate_renderer_plugin_path, Request, Response, ServerConfig,
     SharedState,
 };
-use cpt_companion::settings::handle_check_settings;
+use cpt_companion::settings::check_settings;
 use cpt_companion::state::{reduce_snapshot, Locale, SnapshotInput};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -733,31 +734,30 @@ fn settings_check_validates_ext_companion_toml_and_rejects_bad_inputs() {
     let schema: Value = serde_json::from_str(&fs::read_to_string(&schema_path).unwrap()).unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
 
-    let valid = handle_check_settings(
-        r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"default_pack":"cpt-fox","packs_dir":"/tmp/packs","compartments":{"acme":{"pack":"cpt-owl"}}}}"#,
-    )
+    let valid = answer(
+        r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"default_pack":"cpt-fox","packs_dir":"/tmp/packs","compartments":{"acme":{"pack":"cpt-owl"}}}}"#, check_settings)
     .unwrap();
     assert!(validator.is_valid(&valid));
     assert_eq!(valid["ok"], true);
     assert!(valid["problems"].as_array().unwrap().is_empty());
 
-    let bad_path = handle_check_settings(
+    let bad_path = answer(
         r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"packs_dir":"../escape"}}"#,
+        check_settings,
     )
     .unwrap();
     assert!(validator.is_valid(&bad_path));
     assert_eq!(bad_path["ok"], false);
     assert!(!bad_path["problems"].as_array().unwrap().is_empty());
 
-    let bad_comp = handle_check_settings(
-        r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"compartments":{"BAD_NAME":{"pack":"cpt-fox"}}}}"#,
-    )
+    let bad_comp = answer(
+        r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"compartments":{"BAD_NAME":{"pack":"cpt-fox"}}}}"#, check_settings)
     .unwrap();
     assert!(validator.is_valid(&bad_comp));
     assert_eq!(bad_comp["ok"], false);
 
     let unknown_key =
-        handle_check_settings(r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"mystery":true}}"#)
+        answer(r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"mystery":true}}"#, check_settings)
             .unwrap();
     assert!(validator.is_valid(&unknown_key));
     assert_eq!(unknown_key["ok"], false);
@@ -1104,16 +1104,15 @@ fn builtin_renderers_and_optional_renderer_plugin_are_served_safely() {
     let info_with: Value = serde_json::from_slice(&server_call(&with_plugin, key, "GET", "/api/info", &[("X-Cpt-Companion", key)], &[]).body).unwrap();
     assert_eq!(info_with["renderer_plugin_configured"], true);
 
-    let ok_cfg = handle_check_settings(&format!(
+    let ok_cfg = answer(&format!(
         "{{\"schema\":\"cpt.settings-check-request/1\",\"extension\":\"companion\",\"file\":\"ext/companion.toml\",\"settings\":{{\"renderer_plugin\":\"{}\"}}}}",
         plugin_path.display()
-    ))
+    ), check_settings)
     .unwrap();
     assert_eq!(ok_cfg["ok"], true);
 
-    let bad_cfg = handle_check_settings(
-        r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"renderer_plugin":"/tmp/not-a-script.py"}}"#,
-    )
+    let bad_cfg = answer(
+        r#"{"schema":"cpt.settings-check-request/1","extension":"companion","file":"ext/companion.toml","settings":{"renderer_plugin":"/tmp/not-a-script.py"}}"#, check_settings)
     .unwrap();
     assert_eq!(bad_cfg["ok"], false);
 }

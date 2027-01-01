@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Deterministic checks for a customer-offboarding handover pack."""
-import json
 import re
 import sys
-from pathlib import Path
 
 sys.dont_write_bytecode = True
-from cpt_client import load_def, read_text, run  # noqa: E402
+from cpt_client import load_def, run  # noqa: E402
+from cpt_lint import Artifact, answer, command, strings  # noqa: E402
 
 SCHEMA = "cpt.offboarding-lint/1"
 MAX_BYTES = 256 * 1024
-HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 SHA256 = re.compile(r"\b[0-9a-f]{64}\b")
 
 
@@ -19,52 +17,29 @@ def policy(path):
         return {"required_sections": ["Inventory", "Handover plan", "Handover pack", "Verification", "Close decision"], "inventory_categories": [], "required_evidence": [], "close_requires": []}
     data = load_def(path, "cpt.offboarding-policy/1")
     for key in ("required_sections", "inventory_categories", "required_evidence"):
-        if not isinstance(data.get(key), list) or any(not isinstance(x, str) or not x for x in data[key]):
-            raise ValueError(f"policy {key} must be a list of strings")
-    close = data.get("close_requires", [])
-    if not isinstance(close, list) or any(not isinstance(x, str) or not x for x in close):
-        raise ValueError("policy close_requires must be a list of strings")
+        strings(data, key, "policy")
+    strings(data, "close_requires", "policy", optional=True)
     return data
 
 
 def lint(artifact, policy_path=None):
-    path = Path(artifact)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("artifact is not a plain file")
-    text = read_text(path, MAX_BYTES, "artifact")
+    pack = Artifact(artifact, MAX_BYTES)
     p = policy(policy_path)
-    findings = []
-    lines = text.splitlines()
-    headings = [(i, m.group(1).strip()) for i, line in enumerate(lines, 1) if (m := HEADING.match(line))]
-    for section in p["required_sections"]:
-        if not any(title == section or title.startswith(section) for _, title in headings):
-            findings.append({"rule": "required-section", "message": f"missing section: {section}"})
-    lower = text.lower()
-    for category in p["inventory_categories"]:
-        if category.lower() not in lower:
-            findings.append({"rule": "inventory-category", "message": f"inventory does not cover: {category}"})
-    for evidence in p["required_evidence"]:
-        if evidence.lower() not in lower:
-            findings.append({"rule": "required-evidence", "message": f"handover evidence missing: {evidence}"})
-    if not SHA256.search(text):
+    findings = pack.missing_sections(p["required_sections"])
+    findings += pack.unnamed(p["inventory_categories"], "inventory-category", "inventory does not cover")
+    findings += pack.unnamed(p["required_evidence"], "required-evidence", "handover evidence missing")
+    if not SHA256.search(pack.text):
         findings.append({"rule": "evidence-hash", "message": "no sha256 evidence digest is recorded"})
-    for required in p.get("close_requires", []):
-        if required.lower() not in lower:
-            findings.append({"rule": "close-requirement", "message": f"close criterion not addressed: {required}"})
-    if re.search(r"close decision:\s*close\b", lower) and ("open work: unresolved" in lower or "unsent items: unresolved" in lower):
+    findings += pack.unnamed(p.get("close_requires", []), "close-requirement", "close criterion not addressed")
+    if re.search(r"close decision:\s*close\b", pack.lower) and ("open work: unresolved" in pack.lower or "unsent items: unresolved" in pack.lower):
         findings.append({"rule": "close-blocked", "message": "close is recommended while open work or unsent items are unresolved"})
-    if "human decision: required" not in lower:
+    if "human decision: required" not in pack.lower:
         findings.append({"rule": "human-decision", "message": "the pack must say: Human decision: required"})
-    return {"schema": SCHEMA, "ok": not findings, "findings": findings, "artifact": str(path), "policy": str(policy_path) if policy_path else None}
+    return answer(SCHEMA, findings, pack, policy_path)
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
-        raise ValueError("usage: offboarding-lint.py <handover-pack.md> [cpt-def-show.json]")
-    out = lint(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)
-    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
-    if not out["ok"]:
-        raise SystemExit(1)
+    return command(lint, "offboarding-lint.py <handover-pack.md> [cpt-def-show.json]")
 
 
 if __name__ == "__main__":

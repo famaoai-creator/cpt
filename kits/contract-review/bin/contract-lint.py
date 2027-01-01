@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Deterministic checks for a contract review artifact."""
-import json
 import re
 import sys
-from pathlib import Path
 
 sys.dont_write_bytecode = True
-from cpt_client import load_def, read_text, run  # noqa: E402
+from cpt_client import load_def, run  # noqa: E402
+from cpt_lint import Artifact, answer, command, strings  # noqa: E402
 
 SCHEMA = "cpt.contract-lint/1"
 MAX_BYTES = 384 * 1024
-HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 CLAUSE_REF = re.compile(r"(clause|条項|section)\s*[0-9ivxIVX]+", re.IGNORECASE)
 SEVERITY = re.compile(r"severity\s*[:：]\s*(critical|high|medium|low|info|重大|高|中|低)", re.IGNORECASE)
 
@@ -20,51 +18,32 @@ def load_policy(path):
         return {"review_sections": ["Clause map", "Issues", "Questions", "Redline guidance", "Human judgment"], "required_clauses": [], "prohibited_clauses": []}
     data = load_def(path, "cpt.contract-playbook/1")
     for key in ("review_sections", "required_clauses", "prohibited_clauses"):
-        if not isinstance(data.get(key), list) or any(not isinstance(x, str) or not x for x in data[key]):
-            raise ValueError(f"playbook {key} must be a list of strings")
+        strings(data, key, "playbook")
     return data
 
 
 def lint(artifact, policy_path=None):
-    path = Path(artifact)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("artifact is not a plain file")
-    text = read_text(path, MAX_BYTES, "artifact")
+    pack = Artifact(artifact, MAX_BYTES)
     policy = load_policy(policy_path)
-    lines = text.splitlines()
-    headings = [(i, m.group(1).strip()) for i, line in enumerate(lines, 1) if (m := HEADING.match(line))]
-    findings = []
-    for section in policy["review_sections"]:
-        if not any(title == section or title.startswith(section) for _, title in headings):
-            findings.append({"rule": "required-section", "message": f"missing section: {section}"})
-    lower = text.lower()
-    for clause in policy["required_clauses"]:
-        if clause.lower() not in lower:
-            findings.append({"rule": "required-clause", "message": f"playbook required clause not assessed: {clause}"})
-    for clause in policy["prohibited_clauses"]:
-        if clause.lower() not in lower:
-            findings.append({"rule": "prohibited-clause", "message": f"playbook prohibited clause not assessed: {clause}"})
-    if not CLAUSE_REF.search(text):
+    findings = pack.missing_sections(policy["review_sections"])
+    findings += pack.unnamed(policy["required_clauses"], "required-clause", "playbook required clause not assessed")
+    findings += pack.unnamed(policy["prohibited_clauses"], "prohibited-clause", "playbook prohibited clause not assessed")
+    if not CLAUSE_REF.search(pack.text):
         findings.append({"rule": "clause-evidence", "message": "no clause or section reference is cited"})
-    issue_lines = [line for line in lines if line.lstrip().startswith(("-", "*")) and ("severity" in line.lower() or "重要度" in line)]
+    issue_lines = [line for line in pack.lines if line.lstrip().startswith(("-", "*")) and ("severity" in line.lower() or "重要度" in line)]
     if issue_lines and not any(SEVERITY.search(line) for line in issue_lines):
         findings.append({"rule": "severity", "message": "issue list does not use a recognized severity"})
-    if "not legal advice" not in lower and "法務判断ではありません" not in text:
+    if "not legal advice" not in pack.lower and "法務判断ではありません" not in pack.text:
         findings.append({"rule": "legal-judgment", "message": "the review must state it is not final legal advice"})
-    if "human decision: required" not in lower:
+    if "human decision: required" not in pack.lower:
         findings.append({"rule": "human-decision", "message": "the review must say: Human decision: required"})
-    if re.search(r"\b(we accept|agreed to accept|受諾しました|承諾済み)\b", lower):
+    if re.search(r"\b(we accept|agreed to accept|受諾しました|承諾済み)\b", pack.lower):
         findings.append({"rule": "no-acceptance", "message": "the review must not claim terms were accepted"})
-    return {"schema": SCHEMA, "ok": not findings, "findings": findings, "artifact": str(path), "policy": str(policy_path) if policy_path else None}
+    return answer(SCHEMA, findings, pack, policy_path)
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
-        raise ValueError("usage: contract-lint.py <contract-review.md> [cpt-def-show.json]")
-    out = lint(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)
-    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
-    if not out["ok"]:
-        raise SystemExit(1)
+    return command(lint, "contract-lint.py <contract-review.md> [cpt-def-show.json]")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use cpt_client::Cpt;
-use cpt_ops::model::{handle_check_settings, GoalStatus, Settings, MAX_PANEL_STDIN_BYTES, MAX_SETTINGS_CHECK_STDIN_BYTES};
+use cpt_ops::model::{check_settings, GoalStatus, Settings, MAX_PANEL_STDIN_BYTES};
 use cpt_ops::observe::observe_tree;
 use cpt_ops::panel::{build_panel, parse_panel_request, request_locale};
 use cpt_ops::reconcile::RealCptBackend;
@@ -27,9 +27,7 @@ fn run() -> Result<ExitCode, cpt_client::Error> {
         return Ok(run_init_snippets(&args[1..])?);
     }
     if args.as_slice() == ["check-settings"] {
-        let raw = cpt_client::files::read_string_at_most(std::io::stdin(), MAX_SETTINGS_CHECK_STDIN_BYTES).map_err(|e| format!("read stdin: {e}"))?;
-        let ans = handle_check_settings(&raw)?;
-        println!("{ans}");
+        cpt_client::settings_check::run(check_settings)?;
         return Ok(ExitCode::SUCCESS);
     }
 

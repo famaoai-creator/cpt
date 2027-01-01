@@ -1,16 +1,14 @@
 //! Governed operator settings (`ext/companion.toml`) and `cpt.settings-check/1` validator.
 
 use crate::state::Locale;
-use serde_json::{json, Value};
+use cpt_client::settings_check::{Problem, Request};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const SETTINGS_FILE: &str = "ext/companion.toml";
-pub const SETTINGS_CHECK_REQUEST_SCHEMA: &str = "cpt.settings-check-request/1";
-pub const SETTINGS_CHECK_SCHEMA: &str = "cpt.settings-check/1";
 /// The use the person declares for push-to-talk (`[cpt.uses.dictate]`), and its contract.
 pub const DICTATE: (&str, &str) = ("dictate", cpt_client::contracts::DICTATE);
-pub const MAX_SETTINGS_CHECK_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompanionSettings {
@@ -186,36 +184,13 @@ pub fn validate_and_parse(settings: &Value) -> Result<CompanionSettings, Vec<(St
     }
 }
 
-/// Handle `cpt-companion check-settings` reading one `cpt.settings-check-request/1`
-/// from `cpt-console` and returning `cpt.settings-check/1`.
-pub fn handle_check_settings(req_raw: &str) -> Result<Value, String> {
-    let req: Value = serde_json::from_str(req_raw).map_err(|e| format!("invalid settings check JSON: {e}"))?;
-    if req["schema"].as_str() != Some(SETTINGS_CHECK_REQUEST_SCHEMA) {
-        return Err(format!("expected {SETTINGS_CHECK_REQUEST_SCHEMA}"));
-    }
-    let file = req["file"].as_str().unwrap_or("");
+/// What is wrong with new values of `ext/companion.toml` (`cpt-companion check-settings`).
+pub fn check_settings(request: &Request) -> Vec<Problem> {
+    let file = request.file.as_deref().unwrap_or("");
     if file != SETTINGS_FILE {
-        return Ok(json!({
-            "schema": SETTINGS_CHECK_SCHEMA,
-            "ok": false,
-            "problems": [{ "key": "", "message": format!("expected file {SETTINGS_FILE:?}, got {file:?}") }]
-        }));
+        return vec![(String::new(), format!("expected file {SETTINGS_FILE:?}, got {file:?}"))];
     }
-    match validate_and_parse(&req["settings"]) {
-        Ok(_) => Ok(json!({
-            "schema": SETTINGS_CHECK_SCHEMA,
-            "ok": true,
-            "problems": []
-        })),
-        Err(problems) => {
-            let list: Vec<Value> = problems.into_iter().map(|(key, message)| json!({ "key": key, "message": message })).collect();
-            Ok(json!({
-                "schema": SETTINGS_CHECK_SCHEMA,
-                "ok": false,
-                "problems": list
-            }))
-        }
-    }
+    validate_and_parse(&request.settings).err().unwrap_or_default()
 }
 
 /// Load and validate `ext/companion.toml` via `cpt_client::Cpt::extension_settings`.

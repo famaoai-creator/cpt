@@ -7,13 +7,13 @@ Exit 0 means no immediate findings; 1 means facts include findings; 2 means coll
 import hashlib
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from cpt_client import Cpt, CptError, run  # noqa: E402
+from cpt_client import CptError, run  # noqa: E402
+from cpt_operator import operator_client  # noqa: E402
 
 SCHEMA = "cpt.compliance-evidence/1"
 MAX_ANSWER = 16 * 1024 * 1024
@@ -69,14 +69,7 @@ def hold_relevant(scope, compartment):
 
 
 def collect(exe, compartment_dir, since, publish_facts=False):
-    cpt_path = Path(exe)
-    if not cpt_path.is_absolute():
-        raise ValueError("the cpt executable must be an absolute path")
-    scope = Path(compartment_dir).resolve(strict=True)
-    base = Cpt(str(cpt_path), cwd=scope)
-    caller = call(base, ["caller"], "cpt.caller/1").value
-    if caller.get("session"):
-        raise ValueError("run evidence collection as an operator, outside CPT sessions")
+    base = operator_client(exe, compartment_dir, "evidence collection")
     location = call(base, ["which", "."], "cpt.which/1").value
     compartment = location.get("compartment")
     if not compartment:

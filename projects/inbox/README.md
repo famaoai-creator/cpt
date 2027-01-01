@@ -2,7 +2,7 @@
 
 `projects/inbox` is a minimal operator CLI for submitting mixed executive/personal requests into CPT's personal (`personal = true`, conventionally `self`) `drop` source and letting CPT core handle deterministic `route`, read-only `classify`, receiver filters, `triage`, `dispatch`, and audit logging.
 
-It uses only the Python standard library and [`bin/cpt_client.py`](bin/cpt_client.py), refuses to run inside CPT sessions, and never bypasses CPT core contracts.
+It uses only the Python standard library, [`bin/cpt_client.py`](bin/cpt_client.py) and [`bin/cpt_operator.py`](bin/cpt_operator.py), refuses to run inside CPT sessions, and never bypasses CPT core contracts.
 
 ## Setup
 

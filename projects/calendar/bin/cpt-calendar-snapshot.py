@@ -27,7 +27,8 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from cpt_client import Cpt, run  # noqa: E402
+from cpt_client import run  # noqa: E402
+from cpt_operator import operator_client  # noqa: E402
 
 SCHEMA = "cpt.calendar-snapshot/1"
 EVENTS_SCHEMA = "cpt.calendar-events/1"
@@ -133,14 +134,7 @@ def write_whole(path, data):
 
 
 def snapshot(exe, compartment_dir):
-    cpt_path = Path(exe)
-    if not cpt_path.is_absolute():
-        fail("the cpt executable must be an absolute path")
-    folder = Path(compartment_dir).resolve(strict=True)
-    base = Cpt(str(cpt_path), cwd=folder)
-    caller = base.call(["caller"], "cpt.caller/1", timeout=30)
-    if caller.value.get("session"):
-        fail("run calendar snapshot as an operator, outside CPT sessions")
+    base = operator_client(exe, compartment_dir, "calendar snapshot")
     location = base.call(["which", "."], "cpt.which/1", timeout=30).value
     compartment = location.get("compartment")
     if not compartment:

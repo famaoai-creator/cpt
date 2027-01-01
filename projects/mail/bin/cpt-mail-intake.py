@@ -19,14 +19,14 @@ so a repeated poll is idempotent and an item already in the inbox is never repla
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from cpt_client import Cpt, CptError, run  # noqa: E402
+from cpt_client import CptError, run  # noqa: E402
+from cpt_operator import operator_client  # noqa: E402
 
 SCHEMA = "cpt.mail-intake/1"
 MESSAGE_SCHEMA = "cpt.mail-message/1"
@@ -148,14 +148,7 @@ def put_message(client, compartment, source, provider, message):
 
 
 def collect(exe, compartment_dir):
-    cpt_path = Path(exe)
-    if not cpt_path.is_absolute():
-        fail("the cpt executable must be an absolute path")
-    folder = Path(compartment_dir).resolve(strict=True)
-    base = Cpt(str(cpt_path), cwd=folder)
-    caller = base.call(["caller"], "cpt.caller/1", timeout=30)
-    if caller.value.get("session"):
-        fail("run mail intake as an operator, outside CPT sessions")
+    base = operator_client(exe, compartment_dir, "mail intake")
     location = base.call(["which", "."], "cpt.which/1", timeout=30).value
     compartment = location.get("compartment")
     if not compartment:
