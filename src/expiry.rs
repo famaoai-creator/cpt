@@ -349,19 +349,15 @@ pub fn open_now(root: &std::path::Path, l: &Label) -> Result<bool, String> {
 
 /// What a label's change widens of its life (for [`crate::label`]'s `wider`): a later or
 /// removed `until`, a longer `grace`, an `end` moved back. `warn` only tells, and widens nothing.
-pub fn wider(old: &Label, new: &Label) -> Option<&'static str> {
-    match (&old.until, &new.until) {
-        (Some(_), None) => return Some("until"),
-        (Some(o), Some(n)) if n > o => return Some("until"),
-        _ => {}
-    }
-    if grace_days(new) > grace_days(old) {
-        return Some("grace");
-    }
-    if new.end.rank() < old.end.rank() {
-        return Some("end");
-    }
-    None
+pub fn wider(old: &Label, new: &Label) -> impl Iterator<Item = &'static str> {
+    let until = match (&old.until, &new.until) {
+        (Some(_), None) => true,
+        (Some(o), Some(n)) => n > o,
+        (None, _) => false,
+    };
+    let grace = grace_days(new) > grace_days(old);
+    let end = new.end.rank() < old.end.rank();
+    [(until, "until"), (grace, "grace"), (end, "end")].into_iter().filter(|(w, _)| *w).map(|(_, what)| what)
 }
 
 #[cfg(test)]
@@ -423,12 +419,12 @@ mod tests {
     #[test]
     fn a_rule_may_shorten_until_and_only_the_person_extends_it() {
         let old = label("until = \"2027-03-31\"\ngrace = \"3d\"\nend = \"close\"\n");
-        assert_eq!(wider(&old, &label("until = \"2027-03-01\"\ngrace = \"1d\"\nend = \"close\"\nwarn = \"30d\"\n")), None);
-        assert_eq!(wider(&old, &label("until = \"2027-04-30\"\ngrace = \"3d\"\nend = \"close\"\n")), Some("until"));
-        assert_eq!(wider(&old, &label("")), Some("until"), "taking until away is the person's");
-        assert_eq!(wider(&old, &label("until = \"2027-03-31\"\ngrace = \"5d\"\nend = \"close\"\n")), Some("grace"));
-        assert_eq!(wider(&old, &label("until = \"2027-03-31\"\ngrace = \"3d\"\n")), Some("end"));
-        assert_eq!(wider(&label(""), &label("until = \"2027-03-31\"\nend = \"close\"\n")), None, "giving an end narrows");
+        assert_eq!(wider(&old, &label("until = \"2027-03-01\"\ngrace = \"1d\"\nend = \"close\"\nwarn = \"30d\"\n")).next(), None);
+        assert_eq!(wider(&old, &label("until = \"2027-04-30\"\ngrace = \"3d\"\nend = \"close\"\n")).next(), Some("until"));
+        assert_eq!(wider(&old, &label("")).next(), Some("until"), "taking until away is the person's");
+        assert_eq!(wider(&old, &label("until = \"2027-03-31\"\ngrace = \"5d\"\nend = \"close\"\n")).next(), Some("grace"));
+        assert_eq!(wider(&old, &label("until = \"2027-03-31\"\ngrace = \"3d\"\n")).next(), Some("end"));
+        assert_eq!(wider(&label(""), &label("until = \"2027-03-31\"\nend = \"close\"\n")).next(), None, "giving an end narrows");
     }
 
     #[test]

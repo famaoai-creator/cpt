@@ -30,7 +30,7 @@ checked: 2027-01-01
 | 項目 | いまの状態と次にすること | 出典 |
 |---|---|---|
 | 枠をラベルの外へ広げる | ラベルの枠と、案への印まである。委任の規則、金額と回数、期限の長さにも、変更後の全体に対する上限を書けるようにする。規則を任せる前に要る | [記録](notes/settings-steward-concept.md)、[決定](decisions/frame-written-as-a-label.md) |
-| 枠の中の設定の変更を任せる | ラベルの枠の判定はある。人がラベルから外したものを戻す変更は枠の中でも人に尋ねるようにし（[決定](decisions/taken-away-stays-away.md)）、確認係、変更ごとの期限、影モードでの比較を足し、狭める変更から順に任せる。規則を有効にすることも枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md) |
+| 枠の中の設定の変更を任せる | ラベルの枠の判定、外したものを戻さない判定、影モードでの比較まである。実際の案件で、規則の答えが人の答えと合うかを見る。合うと分かったら、狭める変更から任せる（cpt が設定係を起動し、その案だけを適用する）。広げる変更は、確認係と、変更ごとの期限（自動で戻す）ができてから。規則を有効にすることも枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md)、[決定](decisions/taken-away-stays-away.md) |
 | 人への質問と取り込みの運用を測る | 合成した案件でしか試していない。同種の実案件で、初稿までの時間、人の回答回数、差し戻し、期限超過を比べる。 | [note](notes/actor-delegation-concept.md) |
 | コンパートメントをまたぐ案件（v2） | 未実装。A 社の案件が契約に沿った封筒を出し、B 社が受信箱で受けて自分の案件を開く形で設計する。 | [note](notes/case-draft.md) |
 | キュレーターの定期点検と直す順番 | 退役の候補を報告する手順は skill にあるが、レシピ `curate` は旗が来たときしか開かない。定期に開く入口と、計測で順番を決める手順を足す。 | [note](notes/knowledge-factory-plan.md) |

@@ -2,6 +2,10 @@
 //! Anything outside a session may propose one; only the person sets it, at the terminal or
 //! the console, by applying it. What they read is the difference between the label as it is
 //! and the frame, worked out here and not by who proposed it.
+//!
+//! Also here: what a rule in the shadow would say of a proposed change of the label
+//! ([`compare`]), beside what the person answers ([`compared`]). It is a record and applies
+//! nothing.
 use super::{add, changes, sha, shown_in_full, Proposal, What};
 use crate::frame;
 use serde_json::{json, Value};
@@ -37,7 +41,8 @@ pub fn propose_frame(
     if let Some(what) = crate::label::widens(text, &label) {
         return Err(format!("the proposed frame does not hold the label as it is ({what}): write it as the label with what may be added").into());
     }
-    if before.as_deref() == Some(text) {
+    // The same frame again is how what was taken away comes to be delegated again.
+    if before.as_deref() == Some(text) && frame::show(root, config, state, id)?["asked"].as_array().is_some_and(Vec::is_empty) {
         return Err("the proposed frame is the frame as it is: nothing to propose".into());
     }
     shown_in_full(changes(&label, text).len())?;
@@ -73,5 +78,47 @@ pub(super) fn apply(p: &Proposal, root: &Path, config: &Path, state: &Path, by: 
     let was = before.as_deref().map(sha).unwrap_or_default();
     crate::ext::config_put(Some(root), config, state, &file, &p.text, Some(&was), by)?;
     let h = crate::ext::accept_file(Some(root), config, state, &file, &sha(&p.text), by, &p.id)?;
+    // Last: until this is written the frame is held to what was taken away before, or not used.
+    frame::taken::start(root, &p.compartment, &label)?;
     Ok(json!({ "proposal": p.id, "frame": config.join(&file), "sha256": h, "accepted": true }))
+}
+
+/// The subject a shadow decision on proposal `id` is kept under, by what the rule was asked.
+fn subject(op: &str, id: &str) -> String {
+    format!("{op}:{id}")
+}
+
+/// Ask the person's rules what they would do with the proposed label `p`, and keep it: a change
+/// that only narrows (`frame-narrow`), or widens inside the frame (`frame-widen`). Anything
+/// else no rule is asked. What cannot be kept is said and stops nothing: the proposal stands.
+pub(super) fn compare(root: &Path, state: &Path, p: &Proposal, before: &str, at: i64) {
+    use crate::autonomy::{consider, load, record, Ask, Considered, Mode, FRAME_NARROW, FRAME_WIDEN};
+    let Some(config) = cpt_client::env::config_dir() else { return };
+    let kept = || -> Result<(), String> {
+        let op = match frame::judge(&frame::of(root, &config, state, &p.compartment), before, &p.text) {
+            frame::Verdict::Narrows => FRAME_NARROW,
+            frame::Verdict::Inside => FRAME_WIDEN,
+            _ => return Ok(()),
+        };
+        let policy = load(&config)?;
+        let subject = subject(op, &p.id);
+        let ask = Ask { decision: "label", compartment: &p.compartment, subject: &subject, what: op, actor: Some("program"), ..Default::default() };
+        match consider(state, &policy, &ask, at)? {
+            // No rule is live for these (src/autonomy/load.rs); one that were is not recorded as
+            // having decided.
+            Considered::Rule(r) if r.mode == Mode::Shadow => record(root, state, &policy, &ask, &r, at).map(|_| ()),
+            _ => Ok(()),
+        }
+    };
+    if let Err(e) = kept() {
+        crate::diag::note("proposal", format!("{}: what a rule would have said of it is not recorded: {e}", p.id));
+    }
+}
+
+/// The person answered proposal `id`: whether a rule in the shadow agreed.
+pub(super) fn compared(state: &Path, id: &str, applied: bool, by: &str) {
+    for op in [crate::autonomy::FRAME_NARROW, crate::autonomy::FRAME_WIDEN] {
+        // The change is made: a record that cannot be written does not undo it.
+        let _ = crate::autonomy::person_decided(state, &["label"], &subject(op, id), if applied { op } else { "reject" }, by);
+    }
 }

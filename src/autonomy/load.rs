@@ -230,6 +230,13 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 return Err(format!("{}: a rule's {key} is one line of at most {MAX_SAID} characters", path.display()));
             }
         }
+        // What the person answers is compared first; making it count is a decision of its own.
+        if d == "label" && r.mode == Mode::Live && r.what.iter().any(|w| w == FRAME_NARROW || w == FRAME_WIDEN) {
+            return Err(format!(
+                "{}: a label rule for {FRAME_NARROW} or {FRAME_WIDEN} is in the shadow only so far (mode = \"shadow\"): it is compared with your answers, and a proposed change of a label stays yours to apply",
+                path.display()
+            ));
+        }
         if d == "external" {
             let known = |w: &String| OPT_IN.contains(&(d, w.as_str()));
             let once = r.what.iter().enumerate().all(|(i, w)| !r.what[..i].contains(w));

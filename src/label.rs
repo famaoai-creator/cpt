@@ -578,34 +578,57 @@ fn kept<K: Ord, V: PartialEq>(new: &std::collections::BTreeMap<K, V>, old: &std:
     new.iter().all(|(k, v)| old.get(k) == Some(v))
 }
 
+/// The first thing `new` gives that `old` does not.
 fn wider(old: &Label, new: &Label) -> Option<String> {
-    let say = |s: &str| Some(s.to_owned());
-    if !subset(&new.allow, &old.allow) {
-        return say("allow");
+    gives(old, new).into_iter().next().map(|g| g.item)
+}
+
+/// A thing one label gives and another does not: an item of the label, and of a list that is
+/// read by its entries (`allow`, `devices`), the entry.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Given {
+    pub item: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+}
+
+impl fmt::Display for Given {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.entry {
+            Some(e) => write!(f, "{} {e:?}", self.item),
+            None => f.write_str(&self.item),
+        }
     }
+}
+
+/// Everything `new` gives that `old` does not, in the order a reader is told of it. The one
+/// comparison of two labels: narrowing, the frame and what was taken away are all read off it.
+pub(crate) fn gives(old: &Label, new: &Label) -> Vec<Given> {
+    let mut out: Vec<Given> = Vec::new();
+    for (item, new, old) in [("allow", &new.allow, &old.allow), ("devices", &new.devices, &old.devices)] {
+        out.extend(new.iter().filter(|n| !old.contains(n)).map(|n| Given { item: item.into(), entry: Some(n.clone()) }));
+    }
+    let mut say = |item: String| out.push(Given { item, entry: None });
     if (new.llms.adoption != Adoption::Manual
         && (old.llms.adoption == Adoption::Manual
             || (old.llms.adoption == Adoption::LocalOnly && new.llms.adoption == Adoption::AllEligible)
             || !within(&new.llms.names, &old.llms.names)))
         || new.llms.selection != old.llms.selection
     {
-        return say("llms");
+        say("llms".into());
     }
     if new.personal != old.personal || new.inner != old.inner || new.status != old.status {
-        return say("personal, inner or status");
-    }
-    if !subset(&new.devices, &old.devices) {
-        return say("devices");
+        say("personal, inner or status".into());
     }
     for (d, to) in &new.lend {
         if old.lend.get(d).is_none_or(|o| !to.iter().all(|c| o.contains(c))) {
-            return Some(format!("lend.{d}"));
+            say(format!("lend.{d}"));
         }
     }
     match (&new.talk, &old.talk) {
         (None, _) => {}
-        (Some(_), None) => return say("talk"),
-        (Some(n), Some(o)) if n.messages > o.messages || n.peers > o.peers => return say("talk"),
+        (Some(_), None) => say("talk".into()),
+        (Some(n), Some(o)) if n.messages > o.messages || n.peers > o.peers => say("talk".into()),
         _ => {}
     }
     for (name, r) in &new.role {
@@ -640,31 +663,31 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
             }
         };
         if !ok {
-            return Some(format!("role.{name}"));
+            say(format!("role.{name}"));
         }
     }
     if !kept(&new.intake, &old.intake) {
-        return say("intake");
+        say("intake".into());
     }
     if let Some(s) = &new.scout {
         if !old.scout.as_ref().is_some_and(|prior| s.narrows(prior)) {
-            return say("scout");
+            say("scout".into());
         }
     }
     if !kept(&new.recipe, &old.recipe) {
-        return say("recipe");
+        say("recipe".into());
     }
     if !kept(&new.channel, &old.channel) {
-        return say("channel");
+        say("channel".into());
     }
     if new.keep != old.keep {
-        return say("keep");
+        say("keep".into());
     }
     if !kept(&new.process, &old.process) {
-        return say("process");
+        say("process".into());
     }
     if !kept(&new.handover, &old.handover) {
-        return say("handover");
+        say("handover".into());
     }
     // A place, the agents' memory, a worker or a claim added or changed takes more out of the
     // tree: the person's. Fewer generations kept, a longer every, the memory, a worker, a
@@ -678,10 +701,11 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
                 && p.claims.iter().all(|(k, v)| o.claims.get(k) == Some(v))
         });
         if !ok {
-            return Some(format!("backup.{name}"));
+            say(format!("backup.{name}"));
         }
     }
-    crate::expiry::wider(old, new).map(str::to_owned)
+    crate::expiry::wider(old, new).for_each(|what| say(what.into()));
+    out
 }
 
 /// The lock every write of compartment `id`'s label through cpt takes (`set`, and a rule
@@ -765,6 +789,7 @@ fn commit(
         &serde_json::json!({ "tool": "cpt label", "access": "label", "event": "label-changed", "compartment": id, "allowed": true,
         "before_sha256": before_sha, "sha256": after_sha, "allow": l.allow, "by": by }),
     )?;
+    crate::frame::taken::wrote(root, id, before, text)?;
     Ok((true, after_sha))
 }
 

@@ -15,10 +15,10 @@
     "error": { "type": "string" },
     "frame": {
       "type": "object",
-      "description": "when ok: how the whole label would stand against the frame the person set (cpt label frame). narrows: it widens nothing; inside: it widens and stays in the frame; over: what of it the frame does not hold (why); none: it widens and no frame is set; unusable: the frame that is there is not accepted as it is or not readable, and nothing is said of the change, also of one that narrows (why). A mark only: nothing is applied on it",
+      "description": "when ok: how the whole label would stand against the frame the person set (cpt label frame). narrows: it widens nothing; inside: it widens and stays in the frame; over: what of it the frame does not hold (why); taken: it stays in the frame and gives back what the person took away since they set it (why); none: it widens and no frame is set; unusable: the frame that is there is not accepted as it is or not readable, and nothing is said of the change, also of one that narrows (why). A mark only: nothing is applied on it",
       "required": ["verdict"],
       "properties": {
-        "verdict": { "enum": ["narrows", "inside", "over", "none", "unusable"] },
+        "verdict": { "enum": ["narrows", "inside", "over", "taken", "none", "unusable"] },
         "why": { "type": "string" }
       }
     },

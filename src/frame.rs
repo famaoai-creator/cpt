@@ -7,10 +7,15 @@
 //!
 //! [`judge`] is the one place where a change is held against it. It compares the whole label
 //! the change would leave, not the change, so small changes do not add up past the frame.
+//! What the person took away since they set the frame is asked too, though the frame holds it
+//! ([`taken`]).
+//!
 //! Nothing is applied on its verdict: it is a mark the person reads beside a proposal. Whatever
 //! comes to apply changes inside the frame has to be a decision of the person's of its own.
 //!
-//! Model: `docs/formal/boundaries/settings_frame.py`.
+//! Models: `docs/formal/boundaries/settings_frame.py`, `frame_taken_away.py`.
+pub mod taken;
+
 use crate::label::{widens, Label};
 use serde::Serialize;
 use std::path::Path;
@@ -46,13 +51,16 @@ pub fn written(config: &Path, id: &str) -> Result<Option<String>, crate::CptErro
 pub enum Frame {
     None,
     /// Accepted by the person as it is.
-    Set(String),
+    Set {
+        text: String,
+        taken: taken::Taken,
+    },
     /// There is one, and it says nothing (why): not accepted as it is, or not readable.
     Unusable(String),
 }
 
 /// Compartment `id`'s frame. What cannot be read or was not accepted is not a frame.
-pub fn of(config: &Path, state: &Path, id: &str) -> Frame {
+pub fn of(root: &Path, config: &Path, state: &Path, id: &str) -> Frame {
     let text = match written(config, id) {
         Ok(Some(t)) => t,
         // Taken away without the person: the frame they set is not lifted by that.
@@ -63,8 +71,10 @@ pub fn of(config: &Path, state: &Path, id: &str) -> Frame {
         Err(e) => return Frame::Unusable(e.message),
     };
     let accepted = crate::ext::require_accepted_file(state, &relative(id), &crate::audit::sha256_hex(text.as_bytes()));
-    match accepted.map_err(|_| "you have not accepted it as it is now (cpt ext accept)".to_owned()).and_then(|()| check(id, &text)) {
-        Ok(()) => Frame::Set(text),
+    let usable = accepted.map_err(|_| "you have not accepted it as it is now (cpt ext accept)".to_owned()).and_then(|()| check(id, &text));
+    match usable.and_then(|()| taken::of(root, id)) {
+        Ok(Some(taken)) => Frame::Set { text, taken },
+        Ok(None) => Frame::Unusable("cpt does not know what you took away since: set it with cpt label frame propose".into()),
         Err(why) => Frame::Unusable(why),
     }
 }
@@ -73,15 +83,20 @@ pub fn of(config: &Path, state: &Path, id: &str) -> Frame {
 /// beyond the label as it is (the lines the person decided by).
 pub fn show(root: &Path, config: &Path, state: &Path, id: &str) -> Result<serde_json::Value, crate::CptError> {
     let label = crate::label::text_of(root, id)?;
-    let (set, error, text) = match of(config, state, id) {
-        Frame::None => (false, None, None),
-        Frame::Set(text) => (true, None, Some(text)),
-        Frame::Unusable(why) => (false, Some(why), None),
+    let (set, error, text, asked) = match of(root, config, state, id) {
+        Frame::None => (false, None, None, Vec::new()),
+        Frame::Set { text, mut taken } => {
+            taken.see(&label);
+            let asked = taken.back(&label, &text);
+            (true, None, Some(text), asked)
+        }
+        Frame::Unusable(why) => (false, Some(why), None, Vec::new()),
     };
     // What of the label as it is the frame does not hold: the person widened it since.
     let past = text.as_deref().and_then(|t| widens(t, &label));
     let beyond = text.as_deref().map(|t| crate::proposal::changes(&label, t)).unwrap_or_default();
-    Ok(serde_json::json!({ "compartment": id, "file": relative(id), "set": set, "error": error, "text": text, "beyond": beyond, "past": past }))
+    Ok(serde_json::json!({ "compartment": id, "file": relative(id), "set": set, "error": error, "text": text, "beyond": beyond, "past": past,
+        "asked": asked.iter().map(ToString::to_string).collect::<Vec<_>>() }))
 }
 
 /// How a changed label stands against the frame.
@@ -94,6 +109,8 @@ pub enum Verdict {
     Inside,
     /// What of the whole label the frame does not hold.
     Over(String),
+    /// It stays inside the frame, and gives back what the person took away (what).
+    Taken(String),
     /// It widens the label, and no frame is set.
     None,
     /// There is a frame and it cannot be used (why): nothing is said of the change, also of one
@@ -104,11 +121,11 @@ pub enum Verdict {
 /// Hold `after`, the whole label a change would leave in place of `before`, against `frame`.
 pub fn judge(frame: &Frame, before: &str, after: &str) -> Verdict {
     let narrows = widens(before, after).is_none();
-    let frame = match frame {
+    let (frame, taken) = match frame {
         Frame::None if narrows => return Verdict::Narrows,
         Frame::None => return Verdict::None,
         Frame::Unusable(why) => return Verdict::Unusable(why.clone()),
-        Frame::Set(text) => text,
+        Frame::Set { text, taken } => (text, taken),
     };
     // Nothing to compare with: the repair of a broken label is the person's.
     if Label::parse(before).is_err() {
@@ -116,7 +133,15 @@ pub fn judge(frame: &Frame, before: &str, after: &str) -> Verdict {
     }
     match widens(frame, after) {
         None if narrows => Verdict::Narrows,
-        None => Verdict::Inside,
+        None => {
+            // Also what was taken away by hand since cpt last wrote the label.
+            let mut taken = taken.clone();
+            taken.see(before);
+            match taken.back(before, after) {
+                back if back.is_empty() => Verdict::Inside,
+                back => Verdict::Taken(taken::said(&back)),
+            }
+        }
         // The person's own label may be past the frame: a narrowing of it need not reach the
         // frame at once. One that was inside stays inside, also by steps that each only
         // narrow (a role taken away and added again with fewer limits).
@@ -132,6 +157,7 @@ pub fn mark(v: &Verdict) -> String {
         Verdict::Narrows | Verdict::None => String::new(),
         Verdict::Inside => ", INSIDE the frame you set".into(),
         Verdict::Over(what) => format!(", OVER the frame you set ({what})"),
+        Verdict::Taken(what) => format!(", inside the frame you set but it GIVES BACK what you took away ({what})"),
         Verdict::Unusable(why) => format!(", and its frame is not used: {why}"),
     }
 }
@@ -141,7 +167,7 @@ mod tests {
     use super::*;
 
     fn set(body: &str) -> Frame {
-        Frame::Set(label(body))
+        Frame::Set { text: label(body), taken: taken::Taken::from(&label("")) }
     }
 
     fn label(body: &str) -> String {
@@ -181,6 +207,38 @@ mod tests {
         assert_eq!(judge(&frame, &two, &all), Verdict::Over("allow".into()));
     }
 
+    #[test]
+    fn what_the_person_took_away_is_asked_though_the_frame_holds_it() {
+        let at = |allow: &str, rest: &str| label(&format!("allow = [{allow}]\n{rest}"));
+        let talk = |n: u32| at("\"claude\"", &format!("[talk]\nmessages = {n}\n"));
+        let mut t = taken::Taken::from(&at("\"claude\"", ""));
+        let judged = |t: &taken::Taken, before: &str, after: &str| {
+            let text = at("\"claude\", \"codex\", \"web\"", "[talk]\nmessages = 9\n[role.w]\nconnections = []\nshell = false\n");
+            judge(&Frame::Set { text, taken: t.clone() }, before, after)
+        };
+        let (both, one) = (at("\"claude\", \"codex\"", ""), at("\"claude\"", ""));
+        assert_eq!(judged(&t, &one, &both), Verdict::Inside);
+        t.see(&both);
+        // By hand: nothing was kept when it was taken away.
+        assert_eq!(judged(&t, &one, &both), Verdict::Taken("allow \"codex\"".into()));
+        t.see(&one);
+        assert_eq!(judged(&t, &one, &both), Verdict::Taken("allow \"codex\"".into()));
+        // The other entry was never there to be taken; and the rest of a change does not hide it.
+        assert_eq!(judged(&t, &one, &at("\"claude\", \"web\"", "")), Verdict::Inside);
+        assert_eq!(judged(&t, &one, &at("\"claude\", \"web\", \"codex\"", "")), Verdict::Taken("allow \"codex\"".into()));
+        // A number lowered is asked at any step back up, and narrowing it never.
+        t.see(&talk(5));
+        t.see(&talk(3));
+        assert_eq!(judged(&t, &talk(3), &talk(4)), Verdict::Taken("talk".into()));
+        assert_eq!(judged(&t, &talk(3), &talk(2)), Verdict::Narrows);
+        // A label that does not parse in between says nothing, and hides nothing.
+        let role = at("\"claude\"", "[role.w]\nconnections = []\nshell = false\n");
+        t.see(&role);
+        t.see("allow = [");
+        t.see(&one);
+        assert_eq!(judged(&t, &one, &role), Verdict::Taken("role.w".into()));
+    }
+
     /// Every order of changes the verdict would let through, over labels that differ in lists,
     /// numbers, limits that may be absent, and a role that comes and goes.
     #[test]
@@ -202,7 +260,7 @@ mod tests {
         assert!(widens(&with, &without).is_none() && widens(&without, &lifted).is_none() && widens(&with, &lifted).is_some());
 
         for bound in [label(&format!("allow = [\"claude\", \"codex\"]\n[talk]\nmessages = 3\n{limited}")), labels[0].clone(), labels[20].clone()] {
-            let frame = Frame::Set(bound.clone());
+            let frame = Frame::Set { text: bound.clone(), taken: taken::Taken::default() };
             let taken = |a: &str, b: &str| matches!(judge(&frame, a, b), Verdict::Narrows | Verdict::Inside);
             let mut inside = 0;
             for before in labels.iter().filter(|l| widens(&bound, l).is_none()) {

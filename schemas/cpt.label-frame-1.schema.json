@@ -6,7 +6,7 @@
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
-  "required": ["schema", "compartment", "file", "set", "error", "text", "beyond", "past"],
+  "required": ["schema", "compartment", "file", "set", "error", "text", "beyond", "past", "asked"],
   "properties": {
     "schema": { "const": "cpt.label-frame/1" },
     "compartment": { "type": "string" },
@@ -15,6 +15,7 @@
     "error": { "type": ["string", "null"], "description": "why the one that is there does not count" },
     "text": { "type": ["string", "null"], "description": "the frame, when it counts" },
     "beyond": { "type": "array", "items": { "type": "string" }, "description": "what it says otherwise than the label as it is: - a line of the label, + a line of the frame" },
-    "past": { "type": ["string", "null"], "description": "what of the label as it is the frame does not hold (the person widened it since)" }
+    "past": { "type": ["string", "null"], "description": "what of the label as it is the frame does not hold (the person widened it since)" },
+    "asked": { "type": "array", "items": { "type": "string" }, "description": "what the frame holds and is asked all the same: the person took it away since they set the frame" }
   }
 }

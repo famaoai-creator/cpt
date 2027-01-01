@@ -30,8 +30,8 @@ Found by this model, and fixed before the code was used: with a frame that canno
 as none, the steward writes the frame's file (which a program may), the frame stops counting
 until the person accepts it, and two steps that each narrow lift the role's limit.
 
-Limits: the person may narrow a label and leave the frame as it was: what they took away is
-then inside the frame still, and could come back. An edit of a label by hand takes no lock
+Limits: what the person took away and the frame still holds is the subject of
+frame_taken_away.py, not of this model. An edit of a label by hand takes no lock
 (C3). The frame says nothing of rules, grants or external connections.
 """
 import itertools
