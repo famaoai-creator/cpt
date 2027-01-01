@@ -1,6 +1,6 @@
 schema = "cpt.kit/2"
 name = "tax-payment"
-version = 1
+version = 2
 description = "Open a review of a planned tax payment when its time comes. No card data or payment submission."
 
 [request]

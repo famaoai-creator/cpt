@@ -2,7 +2,9 @@
 
 納付書を読み、予定の時刻に確認用の Work を開き、本人の確認のうえで一度だけ納付に進みます。共通の台帳は [cpt-payment](../../projects/payment/README.md)、納付書の読み取りは [cpt-tax-slip](../../projects/tax-slip/README.md)、画面の操作は [cpt-browser](../../projects/browser/README.md)、予定は [scheduled-intake](../scheduled-intake/README.md) が受け持ちます。
 
-`cpt do --what "固定資産税の納付" --json` で設定の案内を出します。「固定資産税の支払い」で経理も候補になるときは、tax-payment を選びます。案内を出すだけでは、起票も決済もしません。
+`cpt do --what "固定資産税の納付" --json` で設定の案内を出します。「固定資産税の支払い」でも同じ案内を出します。案内を出すだけでは、起票も決済もしません。
+
+ブラウザで実行するときは、本人用の `self` がある管理ツリーで `cpt-browser doctor` を実行します。初回は `cpt-browser setup` で表示されたフォルダをブラウザに読み込み、更新時は `cpt-browser repair` と拡張の再読み込みを行います。再度 `doctor` で接続を確かめてください。
 
 ## 用意
 

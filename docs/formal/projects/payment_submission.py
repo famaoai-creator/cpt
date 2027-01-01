@@ -11,7 +11,7 @@ Result: holds in every reachable state. Each mutant presses twice or presses the
   a step reported as not started without being taken back; a claim given back before its end
   because cpt has no record yet; an unclear answer read as a failure; a method that does not
   look at the end of the attempt; a page that is not compared; a method that says it is done
-  (`ended`) while its step may still be taken; "not paid" taken before the attempt's end.
+  (`ended`) while its step may still be taken; "not paid" taken before the attempt's end; checking a manual handoff as a newly configured connector.
 
 Steps of an attempt: claimed (stored), asked (cpt records the act; may wait for a decision),
 queued in the mailbox, taken by the browser, pressed or refused by the page. The operator's
@@ -21,7 +21,7 @@ happened: that nothing more can happen is this program's to know. A plain connec
 mailbox: its contract is that an error means nothing was started.
 """
 
-MUTANTS = ("no_take_back", "early_check", "unclear_is_failure", "no_end", "no_compare", "false_ended", "early_word")
+MUTANTS = ("no_take_back", "early_check", "unclear_is_failure", "no_end", "no_compare", "false_ended", "early_word", "changed_route")
 LIVE = ("claimed", "waiting", "queued", "taken")
 
 
@@ -44,9 +44,12 @@ def explore(mutant=None):
 
         if ledger == "planned" and now < 1:
             nexts.append(("running", now + 1, steps[:now + 1] + ("claimed",) + steps[now + 2:], late, presses, page))
+            # A manual handoff can be paid immediately. It leaves no act. Later,
+            # the same method name may be assigned to a connector.
+            nexts.append(("running", now + 1, steps[:now + 1] + ("handed",) + steps[now + 2:], late, presses + 1, page))
         for i, step in enumerate(steps):
             end = late[i] and mutant != "no_end"
-            if step in LIVE and not late[i]:
+            if (step in LIVE or step == "handed") and not late[i]:
                 nexts.append((ledger, now, steps, tuple(v or j == i for j, v in enumerate(late)), presses, page))
             if step == "claimed":
                 put(i, "waiting")
@@ -76,6 +79,8 @@ def explore(mutant=None):
             done = late[now] or step == "ended" or mutant == "early_word"
             done = done or (mutant == "false_ended" and step == "queued")
             gone = gone or (step not in ("pressed", "handed") and done)
+            if step == "handed" and late[now] and mutant == "changed_route":
+                gone = True
             if gone:
                 nexts.append(("planned", now, steps, late, presses, page))
             if late[now] or step == "ended":

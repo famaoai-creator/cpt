@@ -232,7 +232,7 @@ pub mod tests {
 
     #[test]
     fn only_a_record_that_nothing_was_made_says_not_started() {
-        let a = Attempt { id: "x".into(), method: "site".into(), until: 100, act: None };
+        let a = Attempt { id: "x".into(), method: "site".into(), via_connector: Some(true), until: 100, act: None };
         let at = |fate: Value, now| read_fate(&fate, &a, now);
         for fate in [json!({"status":"withdrawn"}), json!({"status":"refused","outcome":"refused"}), json!({"status":"done","outcome":"error"})] {
             assert_eq!(at(fate, 0), Outcome::NotStarted(None));
