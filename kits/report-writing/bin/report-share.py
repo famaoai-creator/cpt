@@ -4,8 +4,7 @@ import hashlib
 import json
 import sys
 
-from cpt_client import fail, run
-from reportlib import read_text
+from cpt_client import fail, read_text, run
 
 
 def unique(pairs):
