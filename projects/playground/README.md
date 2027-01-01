@@ -407,9 +407,9 @@ Voice の `--play` は同じ再生 seam の `play-controlled` を使います。
 
 #### CPAL でのライブ入力
 
-macOS、Linux、Windows の標準ビルドに CPAL のライブ入出力が含まれます。Linux の前提パッケージは下の再生手順と同じです。外部ツールだけで使う場合は `--no-default-features`、入力だけ CPAL を組み込む場合は `--no-default-features --features cpal-input` を指定します。CPAL を扱う実装は中核の外の `crates/cpt-cpal` にあり、cpt はこの機能を指定したときだけ組み込みます。
+macOS と Windows の標準ビルドに CPAL のライブ入出力が含まれます。Linux では `--features cpal-alsa` を付けてビルドしたときだけ使えます（前提パッケージは下の再生手順）。付けない場合は登録した `ffmpeg` と `ffplay` を使います。外部ツールだけで使う場合は `--no-default-features`、入力だけ CPAL を組み込む場合は `--no-default-features --features cpal-input`（Linux は `cpal-input,cpal-alsa`）を指定します。CPAL を扱う実装は中核の外の `crates/cpt-cpal` にあり、cpt はこの機能を指定したときだけ組み込みます。
 
-入出力はそれぞれ CPAL が既定です。互換性のため `ffmpeg` の登録があれば外部入力、`ffplay` の登録があれば外部再生を使います。録音用の `ffmpeg` を残してライブを CPAL にする場合は、`ext/media.toml` の先頭で明示します。
+CPAL を使えるビルドでは、入出力はそれぞれ CPAL が既定です。互換性のため `ffmpeg` の登録があれば外部入力、`ffplay` の登録があれば外部再生を使います。録音用の `ffmpeg` を残してライブを CPAL にする場合は、`ext/media.toml` の先頭で明示します。
 
 ```toml
 stream_input = "cpal"
@@ -426,7 +426,7 @@ playback_output = { backend = "cpal", volume_percent = 22 }
 
 #### CPAL での連続再生
 
-`cargo build --locked -p cpt --bin cpt` でホストをビルドします。Linux では ALSA の開発用パッケージ（Ubuntu の `libasound2-dev`）と `pkg-config` が必要です。登録する `ext/media.toml` の先頭付近（最初のテーブルの前）に次の行を追加します。
+`cargo build --locked -p cpt --bin cpt` でホストをビルドします。Linux では ALSA の開発用パッケージ（Ubuntu の `libasound2-dev`）と `pkg-config` を入れ、`--features cpal-alsa` を付けます。このビルドの `cpt` は、`libasound.so.2` の無い機械では起動しません。登録する `ext/media.toml` の先頭付近（最初のテーブルの前）に次の行を追加します。
 
 ```toml
 playback_output = { backend = "cpal", volume_percent = 22 }

@@ -57,7 +57,7 @@ cargo install --locked --path .
 cpt --version
 ```
 
-On Linux, install ALSA dev headers and `pkg-config` first (Ubuntu: `libasound2-dev pkg-config`), or pass `--no-default-features` to omit CPAL audio.
+On Linux, live CPAL audio is opt-in: install the ALSA dev headers and `pkg-config` (Ubuntu: `libasound2-dev pkg-config`) and add `--features cpal-alsa`.
 
 <a id="demo"></a>
 
