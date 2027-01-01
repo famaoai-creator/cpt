@@ -74,6 +74,7 @@ fn a_launch_keeps_grok_to_the_compartment() {
     }
     assert_eq!(config["skills"]["paths"], toml::Value::from(vec!["/s/agents/b.grok/skills"]), "where cpt puts the session's skills");
     assert_eq!(l.args, ["--no-memory", "--no-subagents", "--model", "grok-4.7-build", "--reasoning-effort", "high"]);
+    assert!(l.notes.iter().any(|n| n.contains("cpt run --llm grok -- login") && n.contains("whoami exits 0")), "{:?}", l.notes);
 }
 
 #[test]
@@ -194,13 +195,23 @@ fn groks_own_places_settings_and_keys_are_named() {
     assert_eq!(d.credentials, ["XAI_"]);
     assert_eq!(d.skills, ["skills/"]);
     assert_eq!(d.headless_args("do it").unwrap(), ["-p", "do it", "--output-format", "json"]);
+    assert_eq!(d.account_commands, ["login", "logout", "whoami"]);
+    for allowed in ["login", "logout", "whoami"] {
+        assert!(!d.refusals.subcommands.iter().any(|s| s == allowed), "{allowed} stays allowed");
+    }
+    for allowed in ["--device-auth", "--format", "--oauth"] {
+        assert!(!d.refusals.flags.iter().any(|s| s == allowed), "{allowed} stays allowed");
+    }
 }
 
 #[test]
 fn a_failure_says_where_to_sign_in_and_a_used_up_plan_is_a_usage_limit() {
     for e in ["Not signed in. Run `grok login`.", "Authentication required", "use /login"] {
         let why = Grok.explain_failure(&format!("{e} private-detail")).unwrap();
-        assert!(!why.contains("private-detail") && why.contains("cpt run --llm grok"), "{why}");
+        assert!(
+            !why.contains("private-detail") && why.contains("cpt run --llm grok -- login") && why.contains("whoami") && why.contains("Not logged in"),
+            "{why}"
+        );
     }
     assert_eq!(Grok.explain_failure("connection reset"), None);
     for e in ["You hit your free usage limit.", "You hit your weekly limit.", "You've hit the credit limit for your plan.", "You've hit your spending cap."] {

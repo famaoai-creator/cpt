@@ -151,11 +151,13 @@ cpt run --llm devin -- -p "見積書を作って"   # 一回きり
 ### Grok Build で動かす
 
 ```sh
-cpt run --llm grok                         # 初回だけ：/login でこのコンパートメント用の Grok にサインイン
-cpt run --llm grok -- -p "見積書を作って"    # 一回きり
+cpt run --llm grok -- login                    # 初回だけ。端末が無いときは -- login --device-auth
+cpt run --llm grok -- whoami --format json     # 確認。未サインインでも終了コードは 0
+cpt run --llm grok                             # 対話。対話画面の /login でもサインインできる
+cpt run --llm grok -- -p "見積書を作って"        # 一回きり
 ```
 
-ラベルの `allow` に `grok` を入れると使えます。コンパートメントごとに専用の `HOME` と `GROK_HOME` を渡すので、サインイン・設定・会話の記録はコンパートメントごとに分かれます。
+ラベルの `allow` に `grok` を入れると使えます。コンパートメントごとに専用の `HOME` と `GROK_HOME` を渡すので、サインイン・設定・会話の記録はコンパートメントごとに分かれます。サインインは一度だけ要ります（この `GROK_HOME` の `auth.json` に保存します）。Grok に Claude のような `auth` サブコマンドはありません。状態は `whoami` で確かめます。未サインインでも終了コードは 0 で、文字の出力は `Not logged in`、`--format json` なら `isAuthenticated` が false です。
 
 | 仕組み | Grok Build での形 |
 |---|---|

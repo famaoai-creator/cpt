@@ -16,8 +16,8 @@ python3.12 -B tests/kit_cli/knowledge-factory/codex_scenario.py --live --managed
 - `--login-only` はモデル試験を起動しません。認証画面の終了だけでは認証成功と判定しません。Antigravity では手元の対話端末を使います。入出力のリダイレクトはできません。10分以内に操作を終えてください。
 - [Codex](codex-skill-isolation-and-citations.md) は認証状態を確認し、必要時のみブラウザでログインします。
 - [Claude Code](claude-auth-login.md) も認証状態を確認し、必要時のみ CPT 経由でブラウザのログインを起動します。
-- Grok は対話画面で `/login` を使います。Cursor と Devin は各 CLI のログインコマンドを CPT 経由で実行します。
-- Codex と Claude Code 以外は `--login` があると毎回ログイン用の画面またはコマンドを起動します。認証済みであれば同じ試験用ディレクトリを指定し、`--login` を省略してください。
+- [Grok Build](grok-auth-login.md) も認証状態を確認し、必要時のみ CPT 経由で `login` を起動します。Cursor と Devin は各 CLI のログインコマンドを CPT 経由で実行します。
+- Codex、Claude Code、Grok 以外は `--login` があると毎回ログイン用の画面またはコマンドを起動します。認証済みであれば同じ試験用ディレクトリを指定し、`--login` を省略してください。
 - 認証先は起動計画の区画と照合します。同じ状態で繰り返す場合、資料は試験ごとに新しい ID を使います。試験用の認証と履歴は指定ディレクトリに残ります。
 
 従来は MCP の無効な読み取り専用起動にも知識取得が有効と表示されました。現在は `session_knowledge_read` が偽になり、Workflow は起動前に理由を表示します。
