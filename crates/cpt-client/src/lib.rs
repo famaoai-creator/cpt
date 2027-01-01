@@ -142,6 +142,7 @@ pub mod hold;
 pub mod http;
 pub mod layout;
 pub mod name;
+pub mod onboarding;
 #[cfg(feature = "extension-contracts")]
 pub mod panel;
 pub mod pcm;
@@ -407,16 +408,25 @@ pub mod env {
         ["HOME", "USERPROFILE"].iter().filter_map(std::env::var_os).find(|h| !h.is_empty()).map(PathBuf::from)
     }
 
+    const CONFIG_HOME: &str = ".config/cpt";
+    const STATE_HOME: &str = ".local/state/cpt";
+
+    /// A matched pair for an explicitly selected home installation.
+    pub fn home_folders() -> Option<(PathBuf, PathBuf)> {
+        let h = home().filter(|p| p.is_absolute())?;
+        Some((h.join(CONFIG_HOME), h.join(STATE_HOME)))
+    }
+
     /// cpt's configuration folder as this process's environment names it: `CPT_CONFIG_DIR`,
     /// else `~/.config/cpt`. As written: not made absolute, links not resolved.
     pub fn config_dir() -> Option<PathBuf> {
-        folder(CONFIG_DIR, ".config/cpt")
+        folder(CONFIG_DIR, CONFIG_HOME)
     }
 
     /// cpt's state folder as this process's environment names it: `CPT_STATE_DIR`, else
     /// `~/.local/state/cpt`. As written, like [`config_dir`].
     pub fn state_dir() -> Option<PathBuf> {
-        folder(STATE_DIR, ".local/state/cpt")
+        folder(STATE_DIR, STATE_HOME)
     }
 
     fn folder(var: &str, under_home: &str) -> Option<PathBuf> {
