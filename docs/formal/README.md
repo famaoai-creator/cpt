@@ -62,7 +62,7 @@ python3 docs/formal/check_all.py --list
 | [work/](work/README.md) | 作業、案件、書き込み（`cpt act`）、送る封筒 |
 | [projects/](projects/README.md) | `projects/` の拡張、拡張の受け入れ、会議の機器の許可 |
 
-直していない設計上の問題は、急ぐ順に [HANDOFF.md](HANDOFF.md) にまとめました。
+直していない設計上の問題は[ロードマップ](../development/roadmap.md)にあります。これまでに直したものの記録は[引き継ぎ](../development/notes/formal-handoff.md)です。
 
 ## 方法
 

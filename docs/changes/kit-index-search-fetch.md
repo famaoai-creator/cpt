@@ -1,6 +1,6 @@
 # キットの索引:`cpt kit search`・`cpt kit fetch` と `<config>/kit-indexes.toml`
 
-キットを配る場所(フォルダ、git リポジトリ、市場のサービス)を索引として宣言し、キットを探して持ってくることができるようになりました。設計は [docs/kit-sharing-concept.md](../kit-sharing-concept.md) の節2に、現行の仕様は[工程のリファレンス](../reference/process.md)の「キットを索引から探し、持ってくる」にあります。
+キットを配る場所(フォルダ、git リポジトリ、市場のサービス)を索引として宣言し、キットを探して持ってくることができるようになりました。設計は [docs/development/notes/kit-sharing-concept.md](../development/notes/kit-sharing-concept.md) の節2に、現行の仕様は[工程のリファレンス](../reference/process.md)の「キットを索引から探し、持ってくる」にあります。
 
 ## 以前の動作
 

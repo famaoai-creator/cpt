@@ -20,7 +20,7 @@ Single shared rule file for AI coding agents working on the `cpt` repository (An
 - Do not break markers or strings asserted by tests:
   - `<!-- core-surface:begin -->` / `<!-- core-surface-flags:begin -->` in [docs/core-surface.md](docs/core-surface.md) (`tests/boundaries.rs`).
   - Exact inventory markers and strings in [docs/extending.md](docs/extending.md) (`tests/ext_alignment.rs`, `tests/wasm_adapter.rs`).
-- Treat concept/plan drafts listed under "Non-Normative" in [docs/README.md](docs/README.md) as background only — not as current CLI or schema specs.
+- Treat everything under [docs/development/](docs/development/README.md) as background only — not as current CLI or schema specs. When a change implements, settles, or adds a plan, update `status.md`, `roadmap.md`, and `decisions/` there in the same pull request (`tests/docs.rs` checks links and headers).
 
 ## Workflow & Verification
 

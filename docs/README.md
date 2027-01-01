@@ -18,6 +18,7 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 | Check architectural responsibilities across core/services/extensions | [core-model.md](core-model.md) |
 | Build or register adapters, drivers, WASM, seams, or kits | [extending.md](extending.md) |
 | Check limits, defaults, exit `130`, and upgrade steps | [changes/README.md](changes/README.md) · [changes/legacy-migration-notes.md](changes/legacy-migration-notes.md) |
+| See what is implemented, planned, or decided about CPT itself | [development/README.md](development/README.md) |
 | Verify invariants with model checks (`check_all.py`) | [formal/README.md](formal/README.md) |
 
 ## Feature Reference (`docs/reference/`)
@@ -80,24 +81,15 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 | [JSON Schemas](../schemas/) | Machine-readable contracts for `cpt.<name>/<N>` outputs |
 | [Evaluation Harness](../eval/README.md) | End-to-end evaluations and pilots |
 
-## Design Notes & Concept Drafts (Non-Normative)
+## Development Status, Roadmap & Decisions (Non-Normative)
 
-> **For AI agents:** Historical background and implementation plans only. Do not treat these as current CLI, flag, or schema specifications — verify current behavior against `docs/reference/`, [core-surface.md](core-surface.md), and [schemas/](../schemas/).
+> **For AI agents:** these describe how CPT itself is developed. Do not treat them as current CLI, flag, or schema specifications — verify current behavior against `docs/reference/`, [core-surface.md](core-surface.md), and [schemas/](../schemas/).
 
-- [actor-delegation-concept.md](actor-delegation-concept.md) — 人間と AI の相互委任、面談メモの試作評価、正式な割り当ての判断条件
-- [capability-use-concept.md](capability-use-concept.md) — ある拡張を、複数のプログラムが「あれば使う」ための宣言と突き合わせ
-- [case-draft.md](case-draft.md)
-- [companion-concept.md](companion-concept.md)
-- [compartment-backup-restore-concept.md](compartment-backup-restore-concept.md)
-- [compartment-config-simplification-plan.md](compartment-config-simplification-plan.md)
-- [compartment-expiry-handover-concept.md](compartment-expiry-handover-concept.md)
-- [console-day-ui.md](console-day-ui.md)
-- [console-ux-design.ja.md](console-ux-design.ja.md)
-- [desk-concept.md](desk-concept.md)
-- [document-media-port-plan.md](document-media-port-plan.md)
-- [ext-seam-alignment-plan.md](ext-seam-alignment-plan.md)
-- [kit-sharing-concept.md](kit-sharing-concept.md)
-- [knowledge-factory-plan.md](knowledge-factory-plan.md)
-- [outer-loop-ops-improvement-plan.md](outer-loop-ops-improvement-plan.md)
-- [payment-concept.md](payment-concept.md) — 支払いの依頼・手段・金額つきの委任を分ける設計案
-- [voice-concept.md](voice-concept.md)
+| Document | Purpose |
+|---|---|
+| [development/README.md](development/README.md) | What goes where, and the header every development document starts with |
+| [development/status.md](development/status.md) | What is implemented today, with the code or test that shows it |
+| [development/roadmap.md](development/roadmap.md) | What is planned, undecided, or waiting for a condition |
+| [development/decisions/](development/decisions/) | One file per decision, with its reason |
+| [development/notes/](development/notes/) | Design notes: research, alternatives and history |
+| [reviews/](reviews/) | Code reviews as of a date |

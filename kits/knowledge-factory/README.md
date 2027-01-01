@@ -1,6 +1,6 @@
 # 知識の工場（knowledge factory）
 
-コンパートメントの知識（`knowledge/` のメモと skill）を、旗 → キュレーターの作業 → 変更報告書の環で直すキットです。計画と原則は [docs/knowledge-factory-plan.md](../../docs/knowledge-factory-plan.md) にあります。
+コンパートメントの知識（`knowledge/` のメモと skill）を、旗 → キュレーターの作業 → 変更報告書の環で直すキットです。計画と原則は [docs/development/notes/knowledge-factory-plan.md](../../docs/development/notes/knowledge-factory-plan.md) にあります。
 
 ## 構成
 

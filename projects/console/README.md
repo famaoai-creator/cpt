@@ -318,7 +318,7 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 
 ## 今日の画面（`today` レイアウト）
 
-最初に開く画面です（設計と調べた製品は [docs/console-day-ui.md](../../docs/console-day-ui.md)）。
+最初に開く画面です（設計と調べた製品は [docs/development/notes/console-day-ui.md](../../docs/development/notes/console-day-ui.md)）。
 
 | 枠 | パネル | ここでできること |
 |---|---|---|
