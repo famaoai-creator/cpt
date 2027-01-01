@@ -2316,6 +2316,56 @@ fn a_states_do_of_unknown_outcome_is_asked_again_only_once_someone_says_it_was_n
     assert_eq!(events, ["executing", "done", "settled"]);
 }
 
+/// Without a summary of the connector's, the hold still names the write, says that no answer
+/// came and why (as cpt recorded it), and how to say whether it was made.
+#[test]
+fn the_hold_for_a_states_do_that_got_no_answer_names_the_write_and_why_no_answer_came() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy(LIVE);
+    let a = t.call("r1", "create_issue", json!({ "title": "x" }));
+    assert!(text(&a).contains("number"), "{a}");
+    t.crashing();
+    t.cpt(&["matter", "tick"]);
+    t.cpt(&["matter", "tick"]);
+    let merge = t.acts().into_iter().find(|a| a["tool"] == "fake:merge").unwrap();
+    let id = merge["act"].as_str().unwrap().to_owned();
+    let (_, m, all) = t.cpt(&["matter", "show", "company-b/m1"]);
+    let reason = m["held"]["reason"].as_str().unwrap_or_default();
+    assert!(reason.starts_with(&format!("its state's write (do) got no answer: write {id} (fake:merge) may or may not have been made")), "{all}");
+    assert!(reason.contains("(the connector (or its bridge) ended before it answered)"), "{reason}");
+    assert!(reason.contains(&format!("cpt act settle {id} made|not-made --reason")) && reason.contains(&format!("cpt act show {id}")), "{reason}");
+    assert!(!reason.contains("ended in error"), "no answer is not an error: {reason}");
+}
+
+/// An answered error with no summary is told as an error, of the write named.
+#[test]
+fn the_hold_for_an_error_without_a_summary_names_the_write_that_answered_it() {
+    let t = T::new();
+    let ending = endable().replacen(
+        "open_on = { inbox = \"asks\" }\n",
+        "open_on = { inbox = \"asks\" }\nend = { tool = \"fake:merge\", args = { matter = \"{matter.id}\" } }\n",
+        1,
+    );
+    t.use_process(&ending);
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n");
+    fs::write(t.root.join("b/inbox/asks/one.md"), "please file it").unwrap();
+    t.cpt(&["matter", "tick"]);
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "not ours"]);
+    assert!(ok, "{all}");
+    fs::write(t.base.join("fake.py"), FAKE.replace("\"isError\": False", "\"isError\": True")).unwrap();
+    t.cpt(&["matter", "tick"]);
+    t.cpt(&["matter", "tick"]);
+    let merge = t.acts().into_iter().find(|a| a["tool"] == "fake:merge").unwrap();
+    let id = merge["act"].as_str().unwrap().to_owned();
+    let (_, m, all) = t.cpt(&["matter", "show", "company-b/m1"]);
+    let want =
+        format!("its end's write ended in error; fake:merge answered write {id} with an error and no summary, and its answer is not kept (cpt act show {id})");
+    assert_eq!(m["held"]["reason"].as_str(), Some(want.as_str()), "{all}");
+}
+
 #[test]
 fn a_write_of_unknown_outcome_said_to_be_made_moves_its_matter_and_is_not_asked_again() {
     let t = T::new();
