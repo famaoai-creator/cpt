@@ -10,6 +10,8 @@ fn help_works_without_an_operator_configuration() {
             .unwrap();
         assert!(output.status.success());
         let message = String::from_utf8(output.stdout).unwrap();
-        assert!(message.contains("--settings") && message.contains("--knowledge <owner>"));
+        assert!(message.contains("suggest-role <work-id> [--quality]"));
+        assert!(message.contains("--role-from <accepted-work-id>"));
+        assert!(message.contains("--settings") && message.contains("--rework-role <role>") && message.contains("--knowledge <owner>"));
     }
 }

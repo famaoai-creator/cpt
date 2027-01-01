@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.workflow-role-suggestion/1",
+  "title": "Workflow role suggestion",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "work", "explanation", "examined", "skipped", "reason", "suggestion"],
+  "properties": {
+    "schema": {"const": "cpt.workflow-role-suggestion/1"},
+    "work": {"type": "string"},
+    "explanation": {
+      "type": "object",
+      "required": ["ja", "en"],
+      "additionalProperties": false,
+      "properties": {
+        "ja": {"type": "string", "minLength": 1, "maxLength": 512},
+        "en": {"type": "string", "minLength": 1, "maxLength": 512}
+      }
+    },
+    "examined": {"type": "integer", "minimum": 0, "maximum": 8},
+    "skipped": {"type": "integer", "minimum": 0, "maximum": 8},
+    "reason": {"enum": ["no_match", "ambiguous", "matching_artifacts_and_goal"]},
+    "profile_exclusions": {
+      "type": "object",
+      "propertyNames": {"enum": ["changed_profile", "missing_profile", "plan_unavailable", "context_unavailable"]},
+      "additionalProperties": {"type": "integer", "minimum": 1, "maximum": 128}
+    },
+    "excluded_profile_runs": {"type": "integer", "minimum": 0, "maximum": 128},
+    "quality": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["source", "role", "similarity_percent", "accepted", "reworked", "rejected", "acceptance_percent", "mean_ask_ms", "mean_peak_input_tokens"],
+        "properties": {
+          "source": {"type": "string"},
+          "role": {"type": "string"},
+          "similarity_percent": {"type": "integer", "minimum": 30, "maximum": 100},
+          "accepted": {"type": "integer", "minimum": 1, "maximum": 8},
+          "reworked": {"type": "integer", "minimum": 0, "maximum": 128},
+          "rejected": {"type": "integer", "minimum": 0, "maximum": 8},
+          "adjusted_acceptance_bps": {"type": "integer", "minimum": 0, "maximum": 10000},
+          "acceptance_percent": {"type": "integer", "minimum": 0, "maximum": 100},
+          "mean_ask_ms": {"type": ["integer", "null"], "minimum": 0},
+          "mean_peak_input_tokens": {"type": ["integer", "null"], "minimum": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "suggestion": {
+      "type": ["object", "null"],
+      "required": ["source", "role", "similarity_percent", "session_knowledge_read"],
+      "properties": {
+        "source": {"type": "string"},
+        "role": {"type": "string"},
+        "similarity_percent": {"type": "integer", "minimum": 30, "maximum": 100},
+        "session_knowledge_read": {"type": ["boolean", "null"]}
+      },
+      "additionalProperties": false
+    }
+  },
+  "if": {"properties": {"reason": {"const": "matching_artifacts_and_goal"}}},
+  "then": {"properties": {"suggestion": {"type": "object"}}},
+  "else": {"properties": {"suggestion": {"type": "null"}}}
+}
