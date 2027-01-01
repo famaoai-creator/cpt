@@ -50,6 +50,10 @@
               "object",
               "null"
             ]
+          },
+          "watching": {
+            "type": "boolean",
+            "description": "An install whose watch is not over yet."
           }
         }
       }

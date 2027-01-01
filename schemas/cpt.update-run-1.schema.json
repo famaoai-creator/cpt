@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.update-run/1",
   "title": "cpt update run result",
-  "description": "One run of an update (cpt update run <name>): skipped, waiting, current, deferred, installed or put back. Exit 1 when it was put back.",
+  "description": "One run of an update (cpt update run <name>): skipped, waiting, current, deferred, waiting for the person, installed (and watched) or put back. Exit 1 when a check failed: it was put back, or never went in.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -34,7 +34,7 @@
     },
     "waits_for_person": {
       "type": "boolean",
-      "description": "A rule took this build in but for what the person was asked about; nothing more is done until the person installs it."
+      "description": "The person was asked: about a changed self-test the rule kept back (current: true, the rest is in), or about what only this build would do next (foreseen; nothing of it is in). Nothing more is done until the person installs it, or a build without that comes."
     },
     "installed": {
       "type": "boolean"
@@ -44,9 +44,11 @@
     },
     "check": {
       "enum": [
+        "rehearse",
         "start",
         "settings",
-        "self-test"
+        "self-test",
+        "watch"
       ]
     },
     "error": {
@@ -109,6 +111,62 @@
         "string",
         "null"
       ]
+    },
+    "foreseen": {
+      "type": "object",
+      "description": "What this build says it would do in its next round that the version in place would not (rehearse). note: why there was nothing to compare with.",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "says"
+            ],
+            "properties": {
+              "says": {
+                "type": "string"
+              },
+              "hold": {
+                "type": "string",
+                "description": "The scope it would hold."
+              }
+            }
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "watched": {
+      "type": "object",
+      "description": "The watch is over and the build stays: the loops that ran well on it, and those that say nothing within the watch.",
+      "required": [
+        "loops",
+        "not_judged"
+      ],
+      "properties": {
+        "loops": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "not_judged": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "watching": {
+      "type": "string",
+      "description": "The run was stopped before the watch was over, and what it waited for; the next run of the update goes on."
     }
   }
 }

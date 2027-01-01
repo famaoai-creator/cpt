@@ -104,6 +104,41 @@ Not in this form, as before: a command's error (`cpt: <message>`, then `cpt.erro
 
 An io error names what was tried and the file: `cannot read /work/company-a/.cpt-label.toml: Permission denied (os error 13)`.
 
+## Updating cpt While It Keeps Running
+
+For an installation whose loops run by themselves, and whose cpt is built again and again (for example, cpt improving itself), declare the update once in `<config>/updates.toml` and accept it with `cpt ext accept`. `cpt update run <name>` then works through this list each time. With a live `update` rule naming it (`what = ["<name>"]`, `compartment = "*"`), a loop that runs only this command needs nobody.
+
+| Step | What is checked | If not |
+|---|---|---|
+| Where it is from (`provenance`, `base`, `wait`) | The commit is on the base, its required checks passed, it was merged long enough ago, no later commit marks it bad | Waits |
+| What it would do (`rehearse`) | Both versions are asked what they would do next; only what the new one would do besides counts | Not installed; the person is asked once. A later build without it goes in |
+| Swap | The build is the one named (sha256); no loop is in a run; the version before is kept | Tried again at the next run |
+| Right after (`start`, `settings`, `self_test`) | It starts, reads the operator's settings and drops no rule | Put back |
+| At work (`watch`) | Every loop that ran well before has a good run on it; cpt puts no new hold | Put back |
+
+After a put-back, or a build that cannot rehearse, the update is held (`update:<name>`) and the person is told once. Do not turn a check off to get past it: who decides is set by the rule, and what decides stays.
+
+```toml
+# <config>/updates.toml
+[update.cpt]
+target = "/opt/cpt/bin"                                # a folder: cpt and its companions go in together
+provenance = ["/opt/cpt/libexec/candidate"]            # builds the base and answers cpt.update-candidate/1
+provenance_sha256 = "..."
+base = "main"
+compartment = "ops"
+start = ["{target}/cpt", "--version"]
+settings = ["{target}/cpt", "autonomy", "verify"]
+rehearse = ["{target}/cpt", "matter", "preview"]
+watch = "30m"
+```
+
+- `rehearse` names any program that answers `{"items": [{"says": "<one line>", "hold": "<scope>"}]}` (`hold` only for what it would hold). It is run for both versions, on the operator's real settings and records, so it must only read. All of what was foreseen is in `<state>/updates/<name>.foreseen.json`.
+- `watch` (1s to 24h) keeps the `cpt update run` that installed the build going until each loop has had a good run. It is still the version before, so it can put back a build that does not start. A loop counts if it ran well lately and comes round twice within the watch; the others are listed as `not_judged`. One refused start or failed run does not decide. Time the machine sleeps does not count. Holds that stood before, that the rehearsal foresaw and the person took in, or that someone placed do not count against it.
+- If the run is stopped meanwhile, the next `cpt update run <name>` goes on with the watch before anything else, held or not. Give the loop that runs it a `timeout` longer than the watch.
+- Only the program is put back. Records the new version wrote meanwhile stay.
+- On macOS, a build without a signing identity is a new program to the system each time. It may refuse a loop's first start after the swap (`launchctl print` shows `OS_REASON_CODESIGNING`) or ask again for access to a disk.
+- A kit's process changes what cpt does as much as cpt itself. Before a kit's new version replaces the one in use, run `cpt matter preview --shadow` ([replay, shadow and preview](reference/process.md#宣言を変える前に再生と影)).
+
 ## Quick Troubleshooting
 
 | Symptom | Check first |

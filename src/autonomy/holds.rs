@@ -18,6 +18,14 @@ pub struct Hold {
     pub at: String,
 }
 
+impl Hold {
+    /// Whether cpt put it by itself (a matter's or a write's outcome, a breaker, an update),
+    /// not a person or a program that asked for it.
+    pub fn by_cpt(&self) -> bool {
+        ["matter", "act", "breaker", "cpt"].contains(&self.by.as_str())
+    }
+}
+
 pub(super) fn dir(state: &Path) -> PathBuf {
     state.join("autonomy")
 }

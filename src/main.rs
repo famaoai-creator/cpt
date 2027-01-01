@@ -134,6 +134,9 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            replays one on every tick and audits where it differs
   cpt matter list [--compartment <c>]          the matters, their state and what they wait for
   cpt matter show <c>/<id>                 one matter: its path, facts, works and values
+  cpt matter preview [--shadow]            what the next tick would hold, write or move by the records as
+                                           they are; asks nobody and changes nothing. --shadow: only what
+                                           the labels' shadow candidates would do besides
   cpt matter tick                          make the waiting writes live rules decide (their keys read them
                                            first), open matters, ask the sources, pass edges (also in
                                            cpt autonomy tick)
@@ -559,7 +562,9 @@ tool; held by all, decision:update or update:<name>):
   cpt update [list]                        each update: its target, what is there, whether it is held
   cpt update run <name>                    install the build its provenance names once it is on the base
                                            with its checks passed, waited and not marked bad; between the
-                                           loops' runs; checked, and put back and held if a check fails
+                                           loops' runs; checked, and put back and held if a check fails.
+                                           rehearse: what only the new one would do waits for you; watch:
+                                           stays until the loops ran well on it, or puts it back
                                            [person, or an update rule naming it]
 
 The person's devices (device sources in the personal compartment, with routed sources in

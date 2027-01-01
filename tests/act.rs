@@ -573,6 +573,15 @@ fn endable() -> String {
            \n[[edge]]\nfrom = \"draft\"\nto = \"dropped\"\ncause = { person = true }\n"
 }
 
+/// [`endable`], whose end asks for `fake:merge`.
+fn ending() -> String {
+    endable().replacen(
+        "open_on = { inbox = \"asks\" }\n",
+        "open_on = { inbox = \"asks\" }\nend = { tool = \"fake:merge\", args = { matter = \"{matter.id}\" } }\n",
+        1,
+    )
+}
+
 #[test]
 fn an_ended_matter_asks_for_its_processs_end_once_however_it_ended_and_before_the_end_was_declared() {
     let t = T::new();
@@ -624,6 +633,13 @@ fn an_ended_matter_asks_for_its_processs_end_once_however_it_ended_and_before_th
     let (ok, _, all) = t.cpt(&["matter", "tick"]);
     assert!(ok, "{all}");
     assert_eq!(asked(&t).last().map(String::as_str), Some("create_release:m3"));
+    // Entering its last state asks for nothing yet: held, it would be asked for all the same.
+    fs::write(t.root.join("b/inbox/asks/four.md"), "please file it").unwrap();
+    t.cpt(&["matter", "tick"]);
+    let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m4", "--to", "done"]);
+    assert!(ok && t.seen().len() == 3, "{all}");
+    t.cpt(&["matter", "tick"]);
+    assert_eq!(asked(&t).last().map(String::as_str), Some("create_release:m4"));
     // An ended matter asks for its end only, never a state's write.
     let (ok, _, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--matter", "m1"]);
     assert!(!ok && all.contains("no longer active"), "{all}");
@@ -633,11 +649,7 @@ fn an_ended_matter_asks_for_its_processs_end_once_however_it_ended_and_before_th
 fn an_end_write_that_answered_an_error_holds_its_matter_and_is_asked_again_after_the_unhold_even_if_irreversible() {
     let t = T::new();
     // merge is irreversible: a state's do that failed so would never be asked again.
-    let ending = endable().replacen(
-        "open_on = { inbox = \"asks\" }\n",
-        "open_on = { inbox = \"asks\" }\nend = { tool = \"fake:merge\", args = { matter = \"{matter.id}\" } }\n",
-        1,
-    );
+    let ending = ending();
     t.use_process(&ending);
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n");
     fs::write(t.root.join("b/inbox/asks/one.md"), "please file it").unwrap();
@@ -2340,16 +2352,65 @@ fn the_hold_for_a_states_do_that_got_no_answer_names_the_write_and_why_no_answer
     assert!(!reason.contains("ended in error"), "no answer is not an error: {reason}");
 }
 
+impl T {
+    /// What `cpt matter preview` says, having changed nothing.
+    fn previewed(&self, more: &[&str]) -> Vec<String> {
+        let kept = || (self.log().len(), self.acts(), fs::read(self.state.join("autonomy/holds.json")).ok(), self.seen().len());
+        let before = kept();
+        let (ok, v, all) = self.cpt(&[&["matter", "preview"], more].concat());
+        assert!(ok && kept() == before, "{all}");
+        v["items"].as_array().unwrap().iter().map(|i| i["says"].as_str().unwrap().to_owned()).collect()
+    }
+}
+
+#[test]
+fn a_preview_says_what_the_next_tick_then_does_and_does_none_of_it() {
+    let t = T::new();
+    t.use_process(SHIP);
+    t.opened();
+    t.policy(LIVE);
+    assert!(t.previewed(&[]).is_empty(), "the matter waits for its work");
+    let (ok, _, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"x\"}", "--matter", "m1"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.previewed(&[]), ["company-b/m1 moves from draft to merge"]);
+    // The tick moves it and asks for the merge, which gets no answer: held at the next one.
+    t.crashing();
+    t.cpt(&["matter", "tick"]);
+    let said = t.previewed(&[]);
+    assert!(said.len() == 1 && said[0].starts_with("company-b/m1 (merge) is held: its state's write (do) got no answer: write "), "{said:?}");
+    t.cpt(&["matter", "tick"]);
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert!(m["held"]["reason"].as_str().unwrap().starts_with("its state's write (do) got no answer: write "), "{m}");
+    assert!(t.previewed(&[]).is_empty(), "held already: nothing new");
+}
+
+#[test]
+fn a_shadow_candidates_preview_says_only_what_it_would_do_besides() {
+    let t = T::new();
+    t.use_process(&endable());
+    t.policy(LIVE);
+    fs::write(t.root.join("b/inbox/asks/one.md"), "please file it").unwrap();
+    t.cpt(&["matter", "tick"]);
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "not ours"]);
+    assert!(ok, "{all}");
+    assert!(t.previewed(&["--shadow"]).is_empty(), "no candidate");
+    // The new version asks for a write at a matter's end, also of those that ended before it.
+    fs::write(t.config.join("processes/next.toml"), ending()).unwrap();
+    t.accept_files();
+    let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
+    let pin = format!("sha256 = \"{}\"", cpt::audit::sha256_hex(endable().as_bytes()));
+    let shadow = format!("{pin}\nshadow = {{ file = \"next.toml\", sha256 = \"{}\" }}", cpt::audit::sha256_hex(ending().as_bytes()));
+    assert!(label.contains(&pin));
+    fs::write(t.root.join("b/.label.toml"), label.replace(&pin, &shadow)).unwrap();
+    assert!(t.previewed(&[]).is_empty(), "the declaration in use asks for nothing");
+    assert_eq!(t.previewed(&["--shadow"]), ["company-b/m1 (abandoned) asks for fake:merge"]);
+}
+
 /// An answered error with no summary is told as an error, of the write named.
 #[test]
 fn the_hold_for_an_error_without_a_summary_names_the_write_that_answered_it() {
     let t = T::new();
-    let ending = endable().replacen(
-        "open_on = { inbox = \"asks\" }\n",
-        "open_on = { inbox = \"asks\" }\nend = { tool = \"fake:merge\", args = { matter = \"{matter.id}\" } }\n",
-        1,
-    );
-    t.use_process(&ending);
+    t.use_process(&ending());
     t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n");
     fs::write(t.root.join("b/inbox/asks/one.md"), "please file it").unwrap();
     t.cpt(&["matter", "tick"]);

@@ -103,7 +103,7 @@ pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) 
     }
 }
 
-/// `cpt matter list | show | tick | move | abandon`.
+/// `cpt matter list | show | preview | tick | move | abandon`.
 pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt matter", env_session)?;
     let root = root_of(None, cwd)?;
@@ -171,6 +171,11 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             v["held"] = json!(held.map(|h| json!({ "scope": h.scope, "reason": h.reason })));
             v["waits_for_place"] = json!(place);
             print_json("cpt.matter/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["preview"] | ["preview", "--shadow"] => {
+            let preview = if args.len() == 1 { cpt::matter::preview } else { cpt::matter::preview_shadow };
+            print_json("cpt.matter-preview/1", &json!({ "items": preview(&root, &config, &state)? }));
             Ok(ExitCode::SUCCESS)
         }
         ["tick"] => {

@@ -34,6 +34,11 @@ pub(crate) fn update_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
 /// One update: nothing while it is held; the build its provenance names, when that holds;
 /// then who decides (the person, or a live rule naming it), and the install.
 fn update_run(root: &Path, config: &Path, state: &Path, u: &cpt::update::Update, env_session: Option<&str>) -> Result<serde_json::Value, CptError> {
+    // An install not settled yet is settled first, held or not: it may have to be put back.
+    cpt::interrupt::listen();
+    if let Some(v) = cpt::update::watch::settle(root, config, state, u)? {
+        return Ok(v);
+    }
     if let Some(h) = cpt::autonomy::held(state, &u.scopes())? {
         return Ok(json!({ "name": u.name, "skipped": format!("held: {} ({})", h.scope, h.reason) }));
     }
@@ -46,11 +51,22 @@ fn update_run(root: &Path, config: &Path, state: &Path, u: &cpt::update::Update,
     }
     // A rule took this build in but for what the person was asked about: nothing more to do
     // until the person installs it (no loop's lock is taken to find that out again).
-    if !person(env_session) && cpt::update::waits_for_person(state, u, &c) {
-        return Ok(json!({ "name": u.name, "current": true, "waits_for_person": true, "sha256": c.sha256, "commit": c.commit }));
+    if let Some(is_in) = cpt::update::waits_for_person(state, u, &c).filter(|_| !person(env_session)) {
+        return Ok(json!({ "name": u.name, "current": is_in, "waits_for_person": true, "sha256": c.sha256, "commit": c.commit }));
     }
     let subject = format!("{}@{}", u.name, &c.sha256[..12]);
     let a = cpt::autonomy::Ask { decision: "update", compartment: "*", subject: &subject, what: &u.name, ..Default::default() };
     let (by, rule) = person_or_rule("cpt update run", &a, env_session, root, None)?;
-    Ok(cpt::update::install(root, config, state, u, &c, &by, rule)?)
+    let v = cpt::update::install(root, config, state, u, &c, &by, rule)?;
+    if v["installed"] != true || u.watch == 0 {
+        return Ok(v);
+    }
+    cpt::diag::note("update.watch", format!("{} is in; its loops are watched for up to {}s (stopped, the next run goes on)", u.name, u.watch));
+    let Some(mut w) = cpt::update::watch::settle(root, config, state, u)? else { return Ok(v) };
+    for k in ["asked", "foreseen"] {
+        if !v[k].is_null() {
+            w[k] = v[k].clone();
+        }
+    }
+    Ok(w)
 }
