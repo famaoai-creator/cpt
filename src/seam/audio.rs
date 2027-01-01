@@ -14,6 +14,16 @@ use std::time::Duration;
 use std::time::Instant;
 mod input;
 mod playback;
+
+/// Whether this cpt can open the CPAL device driver's inputs, and its outputs.
+pub(crate) fn native() -> (bool, bool) {
+    #[cfg(any(feature = "cpal-input", feature = "cpal-playback"))]
+    let devices = cpt_cpal::AVAILABLE;
+    #[cfg(not(any(feature = "cpal-input", feature = "cpal-playback")))]
+    let devices = false;
+    (devices && cfg!(feature = "cpal-input"), devices && cfg!(feature = "cpal-playback"))
+}
+
 impl CaptureDevices {
     /// The longest segment this driver plans at once: 300 s when it declares so, else the
     /// 60 s every earlier driver plans.

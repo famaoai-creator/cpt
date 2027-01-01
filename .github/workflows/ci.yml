@@ -76,10 +76,6 @@ jobs:
       - name: Install the pinned Rust
         run: rustup toolchain install
 
-      - name: Install ALSA development headers for CPAL
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
-
       - name: Clippy (Linux and macOS)
         if: runner.os != 'Windows'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -113,10 +109,19 @@ jobs:
             echo "::notice::The worker requires macOS 26 to execute. Compile checks only."
           fi
 
+      # After the workspace: everything above builds on Linux without ALSA's headers.
+      - name: Install ALSA development headers for CPAL
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Clippy of CPAL on Linux
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked -p cpt-cpal -p cpt --features cpt-cpal/alsa,cpt/cpal-alsa --all-targets -- -D warnings
+
       - name: Test CPAL input and playback without opening an audio device
         run: |
-          cargo test --locked -p cpt-cpal
-          cargo test --locked -p cpt --features cpal-input,cpal-playback --lib seam::audio
+          cargo test --locked -p cpt-cpal --features alsa
+          cargo test --locked -p cpt --features cpal-input,cpal-playback,cpal-alsa --lib seam::audio
 
       - name: Check external audio backends without CPAL
         run: cargo check --locked -p cpt --no-default-features

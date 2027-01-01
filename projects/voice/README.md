@@ -377,7 +377,7 @@ cpt-voice --settings /absolute/path/to/cpt live-duplex event-id realtime --outpu
 
 `[streams.<profile>]` に `input_track = "microphone"` または `input_track = "loopback"` を指定すると、登録した対応デバイスだけをモノラルで開き、20ミリ秒ずつワーカーに渡します。WASM ドライバーには単独収音を含むビルドが必要です。未指定時は CPAL ならマイクだけを開きます。外部入力では従来どおりステレオの左チャンネルを使います。収音が正常終了した場合に限りワーカーへ終了イベントを渡します。許可失効やデバイス障害はセッション失敗になり、途中の応答 WAV は確定しません。出力は `cpt.voice-stream-report/1` のレポートと任意の WAV です。
 
-標準ビルドには Windows を含めて [CPAL のライブ入出力](../playground/README.md#cpal-でのライブ入力) が含まれます。CPAL の入出力を両方使うライブ会話に FFmpeg と ffplay は不要です。
+macOS と Windows の標準ビルドには [CPAL のライブ入出力](../playground/README.md#cpal-でのライブ入力) が含まれます。Linux では `--features cpal-alsa` を付けてビルドします。CPAL の入出力を両方使うライブ会話に FFmpeg と ffplay は不要です。
 
 ライブは保存用の300秒区切りをまたいで、イベントの許可時間（最大12時間）内で継続します。収音は終了の `stream_tail_seconds` 秒前（既定2秒）に止まります。接続先サービスやワーカーの独自の制限は別途適用されます。端末では起動や収音の状態を標準エラーに表示します。リダイレクト時も `--status` で有効になります。ローカルの会話では認識、応答生成、合成の所要時間も表示します。発話内容は進捗表示に含めません。
 

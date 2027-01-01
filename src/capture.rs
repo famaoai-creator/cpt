@@ -574,8 +574,8 @@ fn registered_media(config: &Path, place: &work::Place, hook: Option<&RuleHook>)
     let (resolved_settings, selection_reg) = resolve_media_settings(&reg.settings, &reg.sha256, place.compartment.as_str())?;
     let mut backend: Backend = serde_json::from_value(resolved_settings.clone()).map_err(|e| e.to_string())?;
     let (default_input, _) = cpt_adapter::driver::media::audio_defaults(&resolved_settings);
-    let (native_input, native_output) =
-        cpt_adapter::driver::media::native_audio(&resolved_settings, cfg!(feature = "cpal-input"), cfg!(feature = "cpal-playback"));
+    let (cpal_input, cpal_playback) = crate::seam::audio::native();
+    let (native_input, native_output) = cpt_adapter::driver::media::native_audio(&resolved_settings, cpal_input, cpal_playback);
     if native_input {
         backend.stream_input = StreamInput::Cpal;
     }

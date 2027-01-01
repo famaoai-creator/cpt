@@ -41,7 +41,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 | 秘密を送ってよい URL、API の基点 URL、呼び先がこの機械か（ホスト名を丸ごと読む） | `cpt_adapter::endpoint`（`may_carry_secret`・`api_base`・`on_this_machine`。チャットの API、生成、http チャネル、MCP、料金が使う。中核の外のプログラムは同じファイルをコンパイルした `cpt_client::endpoint` を使う（Slack アダプター）） |
 | 録音が予定の前後にどこまで広がってよいか、次の予定での打ち切り、予定表の新しさ、録音の証跡がその予定のものか | `cpt_core::recording`（入出力なし。中核の `autonomy`・`capture` も使う）。中核の外は `cpt_client::recording` を使い、証跡の読み取りは `Cpt::recorded`。会議の業務（参加リンク、文字起こし、議事録）は `projects/` に置き、ここに足さない |
 | ほかの拡張の機能を使えるか、どの拡張を使うか | `cpt_services::uses`（入出力なし。登録・受け入れ・固定を読むのは `src/ext/uses.rs`、答えるのは `cpt ext resolve`）。約束の中身と、無いときの振る舞いは `projects/` に置く |
-| CPAL によるライブの音声入力と再生（機器の列挙、ストリーム、再サンプル、ずれの補正） | `crates/cpt-cpal`（許可、時間と量の上限、標準入出力のパイプ、監査はホスト。機能 `cpal-input`・`cpal-playback` で組み込む。CPAL は WASM ドライバーの ABI ではなく、ホストに組み込む信頼済みの機器実装。ホストに入れないライブ音声の実装は、メディアドライバー契約で追加する） |
+| CPAL によるライブの音声入力と再生（機器の列挙、ストリーム、再サンプル、ずれの補正） | `crates/cpt-cpal`（許可、時間と量の上限、標準入出力のパイプ、監査はホスト。機能 `cpal-input`・`cpal-playback` で組み込む。Linux の機器は `cpal-alsa` を付けたときだけ：ALSA はビルドにヘッダー、起動に `libasound` が要るので、標準に入れない。CPAL は WASM ドライバーの ABI ではなく、ホストに組み込む信頼済みの機器実装。ホストに入れないライブ音声の実装は、メディアドライバー契約で追加する） |
 | cpt 自身のエージェント（`cpt agent acp`）が話す ACP のメソッド名・項目名 | `cpt_adapter::ask_event::acp_server`（何をするか、許すかはホスト） |
 | MCP の stdio JSON-RPC のメッセージの形とプロトコルの版（`MCP_PROTOCOL_VERSION`） | `cpt_adapter::mcp`（プログラムの起動、行の上限、期限、止めることはホストの `src/stdio_rpc.rs` だけ） |
 | 同梱するツールのレシピ | `crates/cpt-adapter/tool-runtimes/` と `cpt_adapter::driver::runtimes`（同梱一覧とインストール計画） |

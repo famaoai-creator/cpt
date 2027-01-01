@@ -14,6 +14,9 @@ default = ["cpal-input", "cpal-playback"]
 # Live input and playback through the CPAL device driver (crates/cpt-cpal).
 cpal-input = ["dep:cpt-cpal"]
 cpal-playback = ["dep:cpt-cpal"]
+# CPAL's devices on Linux, for the two above. Not a default: it needs ALSA's headers to
+# build, and the cpt it makes does not start where libasound is missing.
+cpal-alsa = ["cpt-cpal?/alsa"]
 
 [dependencies]
 tempfile = "3"

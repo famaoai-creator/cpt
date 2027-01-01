@@ -1302,6 +1302,7 @@ fn the_autonomy_kernel_decides_from_values_alone() {
 /// The CPAL device driver is the only crate that knows CPAL. The host reaches it through
 /// the features `cpal-input` and `cpal-playback` (on by default), and names neither CPAL nor
 /// its queues in any dependency table, so the core cannot use them even without `use cpal`.
+/// On Linux CPAL needs ALSA, to build and to start: only `cpal-alsa` brings it, never a default.
 #[test]
 fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1333,11 +1334,21 @@ fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
         .filter(|(_, v)| v.as_array().unwrap().iter().any(|f| f.as_str().is_some_and(|f| f.contains("cpt-cpal"))))
         .map(|(k, _)| k.as_str())
         .collect();
-    assert_eq!(enabling, ["cpal-input", "cpal-playback"], "only the CPAL features build the driver");
+    assert_eq!(enabling, ["cpal-alsa", "cpal-input", "cpal-playback"], "only the CPAL features build the driver");
+    assert_eq!(features["cpal-alsa"].as_array().unwrap(), &vec![toml::Value::from("cpt-cpal?/alsa")]);
+    assert!(!features["default"].as_array().unwrap().contains(&toml::Value::from("cpal-alsa")), "a default build must not need ALSA");
+    assert!(driver.get("features").is_none(), "the host's cpt-cpal dependency must not turn alsa on");
     let manifest = fs::read_to_string(root.join("crates/cpt-cpal/Cargo.toml")).unwrap().parse::<toml::Table>().unwrap();
-    for (name, _) in manifest["dependencies"].as_table().unwrap() {
-        assert!(["cpal", "rtrb", "cpt-adapter", "cpt-client", "serde_json"].contains(&name.as_str()), "unexpected cpt-cpal dependency {name}");
+    let targets = manifest["target"].as_table().unwrap();
+    for table in std::iter::once(&manifest["dependencies"]).chain(targets.values().map(|t| &t["dependencies"])) {
+        for (name, _) in table.as_table().unwrap() {
+            assert!(["cpal", "rtrb", "cpt-adapter", "cpt-client", "serde_json"].contains(&name.as_str()), "unexpected cpt-cpal dependency {name}");
+        }
     }
+    assert!(manifest["dependencies"].get("cpal").is_none(), "cpal for every system would bring ALSA to Linux");
+    let linux = &targets["cfg(target_os = \"linux\")"]["dependencies"]["cpal"];
+    assert_eq!(linux.get("optional").and_then(|o| o.as_bool()), Some(true), "cpal on Linux must stay behind alsa");
+    assert!(manifest["features"].get("default").is_none(), "cpt-cpal turns nothing on by itself");
 }
 
 /// The shared crates the host moved its pure computation into depend on no host, extension
