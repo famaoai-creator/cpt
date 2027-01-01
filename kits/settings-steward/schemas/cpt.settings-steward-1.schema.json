@@ -22,7 +22,7 @@
           "proposal": { "type": "string", "description": "in cpt queue as proposal:<id>" },
           "widens": { "type": ["string", "null"], "description": "the first thing it widens (cpt label check)" },
           "frame": { "enum": ["narrows", "inside", "over", "taken", "none", "unusable"], "description": "how the whole label would stand against the frame the person set (cpt label check)" },
-          "applied": { "type": "boolean", "description": "a live frame-narrow rule applied it at once; false: it waits on the person" },
+          "applied": { "type": "boolean", "description": "a live frame-narrow rule applied it at once; false: it waits on the person, or on the next tick of a live frame-widen rule" },
           "fewer": { "type": "boolean", "description": "the steward proposed fewer values than were asked for" }
         }
       }

@@ -1,0 +1,307 @@
+//! A live `frame-widen` rule: a proposed change that adds entries to a label, inside the frame
+//! the person set, is applied at the tick once the rule's keys (roles of another compartment)
+//! said OK, for the rule's days, and is taken back when they are over.
+use serde_json::{json, Value};
+use std::fs;
+use std::process::Stdio;
+#[path = "support/tree.rs"]
+mod tree;
+
+/// A key: keeps what it was asked, and says CONCERNS of a reason with BAD in it.
+const AGENT: &str = r#"#!/usr/bin/env python3
+import json, os, re, sys
+here = os.path.dirname(os.path.abspath(__file__))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "fake"}), flush=True)
+for line in sys.stdin:
+    task = json.loads(line)["message"]["content"]
+    with open(os.path.join(here, "asked"), "a") as f:
+        f.write(json.dumps({"task": task, "cwd": os.getcwd()}) + "\n")
+    word = "CONCERNS" if "BAD" in task else "OK"
+    answer = "I looked.\nVERDICT %s: %s" % (re.search(r"`VERDICT (\w+):", task).group(1), word)
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": "fake"}), flush=True)
+"#;
+
+const LABEL: &str = "compartment = \"company-a\"\nallow = [\"claude\"]\n";
+const WIDER: &str = "compartment = \"company-a\"\nallow = [\"claude\", \"codex\"]\n";
+const CHECKER: &str =
+    "compartment = \"checks\"\nallow = [\"claude\"]\n[role.checker]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\ndevices = []\n";
+const RULE: &str = "keys = [\"checker\"]\nkeys_in = \"checks\"\nuntil_max_days = 7\n";
+
+struct T {
+    t: tree::Tree,
+    grant: String,
+}
+
+impl T {
+    /// company-a with a frame that holds codex and example.com, the checker's compartment, and
+    /// the live rule.
+    fn new() -> T {
+        let t = tree::Tree::new();
+        t.write("a/.label.toml", LABEL).write("a/work/plan.md", "BUSINESS").write("checks/.label.toml", CHECKER);
+        cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:t").unwrap();
+        tree::program(&t.base.join("bin/claude"), AGENT);
+        let grant = tree::console_grant(&t.state, &t.root);
+        let t = T { t, grant };
+        let (ok, v, all) =
+            t.cpt(false, &["label", "frame", "propose", "company-a"], Some(json!({ "merge": "allow = [\"codex\", \"example.com\"]", "why": "x" })));
+        assert!(ok, "{v} {all}");
+        let q = t.queue()[0]["id"].as_str().unwrap().to_owned();
+        assert!(t.cpt(true, &["queue", "answer", &q, "apply"], None).0);
+        t.rule(RULE);
+        t
+    }
+
+    fn rule(&self, more: &str) {
+        let text = format!("owner = \"t\"\n[[rule]]\ndecision = \"label\"\ncompartment = \"company-a\"\nwhat = [\"frame-widen\"]\nmode = \"live\"\n{more}");
+        tree::w(&self.t.config.join("autonomy.toml"), &text);
+    }
+
+    fn cpt(&self, person: bool, args: &[&str], input: Option<Value>) -> (bool, Value, String) {
+        let mut c = self.t.cpt("");
+        let path = std::env::join_paths(std::iter::once(self.t.base.join("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+        c.args(args).env("PATH", path).env("HOME", &self.t.base).stdin(Stdio::null());
+        if person {
+            c.env("CPT_CONSOLE_GRANT", &self.grant);
+        }
+        if let Some(v) = input {
+            let file = self.t.base.join("in.json");
+            fs::write(&file, v.to_string()).unwrap();
+            c.stdin(fs::File::open(file).unwrap());
+        }
+        let o = c.output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        (o.status.success(), serde_json::from_str(&out).unwrap_or(Value::Null), format!("{out}{}", String::from_utf8_lossy(&o.stderr)))
+    }
+
+    fn queue(&self) -> Vec<Value> {
+        self.cpt(true, &["queue", "list"], None).1["items"].as_array().unwrap().clone()
+    }
+
+    fn label(&self) -> String {
+        fs::read_to_string(self.t.root.join("a/.label.toml")).unwrap()
+    }
+
+    fn propose(&self, edit: Value, why: &str) -> Value {
+        let mut edit = edit;
+        edit["why"] = json!(why);
+        let (ok, v, all) = self.cpt(false, &["label", "propose", "company-a"], Some(edit));
+        assert!(ok && v["state"] == "proposed", "{all}");
+        v
+    }
+
+    /// What the tick did with labels.
+    fn tick(&self) -> Vec<Value> {
+        let (ok, v, all) = self.cpt(false, &["autonomy", "tick"], None);
+        assert!(ok, "{all}");
+        v["done"].as_array().unwrap().iter().filter(|d| d["decision"] == "label").cloned().collect()
+    }
+
+    fn asked(&self) -> Vec<Value> {
+        let text = fs::read_to_string(self.t.base.join("bin/asked")).unwrap_or_default();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    fn lent(&self) -> Vec<cpt::frame::lent::Lent> {
+        cpt::frame::lent::of(&self.t.root, "company-a").unwrap()
+    }
+
+    /// Its time is over now.
+    fn over(&self) {
+        let file = self.t.root.join(cpt::audit::AUDIT_DIR).join("label/company-a.lent.json");
+        let mut all = self.lent();
+        assert!(!all.is_empty());
+        all.iter_mut().for_each(|l| l.until = 1);
+        fs::write(file, serde_json::to_string(&all).unwrap()).unwrap();
+    }
+
+    /// Proposed and applied: the label has codex for a time.
+    fn widened() -> T {
+        let t = T::new();
+        t.propose(codex(), "the review needs a second LLM");
+        let done = t.tick();
+        assert!(done.len() == 1 && done[0]["by"].as_str().is_some_and(|b| b.starts_with("policy:")), "{done:?}");
+        assert_eq!(t.label(), WIDER);
+        t
+    }
+}
+
+fn codex() -> Value {
+    json!({ "merge": "allow = [\"codex\"]" })
+}
+
+#[test]
+fn a_widening_is_applied_once_the_key_said_ok_and_taken_back_when_its_time_is_over() {
+    let t = T::widened();
+    // The key read the change and the reason, in its own compartment, and no file of company-a.
+    let asked = t.asked();
+    let (task, cwd) = (asked[0]["task"].as_str().unwrap(), asked[0]["cwd"].as_str().unwrap());
+    assert!(asked.len() == 1 && cwd.ends_with("/checks"), "{asked:?}");
+    for shown in ["allow \"codex\"", "For 7 days", "<reason>\nthe review needs a second LLM\n</reason>"] {
+        assert!(task.contains(shown), "{shown}: {task}");
+    }
+    assert!(!task.contains(t.t.root.join("a").to_str().unwrap()), "{task}");
+    // Until when is written, and the person is told.
+    let now = cpt::clock::now_unix();
+    let lent = t.lent();
+    assert!(lent.len() == 1 && lent[0].until > now + 6 * 86_400 && lent[0].until <= now + 7 * 86_400, "{lent:?}");
+    let told = t.queue();
+    let title = told[0]["title"].as_str().unwrap();
+    assert!(told.len() == 1 && told[0]["kind"] == "inform", "{told:?}");
+    for shown in ["widened company-a's label", "allow \"codex\"", "second LLM", &cpt::clock::rfc3339(lent[0].until)] {
+        assert!(title.contains(shown), "{shown}: {title}");
+    }
+    assert!(t.tick().is_empty());
+    assert_eq!(t.label(), WIDER);
+
+    // Over: taken back, though the rule is gone; told; and to have it again is asked.
+    tree::w(&t.t.config.join("autonomy.toml"), "owner = \"t\"\n");
+    t.over();
+    let back = t.tick();
+    assert!(back.len() == 1 && back[0]["taken_back"] == "allow \"codex\"", "{back:?}");
+    assert_eq!((t.label().as_str(), t.lent().len()), (LABEL, 0));
+    assert!(t.queue().iter().any(|q| q["title"].as_str().unwrap().contains("no longer has allow \"codex\"")));
+    t.rule(RULE);
+    t.propose(codex(), "again");
+    assert!(t.tick().is_empty());
+    assert_eq!((t.label().as_str(), t.asked().len()), (LABEL, 1));
+}
+
+#[test]
+fn no_session_starts_on_what_is_over() {
+    let t = T::widened();
+    t.over();
+    let mut c = t.t.cpt("a");
+    // It does not start (no such LLM here), and the label was put right before it was looked at.
+    let o = c.args(["run", "--llm", "codex"]).env("HOME", &t.t.base).stdin(Stdio::null()).output().unwrap();
+    assert!(!o.status.success());
+    assert_eq!(t.label(), LABEL, "{}", String::from_utf8_lossy(&o.stderr));
+    // What is kept cannot be read: nothing starts, and the tick says so.
+    fs::write(t.t.root.join(cpt::audit::AUDIT_DIR).join("label/company-a.lent.json"), "{").unwrap();
+    let o = t.t.cpt("a").args(["run"]).env("HOME", &t.t.base).stdin(Stdio::null()).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("nothing starts"), "{o:?}");
+    assert!(t.tick()[0]["error"].as_str().unwrap().contains("could not be taken back"));
+}
+
+#[test]
+fn what_the_label_still_needs_cannot_be_taken_back_and_nothing_starts() {
+    let t = T::widened();
+    let role = "[role.second]\nllms = [\"codex\"]\nconnections = []\nwrite = []\nshell = false\n";
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(json!({ "merge": role }))).0);
+    t.over();
+    let before = t.label();
+    let (ok, _, all) = t.cpt(false, &["autonomy", "tick"], None);
+    assert!(ok && all.contains("could not be taken back"), "{all}");
+    assert!(t.queue().iter().any(|q| q["title"].as_str().unwrap().contains("could not be taken back")));
+    let o = t.t.cpt("a").args(["run"]).env("HOME", &t.t.base).stdin(Stdio::null()).output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("nothing starts"), "{o:?}");
+    assert_eq!(t.label(), before);
+}
+
+#[test]
+fn what_the_person_gives_themselves_is_not_taken_back() {
+    let t = T::widened();
+    for edit in [json!({ "remove": [{ "path": ["allow"], "entry": "codex" }] }), codex()] {
+        assert!(t.cpt(true, &["label", "edit", "company-a"], Some(edit)).0);
+    }
+    assert!(t.label() == WIDER && t.lent().is_empty());
+    assert!(t.tick().is_empty());
+    assert_eq!(t.label(), WIDER);
+    // Something else of theirs beside what is for a time stays when that goes.
+    let t = T::widened();
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(json!({ "merge": "allow = [\"web\"]" }))).0);
+    t.over();
+    assert_eq!(t.tick().len(), 1);
+    assert_eq!(t.label(), LABEL.replace("\"claude\"", "\"claude\", \"web\""));
+}
+
+#[test]
+fn a_key_that_does_not_say_ok_leaves_it_to_the_person_and_is_not_asked_again() {
+    let t = T::new();
+    t.propose(codex(), "BAD");
+    let done = t.tick();
+    assert!(done[0]["not_done"].as_str().unwrap().contains("did not say OK"), "{done:?}");
+    assert_eq!((t.label().as_str(), t.lent().len(), t.asked().len()), (LABEL, 0, 1));
+    t.tick();
+    // Nor for the same label in other words, under another reason.
+    t.propose(json!({ "text": format!("# once more\n{WIDER}") }), "a better reason");
+    t.tick();
+    assert_eq!((t.label().as_str(), t.asked().len()), (LABEL, 1));
+    // The person may have it all the same, and then it stays.
+    let q = t.queue().into_iter().find(|q| q["title"].as_str().unwrap().contains("BAD") && q["kind"] != "inform").unwrap();
+    assert!(t.cpt(true, &["queue", "answer", q["id"].as_str().unwrap(), "apply"], None).0);
+    assert!(t.label() == WIDER && t.lent().is_empty());
+}
+
+#[test]
+fn what_is_over_the_frame_more_than_entries_or_not_a_programs_no_key_is_asked() {
+    let role = "[role.r]\nconnections = []\nwrite = []\nshell = false\ndevices = []\n";
+    for edit in [
+        json!({ "merge": "allow = [\"web\"]" }),
+        json!({ "merge": format!("allow = [\"codex\"]\n{role}") }),
+        json!({ "merge": "allow = [\"codex\"]\nuntil = \"2099-01-01\"" }),
+    ] {
+        let t = T::new();
+        t.propose(edit.clone(), "x");
+        assert!(t.tick().is_empty() && t.label() == LABEL && t.asked().is_empty(), "{edit}");
+    }
+    // An agent's, or the person's own, and while it is held.
+    let t = T::new();
+    for by in ["agent:r1", "agent", "person:t"] {
+        cpt::proposal::propose_label(&t.t.root, &t.t.state, "company-a", WIDER, "x", by, 1).unwrap();
+        assert!(t.tick().is_empty() && t.label() == LABEL, "{by}");
+    }
+    let t = T::new();
+    t.propose(codex(), "x");
+    assert!(t.cpt(true, &["hold", "decision:label", "--reason", "look first"], None).0);
+    assert!(t.tick().is_empty() && t.label() == LABEL && t.asked().is_empty());
+    // Nor does a rule's name alone widen it: nothing says until when.
+    let id = cpt::proposal::widenings(&t.t.root, &t.t.config, &t.t.state).unwrap()[0].id.clone();
+    let said = cpt::proposal::decide(&t.t.root, &t.t.state, &t.t.config, &id, "apply", "policy:r", &|_| true);
+    assert!(said.unwrap_err().contains("only for a time"));
+}
+
+#[test]
+fn keys_that_are_not_apart_from_the_compartment_are_not_asked() {
+    let agreement = "[[agreement]]\nid = \"x\"\nowner = \"company-a\"\nreader = \"checks\"\npath = \"work\"\n";
+    for (file, text, why) in [
+        (".cpt-agreements.toml", agreement.to_owned(), "reads files of company-a"),
+        ("checks/.label.toml", CHECKER.replace("connections = []", "connections = [\"web\"]").replace("allow = [", "allow = [\"web\", "), "connections = []"),
+        ("checks/.label.toml", CHECKER.replace("[\"claude\"]", "[\"gemini\"]"), "may run gemini"),
+        ("checks/.label.toml", CHECKER.replace("write = []", "write = [\"work\"]"), "must only read"),
+        ("checks/.label.toml", CHECKER.replace("role.checker", "role.other"), "no role 'checker'"),
+    ] {
+        let t = T::new();
+        t.propose(codex(), "x");
+        t.t.write(file, &text);
+        let done = t.tick();
+        assert!(done.len() == 1 && done[0]["not_done"].as_str().unwrap().contains(why), "{why}: {done:?}");
+        assert!(t.label() == LABEL && t.asked().is_empty(), "{why}");
+    }
+}
+
+#[test]
+fn a_live_rule_names_one_compartment_its_keys_elsewhere_and_its_days() {
+    let t = T::new();
+    for more in [
+        "",
+        "keys = [\"checker\"]\nkeys_in = \"checks\"\n",
+        "keys = [\"checker\"]\nuntil_max_days = 7\n",
+        "keys_in = \"checks\"\nuntil_max_days = 7\n",
+        "keys = [\"judge:risk\"]\nkeys_in = \"checks\"\nuntil_max_days = 7\n",
+        "keys = [\"checker\"]\nkeys_in = \"company-a\"\nuntil_max_days = 7\n",
+        "keys = [\"checker\"]\nkeys_in = \"checks\"\nuntil_max_days = 0\n",
+        "keys = [\"checker\"]\nkeys_in = \"checks\"\nuntil_max_days = 91\n",
+        "keys = [\"checker\"]\nkeys_in = \"checks\"\nuntil_max_days = 7\nkey_record = { settled = 1, agreement = 1.0 }\n",
+    ] {
+        t.rule(more);
+        assert!(cpt::autonomy::load(&t.t.config).is_err(), "{more}");
+    }
+    t.rule(RULE);
+    assert!(cpt::autonomy::load(&t.t.config).is_ok());
+    // Another label rule has none of these, nor does one rule take every compartment.
+    let text = fs::read_to_string(t.t.config.join("autonomy.toml")).unwrap();
+    for (from, to) in [("frame-widen", "frame-narrow"), ("\"frame-widen\"", "\"frame-narrow\", \"frame-widen\""), ("\"company-a\"", "\"*\"")] {
+        tree::w(&t.t.config.join("autonomy.toml"), &text.replace(from, to));
+        assert!(cpt::autonomy::load(&t.t.config).is_err(), "{to}");
+    }
+}

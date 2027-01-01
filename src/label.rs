@@ -790,6 +790,7 @@ fn commit(
         "before_sha256": before_sha, "sha256": after_sha, "allow": l.allow, "by": by }),
     )?;
     crate::frame::taken::wrote(root, id, before, text)?;
+    crate::frame::lent::wrote(root, id, before, text, by)?;
     Ok((true, after_sha))
 }
 
@@ -845,6 +846,43 @@ pub fn edit(
         "removed": outcome.removed,
         "conflicts": outcome.conflicts,
     }))
+}
+
+/// Write compartment `id`'s label as `text` in the name of the rule that gives what it adds for a
+/// time. What it gives and until when is written first, under the same lock: nothing a rule
+/// gives is ever without its last moment.
+pub(crate) fn lend(
+    root: &std::path::Path,
+    id: &str,
+    text: &str,
+    was: &str,
+    known: &dyn Fn(&str) -> bool,
+    lent: crate::frame::lent::Lent,
+) -> Result<serde_json::Value, crate::CptError> {
+    let (cid, dir) = compartment(root, id)?;
+    let _lock = lock(root, id)?;
+    let file = dir.join(LABEL_FILE);
+    let before = read_text(&dir).map_err(unread(&dir))?;
+    if crate::audit::sha256_hex(before.as_bytes()) != was || crate::frame::lent::entries(&before, text).as_ref() != Some(&lent.given) {
+        return Err(format!("{} changed since it was read: read it again", file.display()).into());
+    }
+    holds(&cid, &before, text, known).map_err(|e| format!("{}: {e}", file.display()))?;
+    let by = lent.by.clone();
+    crate::frame::lent::add(root, id, lent)?;
+    let (changed, after_sha) = commit(root, id, &cid, &file, &before, text, known, &by, true)?;
+    Ok(serde_json::json!({ "compartment": id, "changed": changed, "sha256": after_sha }))
+}
+
+/// Take `removals` out of compartment `id`'s label as it is: what a rule gave for a time
+/// ([`crate::frame::lent`]). The caller holds the label's lock. What is not there is no error;
+/// a label that would still have it is.
+pub(crate) fn take_back(root: &std::path::Path, id: &str, removals: &[crate::merge::Removal], by: &str) -> Result<(), crate::CptError> {
+    let (cid, dir) = compartment(root, id)?;
+    let before = read_text(&dir).map_err(unread(&dir))?;
+    let after = crate::merge::edit(&before, None, removals)?.text;
+    // The names it keeps were allowed before; whether each is still defined is not asked here.
+    commit(root, id, &cid, &dir.join(LABEL_FILE), &before, &after, &|_| true, by, false)?;
+    Ok(())
 }
 
 #[cfg(test)]

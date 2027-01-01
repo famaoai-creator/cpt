@@ -16,7 +16,8 @@ was refused (`cpt audit denials`: no names). What it may answer: for each reques
 it, or fewer of its values, or to decline it, with one line why. This program, not the
 agent, writes the change from the request's own item, and puts it in the queue
 (`cpt label propose`) with the request beside it. The person's `apply` changes a label, or
-cpt by a live `frame-narrow` rule of theirs, for a change that only narrows it.
+cpt by a live `frame-narrow` rule of theirs, for a change that only narrows it, or a live
+`frame-widen` rule, for one that adds to it inside the frame, for a time.
 
 With `--frame` it has the steward draft the compartment's frame instead (`cpt label frame`):
 what its label may come to be without asking the person. The person reads what the frame adds
@@ -216,15 +217,19 @@ class Steward:
 
     def settle(self):
         """What the person said of the proposals made before."""
-        told = {}
+        told, ruled = {}, set()
         if any(r["state"] == "proposed" for r in self.known.values()):
             for q in self.queue():
+                if str(q.get("subject", "")).startswith("frame-widen:"):
+                    ruled.add("proposal:" + q["subject"].split(":", 1)[1])  # cpt told the person a rule applied it
                 if q.get("state") != "open":
                     told[q.get("subject")] = (q.get("answer") or {}).get("word")
         # Requests for the same change share one proposal.
         for sha, r in list(self.known.items()):
             subject = f"proposal:{r.get('proposal')}"
-            if r["state"] == "proposed" and subject in told:
+            if r["state"] == "proposed" and subject in ruled:
+                self.note(sha, state="applied", by_rule=True)
+            elif r["state"] == "proposed" and subject in told:
                 self.note(sha, state={"apply": "applied", "reject": "rejected"}.get(told[subject], "ended"))
 
     def read(self, name, size, full):

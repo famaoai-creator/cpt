@@ -72,6 +72,7 @@ pub fn base_for(decision: &str, compartment: &str) -> Rule {
         daily: None,
         sample: 0.05,
         keys: vec![],
+        keys_in: None,
         to: vec![],
         from: vec![],
         keep_days: None,

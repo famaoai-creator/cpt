@@ -54,7 +54,7 @@ use std::path::Path;
 
 use def::def_relative;
 pub use def::propose_def;
-pub use frame::propose_frame;
+pub use frame::{apply_widening, narrow_by_rule, propose_frame, widen_subject, widen_task, widenings};
 pub use mcp_setup::propose_mcp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,7 +179,6 @@ fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptErr
 
 use cpt_services::proposal::shown_in_full;
 pub use cpt_services::proposal::{changes, MAX_SHOWN};
-pub use frame::narrow_by_rule;
 pub use rules::{remove_rule, rule_text, rules_fit, save_shadow, set_rule_mode, write_rule, Saved, MAX_SAVED, MAX_SHADOW_RULES};
 
 /// Add a proposal; reuse only a waiting proposal for the same audited version.
@@ -770,8 +769,23 @@ pub(crate) fn channel_person(by: &str) -> bool {
 
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.
 pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by: &str, known: &dyn Fn(&str) -> bool) -> Result<Value, String> {
+    decide_until(root, state, config, id, word, by, known, None)
+}
+
+/// [`decide`]; `until`: a rule gives what a label's change adds until that unix second only.
+#[allow(clippy::too_many_arguments)] // as decide, and until when
+fn decide_until(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    id: &str,
+    word: &str,
+    by: &str,
+    known: &dyn Fn(&str) -> bool,
+    until: Option<i64>,
+) -> Result<Value, String> {
     // A rule's name (`policy:…`) comes only from the host, which asked the rule (`cpt def
-    // apply`, `cpt label propose`); it applies a definition, or a label it only narrows.
+    // apply`, `cpt label propose`); it applies a definition, or a label inside its frame.
     let rule = by.starts_with("policy:");
     if !by.starts_with("person:") && !rule {
         return Err(format!("a proposal is the person's to apply or reject, not {by}'s"));
@@ -786,11 +800,9 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             return Err(format!("{id} is already {:?}", p.state).to_lowercase());
         }
         if rule && (!matches!(p.what, What::Def | What::Label) || word != "apply") {
-            return Err(format!("{id} is the person's to {word}: a rule applies only a proposed definition, or a label it narrows"));
+            return Err(format!("{id} is the person's to {word}: a rule applies only a proposed definition, or a label inside its frame"));
         }
-        if rule && p.what == What::Label {
-            frame::may_by_rule(root, config, state, &p, &crate::label::text_of(root, &p.compartment)?)?;
-        }
+        let widens = rule && p.what == What::Label && frame::may_by_rule(root, config, state, &p, &crate::label::text_of(root, &p.compartment)?, until)?;
         if word == "apply" && !audited(root, &p)? {
             return Err(format!("{id} changed since it was proposed or has no matching audit record: not applied; submit a fresh proposal"));
         }
@@ -825,7 +837,10 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             "reject" => json!({ "proposal": id, "rejected": true }),
             "apply" => match p.what {
                 What::Label => {
-                    let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, by.starts_with("person:"))?;
+                    let v = match until.filter(|_| widens) {
+                        Some(until) => frame::lend(root, &p, by, until, known)?,
+                        None => crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, by.starts_with("person:"))?,
+                    };
                     json!({ "proposal": id, "label": v })
                 }
                 What::Policy => {

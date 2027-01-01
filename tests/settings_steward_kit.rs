@@ -312,6 +312,24 @@ fn a_narrowing_the_persons_rule_takes_is_made_at_once_and_counted_apart_from_the
 }
 
 #[test]
+fn a_widening_the_persons_rule_takes_later_is_counted_apart_from_their_answers() {
+    let t = T::new();
+    t.answer(&json!({ "add": [{ "item": "allow", "value": ["codex"] }], "why": "x" }));
+    assert_eq!(t.run_with(&["--frame"]).0, Some(0));
+    assert!(t.cpt("", &["queue", "answer", t.queue()[0]["id"].as_str().unwrap(), "apply"]).0);
+    let more = t.request("more", &add(&["codex"]));
+    t.answer(&json!({ "answers": [propose(&more, json!(["codex"]))] }));
+    assert_eq!(t.run().1["tally"]["proposed"], 1);
+    // The tick asks the rule's key; here it has said OK (tests/label_widen.rs asks one).
+    let p = cpt::proposal::widenings(&t.t.root, &t.t.config, &t.t.state).unwrap().remove(0);
+    let now = cpt::clock::now_unix();
+    cpt::proposal::apply_widening(&t.t.root, &t.t.config, &t.t.state, &p, "policy:r-1", now + 86_400, &|_| true, now).unwrap();
+    cpt::queue::sync(&t.t.root, &t.t.state, now).unwrap();
+    let (_, v, all) = t.run();
+    assert_eq!((&v["tally"]["applied"], &v["tally"]["proposed"], &v["frames"]), (&json!(1), &json!(0), &json!({})), "{all}");
+}
+
+#[test]
 fn a_steward_that_could_reach_more_is_not_started() {
     let label = example("steward.label.toml");
     let agreement = example("agreement.toml");

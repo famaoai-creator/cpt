@@ -1,6 +1,6 @@
 # settings-steward
 
-業務の AI に足りない設定の変更案を、業務をしない別の AI（設定係）に作らせるキットです。案は人の列（`cpt queue`）に並び、**人が `apply` と答えたとき**に設定が変わります。例外は、人が規則を書いて任せた「狭めるだけの案」です（[下](#狭める案を自動で適用する)）。このキットは権限の決まりを何も変えません。
+業務の AI に足りない設定の変更案を、業務をしない別の AI（設定係）に作らせるキットです。案は人の列（`cpt queue`）に並び、**人が `apply` と答えたとき**に設定が変わります。例外は、人が規則を書いて任せた、枠の中の案です（[下](#枠の中の案を自動で適用する)）。このキットは権限の決まりを何も変えません。
 
 | だれが | すること |
 |---|---|
@@ -82,9 +82,11 @@ python3 <config>/kits/settings-steward/bin/settings-steward.py --frame /absolute
 
 枠を決めただけでは、**何も自動では適用しません**。ふだんの実行の `proposed[].frame` に枠の中かどうかが、`frames` に枠の中と外それぞれの案へ人がどう答えたかが出ます。枠の中の案を人がいつも適用しているなら、その枠は合っています。あなたが外したものを戻す案は `taken` として分けて数えます。規則に任せたらどうなるかは、[影の規則](../../docs/reference/autonomy.md#frame)で比べられます。
 
-## 狭める案を自動で適用する
+## 枠の中の案を自動で適用する
 
-枠を決めたうえで、`autonomy.toml` に [`frame-narrow` の live の規則](../../docs/reference/autonomy.md#frame-narrow)を書くと、設定係が出した狭めるだけの案を cpt がその場で適用し、人の列に知らせます。`proposed[].applied` が true です。`tally.applied` には数えますが、`frames`（人の答え）には数えません。広げる案は、枠の中でも人を待ちます。
+枠を決めたうえで、`autonomy.toml` に [`frame-narrow` の live の規則](../../docs/reference/autonomy.md#frame-narrow)を書くと、設定係が出した狭めるだけの案を cpt がその場で適用し、人の列に知らせます。`proposed[].applied` が true です。`tally.applied` には数えますが、`frames`（人の答え）には数えません。
+
+[`frame-widen` の live の規則](../../docs/reference/autonomy.md#frame-widen)を書くと、枠の中で `allow` か `devices` に足すだけの案を、次の `cpt autonomy tick` が別の AI に確かめさせ、期限付きで適用します。設定係の次の実行が `tally.applied` に数えます。確かめる AI は、設定係とは別のコンパートメントに置きます。それ以外の広げる案は人を待ちます。
 
 ## 検証
 

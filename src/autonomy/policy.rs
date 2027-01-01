@@ -55,6 +55,10 @@ pub struct Rule {
     /// two roles). release needs one at least.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
+    /// label (`what = ["frame-widen"]`): the compartment whose roles `keys` are. Not the one
+    /// whose label changes: who looks at a change of its settings does not work on its files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys_in: Option<String>,
     /// share: only to these compartments (empty: any the core allows).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<String>,
@@ -68,6 +72,7 @@ pub struct Rule {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delete_data: bool,
     /// new: only a compartment given an until (see `crate::expiry`) at most this many days ahead.
+    /// label: how many days what the rule adds to a label stays (see `crate::frame::lent`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_max_days: Option<u32>,
     /// new: only a compartment given at most this many days of grace.

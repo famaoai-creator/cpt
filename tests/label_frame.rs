@@ -271,7 +271,7 @@ fn a_rule_in_the_shadow_is_compared_with_the_persons_answer_and_decides_nothing(
     let policy = t.t.config.join("autonomy.toml");
     tree::w(&policy, &rule("live"));
     let (ok, _, all) = t.cpt(true, &["autonomy", "show"], None);
-    assert!(!ok && all.contains("rule for frame-widen is in the shadow only so far"), "{all}");
+    assert!(!ok && all.contains("a live label rule for frame-widen has that alone in what"), "{all}");
     tree::w(&policy, &rule("shadow"));
 
     let kept = || -> Vec<Value> {
@@ -428,7 +428,7 @@ fn a_rule_does_not_answer_for_a_session_a_person_or_what_the_person_refused() {
     let wider =
         cpt::proposal::propose_label(&t.t.root, &t.t.state, "company-a", &WIDE.replace("\"web\"", "\"web\", \"example.com\""), "x", "program", 1).unwrap();
     let said = cpt::proposal::decide(&t.t.root, &t.t.state, &t.t.config, &wider.id, "apply", "policy:r", &|_| true);
-    assert!(said.unwrap_err().contains("is the person's to apply"));
+    assert!(said.unwrap_err().contains("a rule applies it only for a time"));
     assert_eq!(t.label(), WIDE);
 }
 
