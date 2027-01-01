@@ -832,10 +832,11 @@ mod tests {
         // The semantic parser (`toml`) already reads TOML 1.1; the edit parser must not
         // refuse the same fragment before the merge starts.
         let doc = "settings = {\n  first = \"a\",\n}\n";
-        let frag = "when = 12:30\nsettings = {\n  nested = \"x\",\n}\n";
+        let frag = "when = 12:30\nescapes = \"a\\eb\\x41\"\nsettings = {\n  nested = \"x\",\n}\n";
         let o = merged(doc, frag);
         let v: toml::Value = toml::from_str(&o.text).unwrap_or_else(|e| panic!("{e}: {}", o.text));
         assert!(v.get("when").is_some(), "{}", o.text);
+        assert_eq!(v["escapes"].as_str(), Some("a\u{1b}bA"), "{}", o.text);
         assert_eq!(v["settings"]["first"].as_str(), Some("a"), "{}", o.text);
         assert_eq!(v["settings"]["nested"].as_str(), Some("x"), "{}", o.text);
         assert!(o.conflicts.is_empty(), "{:?}", o.conflicts);
