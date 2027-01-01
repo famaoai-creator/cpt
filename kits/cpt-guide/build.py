@@ -11,7 +11,7 @@ import posixpath
 import re
 import sys
 
-KIT = Path(__file__).resolve().parents[1]
+KIT = Path(__file__).resolve().parent
 REPO = KIT.parents[1]
 NAME = "cpt-guide"
 # What using CPT needs. Plans, decisions and records of changes stay in the repository: a
@@ -97,7 +97,7 @@ def main():
     try:
         count = build(REPO, args.out, args.version, now.strftime("%Y-%m-%d"))
     except (OSError, ValueError) as error:
-        sys.exit(f"build-guide: {error}")
+        sys.exit(f"build: {error}")
     print(f"{args.out}: {NAME} version {args.version}, {count} documents")
 
 

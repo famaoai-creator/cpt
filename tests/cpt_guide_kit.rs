@@ -13,7 +13,7 @@ fn repo() -> &'static Path {
 }
 
 fn run(out: &Path, version: &str) -> Output {
-    Command::new("python3").arg("-B").arg(repo().join("kits/cpt-guide/bin/build-guide.py")).arg(out).args(["--version", version]).output().unwrap()
+    Command::new("python3").arg("-B").arg(repo().join("kits/cpt-guide/build.py")).arg(out).args(["--version", version]).output().unwrap()
 }
 
 fn build(out: &Path, version: &str) -> PathBuf {
