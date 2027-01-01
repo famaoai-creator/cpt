@@ -80,7 +80,7 @@ python3 <config>/kits/settings-steward/bin/settings-steward.py --frame /absolute
 
 人の列には、いまのラベルから増えるもの（cpt が計算したもの）と、設定係の説明が並びます。人が `apply` と答えるまで、枠は決まりません。結果は [cpt.settings-steward-frame/1](schemas/cpt.settings-steward-frame-1.schema.json) です。`proposal` が null で `why` があれば、足すものが無いという答えです。`why` も null なら使える答えではなく、終了コードは1です。
 
-枠を決めても、**まだ何も自動では適用しません**。ふだんの実行の `proposed[].frame` に枠の中かどうかが、`frames` に枠の中と外それぞれの案へ人がどう答えたかが出ます。枠の中の案を人がいつも適用しているなら、その枠は合っています。
+枠を決めても、**まだ何も自動では適用しません**。ふだんの実行の `proposed[].frame` に枠の中かどうかが、`frames` に枠の中と外それぞれの案へ人がどう答えたかが出ます。枠の中の案を人がいつも適用しているなら、その枠は合っています。あなたが外したものを戻す案は `taken` として分けて数えます。規則に任せたらどうなるかは、[影の規則](../../docs/reference/autonomy.md#frame)で比べられます。
 
 ## 検証
 

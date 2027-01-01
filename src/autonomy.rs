@@ -134,6 +134,8 @@ pub const NEVER: &[&str] = &["policy", "ratify", "admin", "ext"];
 pub const OPT_IN: &[(&str, &str)] = &[
     ("new", "personal"),
     ("label", "widen"),
+    ("label", FRAME_NARROW),
+    ("label", FRAME_WIDEN),
     ("restore", "replace"),
     ("send", "reconcile"),
     ("act", crate::act::MADE),
@@ -150,6 +152,11 @@ pub const OPT_IN: &[(&str, &str)] = &[
 /// into the policy at once ([`crate::proposal::save_shadow`]). They decide nothing until the
 /// person makes them live.
 pub const SAVE_SHADOW: &str = "save-shadow";
+/// `label`: what a rule would say of a proposed change that only narrows a label, and of one
+/// that widens it inside its frame ([`crate::frame`]). In the shadow only so far: compared with
+/// what the person answers, applied by nobody else.
+pub const FRAME_NARROW: &str = "frame-narrow";
+pub const FRAME_WIDEN: &str = "frame-widen";
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
 pub const WITH_WHAT: &[&str] =

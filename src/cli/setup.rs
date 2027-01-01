@@ -349,7 +349,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                     out["ok"] = json!(true);
                     out["widens"] = json!(w);
                     let before = cpt::label::text_of(&root, id)?;
-                    out["frame"] = json!(cpt::frame::judge(&cpt::frame::of(&config, &state_folder()?, id), &before, &text));
+                    out["frame"] = json!(cpt::frame::judge(&cpt::frame::of(&root, &config, &state_folder()?, id), &before, &text));
                 }
                 Err(e) => {
                     out["ok"] = json!(false);

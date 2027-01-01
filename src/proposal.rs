@@ -259,7 +259,9 @@ pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str,
     }
     shown_in_full(changes(&before, text).len())?;
     let base = sha(&before);
-    add(root, state, What::Label, id, None, text, base, why, by, now)
+    let p = add(root, state, What::Label, id, None, text, base, why, by, now)?;
+    frame::compare(root, state, &p, &before, now);
+    Ok(p)
 }
 
 /// The policy with `rules` added at its end, checked as cpt loads it.
@@ -609,7 +611,7 @@ pub fn title(root: &Path, config: &Path, state: &Path, p: &Proposal) -> String {
     let head = match p.what {
         What::Label => {
             let label = before.as_deref().unwrap_or_default();
-            let mark = crate::frame::mark(&crate::frame::judge(&crate::frame::of(config, state, &p.compartment), label, &p.text));
+            let mark = crate::frame::mark(&crate::frame::judge(&crate::frame::of(root, config, state, &p.compartment), label, &p.text));
             match before.as_deref().and_then(|b| crate::label::widens(b, &p.text)) {
                 Some(what) => format!("change {}'s label — it WIDENS {what}{mark}", p.compartment),
                 None => format!("change {}'s label (narrows it){mark}", p.compartment),
@@ -874,6 +876,9 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             let said = if word == "apply" { crate::autonomy::SAVE_SHADOW } else { "reject" };
             // The change is made: a record that cannot be written does not undo it.
             let _ = crate::autonomy::person_decided(state, &["external"], &rules::shadow_subject(&p.text), said, by);
+        }
+        if p.what == What::Label && by.starts_with("person:") {
+            frame::compared(state, id, word == "apply", by);
         }
         if let Some(x) = s.items.iter_mut().find(|x| x.id == id) {
             x.state = if word == "apply" { State::Applied } else { State::Rejected };

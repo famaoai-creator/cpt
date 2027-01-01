@@ -21,7 +21,7 @@
           "request": { "type": "string" },
           "proposal": { "type": "string", "description": "in cpt queue as proposal:<id>" },
           "widens": { "type": ["string", "null"], "description": "the first thing it widens (cpt label check)" },
-          "frame": { "enum": ["narrows", "inside", "over", "none", "unusable"], "description": "how the whole label would stand against the frame the person set (cpt label check)" },
+          "frame": { "enum": ["narrows", "inside", "over", "taken", "none", "unusable"], "description": "how the whole label would stand against the frame the person set (cpt label check)" },
           "fewer": { "type": "boolean", "description": "the steward proposed fewer values than were asked for" }
         }
       }

@@ -216,3 +216,87 @@ fn the_gate_keeps_a_frame_from_being_written_by_an_apply_too() {
     let (ok, _, all) = t.cpt(true, &["queue", "answer", &q, "apply"], None);
     assert!(!ok && all.contains("frames are fixed") && !t.file().exists(), "{all}");
 }
+
+#[test]
+fn what_the_person_took_away_is_asked_until_they_set_the_frame_again() {
+    let codex = json!({ "merge": "allow = [\"codex\"]", "why": "x" });
+    let gone = json!({ "verdict": "taken", "why": "allow \"codex\"" });
+    for by_hand in [false, true] {
+        let t = T::new();
+        t.set("allow = [\"codex\", \"web\"]");
+        assert!(t.cpt(true, &["label", "edit", "company-a"], Some(&codex)).0);
+        if by_hand {
+            t.t.write("a/.label.toml", LABEL);
+        } else {
+            let remove = json!({ "remove": [{ "path": ["allow"], "entry": "codex" }] });
+            assert!(t.cpt(true, &["label", "edit", "company-a"], Some(&remove)).0);
+        }
+        assert_eq!(t.verdict(json!({ "merge": "allow = [\"codex\"]" })), gone, "{by_hand}");
+        assert_eq!(t.verdict(json!({ "merge": "allow = [\"web\"]" })), json!({ "verdict": "inside" }));
+        assert_eq!(t.cpt(false, &["label", "frame", "show", "company-a"], None).1["asked"], json!(["allow \"codex\""]));
+        assert!(t.cpt(false, &["label", "propose", "company-a"], Some(&codex)).0);
+        let (q, title) = t.question();
+        assert!(title.contains("GIVES BACK what you took away (allow \"codex\")"), "{title}");
+        assert!(t.cpt(true, &["queue", "answer", &q, "reject"], None).0);
+        // The same frame, read again and set again, is how it comes to be delegated again.
+        t.set("allow = [\"codex\", \"web\"]");
+        assert_eq!(t.verdict(json!({ "merge": "allow = [\"codex\"]" })), json!({ "verdict": "inside" }));
+    }
+}
+
+#[test]
+fn a_frame_without_the_record_of_what_was_taken_away_is_not_used() {
+    let t = T::new();
+    t.set("allow = [\"codex\"]");
+    let kept = t.t.root.join(cpt::audit::AUDIT_DIR).join("label/company-a.taken.json");
+    for broken in [Some("{"), None] {
+        match broken {
+            Some(text) => fs::write(&kept, text).unwrap(),
+            None => fs::remove_file(&kept).unwrap(),
+        }
+        assert_eq!(t.verdict(json!({ "merge": "allow = [\"codex\"]" }))["verdict"], "unusable");
+        // The label itself is still the person's to change.
+        assert!(t.cpt(true, &["label", "edit", "company-a"], Some(&json!({ "merge": "talk.messages = 2" }))).0);
+    }
+}
+
+#[test]
+fn a_rule_in_the_shadow_is_compared_with_the_persons_answer_and_decides_nothing() {
+    let t = T::new();
+    t.set("allow = [\"codex\"]");
+    let rule = |mode: &str| {
+        format!("owner = \"t\"\n[[rule]]\ndecision = \"label\"\ncompartment = \"company-a\"\nwhat = [\"frame-narrow\", \"frame-widen\"]\nmode = \"{mode}\"\n")
+    };
+    let policy = t.t.config.join("autonomy.toml");
+    tree::w(&policy, &rule("live"));
+    let (ok, _, all) = t.cpt(true, &["autonomy", "show"], None);
+    assert!(!ok && all.contains("in the shadow only so far"), "{all}");
+    tree::w(&policy, &rule("shadow"));
+
+    let kept = || -> Vec<Value> {
+        let text = fs::read_to_string(t.t.state.join("autonomy/decided.json")).unwrap_or("[]".into());
+        serde_json::from_str::<Vec<Value>>(&text).unwrap().iter().map(|d| json!([d["what"], d["mode"], d["agreed"]])).collect()
+    };
+    let mut want: Vec<Value> = Vec::new();
+    for (edit, op, word) in [
+        (json!({ "merge": "allow = [\"web\"]", "why": "x" }), None, "reject"),
+        (json!({ "merge": "allow = [\"codex\"]", "why": "x" }), Some("frame-widen"), "apply"),
+        (json!({ "remove": [{ "path": ["allow"], "entry": "claude" }], "why": "x" }), Some("frame-narrow"), "reject"),
+    ] {
+        let before = fs::read_to_string(t.t.root.join("a/.label.toml")).unwrap();
+        assert!(t.cpt(false, &["label", "propose", "company-a"], Some(&edit)).0);
+        if let Some(op) = op {
+            want.push(json!([op, "shadow", null]));
+        }
+        assert_eq!(kept(), want);
+        // It waits on the person as if there were no rule.
+        assert_eq!(fs::read_to_string(t.t.root.join("a/.label.toml")).unwrap(), before);
+        let q = t.question().0;
+        assert!(!t.cpt(false, &["queue", "answer", &q, "apply"], None).0);
+        assert!(t.cpt(true, &["queue", "answer", &q, word], None).0);
+        if op.is_some() {
+            want.last_mut().unwrap()[2] = json!(word == "apply");
+        }
+        assert_eq!(kept(), want);
+    }
+}
