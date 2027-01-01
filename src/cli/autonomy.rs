@@ -279,6 +279,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
 pub(crate) fn autonomy_tick(root: &Path, accepted: &cpt::ext::Accepted) -> Result<serde_json::Value, CptError> {
     let config = config_folder()?;
     let state = state_folder()?;
+    let mut done = lent_tick(root, &state, cpt::clock::now_unix())?;
     let policy = cpt::autonomy::load(&config)?;
     let today = cpt::clock::today(root)?;
     // A full segment is sealed here too, as at a launch: a tree that only the tick and
@@ -286,7 +287,6 @@ pub(crate) fn autonomy_tick(root: &Path, accepted: &cpt::ext::Accepted) -> Resul
     if let Some(s) = cpt::index::seal(root, false)? {
         cpt::diag::note("audit.sealed", format!("the audit log's segment {} was sealed ({} lines)", s.file_name(), s.last - s.first + 1));
     }
-    let mut done = Vec::new();
     if policy.rules.iter().any(|r| r.covers("dispose")) {
         for ag in cpt::agreement::load(root)?.into_iter().filter(|a| !a.in_force(&today)) {
             let h = cpt::dispose::holdings(root, &ag.id, &today)?;
@@ -412,6 +412,11 @@ pub(crate) fn autonomy_tick(root: &Path, accepted: &cpt::ext::Accepted) -> Resul
     match cpt::handoff::review_delivered_by_rules_in(root, &state, &policy, &flow_compartments) {
         Ok(reviewed) => done.extend(reviewed),
         Err(e) => done.push(json!({ "decision": "review", "error": e })),
+    }
+    // Changes that widen a label inside its frame. As below, a failure does not stop the rest.
+    match widen_tick(root, &config, &state, &policy) {
+        Ok(widened) => done.extend(widened),
+        Err(e) => done.push(json!({ "decision": "label", "error": e.to_string() })),
     }
     // Sessions' questions an answer rule takes (after the flows: answers read from channels
     // first). A failure here is reported and does not stop the rest of the tick.

@@ -230,6 +230,9 @@ pub(crate) fn proposer(env_session: Option<&str>) -> String {
         cpt::work::actor(true, None)
     } else if let Ok(run) = std::env::var("CPT_RUN") {
         cpt::work::actor(false, Some(&run))
+    } else if env_session.is_some() || under_a_session() {
+        // What a session started and that does not say so: no program of the person's.
+        cpt::work::actor(false, None)
     } else {
         "program".into()
     }

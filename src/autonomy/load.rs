@@ -146,12 +146,13 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("review_waiting", r.review_waiting, &["accept", "rework"][..]),
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
             ("source", r.source.is_some(), &["dispatch", "capture", "record", "answer"][..]),
-            ("keys", !r.keys.is_empty(), KEYED),
+            ("keys", !r.keys.is_empty() && d != "label", KEYED),
+            ("keys_in", r.keys_in.is_some(), &["label"][..]),
             ("to", !r.to.is_empty(), &["share", "handover", "backup", "send", "act", "external"][..]),
             ("from", !r.from.is_empty(), &["release"][..]),
             ("keep_days", r.keep_days.is_some(), &["prune"][..]),
             ("delete_data", r.delete_data, &["close"][..]),
-            ("until_max_days", r.until_max_days.is_some(), &["new"][..]),
+            ("until_max_days", r.until_max_days.is_some(), &["new", "label"][..]),
             ("grace_max_days", r.grace_max_days.is_some(), &["new"][..]),
             ("tools", !r.tools.is_empty(), &["tools", "act"][..]),
             ("irreversible", r.irreversible, &["act"][..]),
@@ -230,12 +231,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 return Err(format!("{}: a rule's {key} is one line of at most {MAX_SAID} characters", path.display()));
             }
         }
-        // What the person answers is compared first; making it count is a decision of its own.
-        if d == "label" && r.mode == Mode::Live && r.what.iter().any(|w| w == FRAME_WIDEN) {
-            return Err(format!(
-                "{}: a label rule for {FRAME_WIDEN} is in the shadow only so far (mode = \"shadow\"): it is compared with your answers, and a change that widens a label stays yours to apply; write {FRAME_NARROW} in a rule of its own to have it live",
-                path.display()
-            ));
+        if d == "label" {
+            widen_rule(&r).map_err(|e| format!("{}: {e}", path.display()))?;
         }
         if d == "external" {
             let known = |w: &String| OPT_IN.contains(&(d, w.as_str()));
@@ -334,6 +331,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 daily: num_u32("daily")?,
                 sample,
                 keys,
+                keys_in: None,
                 to: Vec::new(),
                 from: Vec::new(),
                 keep_days: num_u32("keep_days")?,
@@ -595,4 +593,37 @@ fn fold(
         requires_backup,
         requires_owner_consent,
     }
+}
+
+/// What a label rule needs to widen a label inside its frame, and what no other label rule has:
+/// one compartment, keys that are roles of another one, and how long what it adds stays. In the
+/// shadow they may still be missing; what is written is checked all the same.
+fn widen_rule(r: &Rule) -> Result<(), String> {
+    let only = r.what == [FRAME_WIDEN];
+    if !only && (!r.keys.is_empty() || r.keys_in.is_some() || r.until_max_days.is_some()) {
+        return Err(format!("keys, keys_in and until_max_days of a label rule are for what = [\"{FRAME_WIDEN}\"] alone"));
+    }
+    // A judge is no role of a label: which LLM it asks is not held to what the compartment allows.
+    if r.keys.iter().any(|k| k.starts_with("judge:")) {
+        return Err("the keys of a label rule are roles, not judges".into());
+    }
+    if let Some(c) = &r.keys_in {
+        crate::label::CompartmentId::new(c).map_err(|e| format!("keys_in: {e}"))?;
+        if *c == r.compartment {
+            return Err("keys_in names another compartment than the one whose label changes: who looks at the change does not work there".into());
+        }
+    }
+    if r.until_max_days.is_some_and(|d| !(1..=WIDEN_DAYS_MAX).contains(&d)) {
+        return Err(format!("until_max_days of a label rule is 1 to {WIDEN_DAYS_MAX}"));
+    }
+    if r.mode == Mode::Live && r.what.iter().any(|w| w == FRAME_WIDEN) {
+        let whole = only && r.compartment != "*" && !r.keys.is_empty() && r.keys_in.is_some() && r.until_max_days.is_some();
+        if !whole {
+            return Err(format!(
+                "a live label rule for {FRAME_WIDEN} has that alone in what, one compartment, keys with keys_in (roles of another compartment that look at the \
+                 change first) and until_max_days (how long what it adds stays)"
+            ));
+        }
+    }
+    Ok(())
 }

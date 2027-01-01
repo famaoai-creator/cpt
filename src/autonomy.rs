@@ -118,7 +118,8 @@ pub const RECORD_ADHOC_MAX: u32 = 12 * 60;
 /// Decisions planned for delegation: a rule naming one is reported, not used.
 pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
-/// `answer`, the keys are the roles that answer a session's question from the compartment's files.
+/// `answer`, the keys are the roles that answer a session's question from the compartment's files. (A `label` rule for
+/// [`FRAME_WIDEN`] has them too, of another compartment: `keys_in`.)
 pub const KEYED: &[&str] = &["share", "handover", "release", "send", "act", "answer", "knowledge", "dispatch"];
 /// What a policy never delegates: the person answers for these. Writing and ratifying the
 /// rules themselves (`policy`, `ratify`), accepting what declares limits or grants of the
@@ -154,10 +155,12 @@ pub const OPT_IN: &[(&str, &str)] = &[
 pub const SAVE_SHADOW: &str = "save-shadow";
 /// `label`: what a rule would say of a proposed change that only narrows a label, and of one
 /// that widens it inside its frame ([`crate::frame::asked`]). A live rule applies the first
-/// ([`crate::proposal::narrow_by_rule`]); the second is in the shadow only so far: compared
-/// with what the person answers, applied by nobody else.
+/// ([`crate::proposal::narrow_by_rule`]), and the second once its keys said OK, for a time
+/// ([`crate::proposal::apply_widening`]).
 pub const FRAME_NARROW: &str = "frame-narrow";
 pub const FRAME_WIDEN: &str = "frame-widen";
+/// `label`: the longest a rule may give a label something for (`until_max_days`).
+pub const WIDEN_DAYS_MAX: u32 = 90;
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
 pub const WITH_WHAT: &[&str] =

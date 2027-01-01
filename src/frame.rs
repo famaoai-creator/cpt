@@ -16,6 +16,7 @@
 //! comes to apply changes inside the frame has to be a decision of the person's of its own.
 //!
 //! Models: `docs/formal/boundaries/settings_frame.py`, `frame_taken_away.py`.
+pub mod lent;
 pub mod taken;
 
 use crate::label::{widens, Label};
@@ -156,6 +157,9 @@ pub fn judge(frame: &Frame, before: &str, after: &str) -> Verdict {
 /// rule may be asked at all. Only where the person set a frame, and the label comes out inside
 /// it.
 ///
+/// A rule's widening only adds entries to a list (`allow`, `devices`): it is given for a time, and
+/// taking the entries out again leaves the label as it was ([`lent`]).
+///
 /// A rule's narrowing has to be one that can be taken back: what ends the compartment, or hands
 /// over or backs up its data, is the person's, also where it only narrows (an earlier last day
 /// may close it, a backup place taken away keeps its last day from being made good). So is a
@@ -164,7 +168,7 @@ pub fn judge(frame: &Frame, before: &str, after: &str) -> Verdict {
 pub fn asked(frame: &Frame, before: &str, after: &str) -> Option<&'static str> {
     let Frame::Set { text, .. } = frame else { return None };
     match judge(frame, before, after) {
-        Verdict::Inside => Some(crate::autonomy::FRAME_WIDEN),
+        Verdict::Inside => lent::entries(before, after).map(|_| crate::autonomy::FRAME_WIDEN),
         Verdict::Narrows if widens(text, after).is_none() => {
             let (b, a) = (Label::parse(before).ok()?, Label::parse(after).ok()?);
             let ends = b.until != a.until || b.warn != a.warn || b.grace != a.grace || b.end != a.end;
