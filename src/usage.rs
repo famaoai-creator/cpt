@@ -24,6 +24,7 @@ const SLACK: i64 = 5;
 #[derive(Debug, Clone, Default)]
 pub struct Launch {
     pub role: Option<String>,
+    pub connection_profile_sha256: Option<String>,
     pub reference: Option<String>,
     pub run: String,
     pub compartment: String,
@@ -54,6 +55,7 @@ pub fn launches(root: &Path) -> Result<Vec<Launch>, String> {
                 compartment: l["compartment"].as_str().unwrap_or_default().to_owned(),
                 llm: l["llm"].as_str().unwrap_or_default().to_owned(),
                 role: s("role"),
+                connection_profile_sha256: s("connection_profile_sha256"),
                 reference: s("ref"),
                 agent: s("agent"),
                 agent_home: s("agent_home"),

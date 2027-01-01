@@ -135,3 +135,15 @@ python3 "$KIT/bin/render-report.py" "$KIT/examples/report.md" out/report.html --
 ```
 
 `report-lint` は指摘なし（`"ok": true`、`"unknowns": 1`）で終了コード0、`render-report` は `out/report.html` と、その SHA-256 を返します。
+
+## 確認済み件数から割合を計算する
+
+区画の外部プログラムを実行できる担当者が、原資料から独立に確認した件数と、AI が抽出した件数を別々に用意します。両ファイルとも UTF-8 の JSON で、例は `{"part":29,"total":37}` です。1ファイルは最大1 KiB、整数で 0 ≤ part ≤ total、1 ≤ total ≤ 9007199254740991 とします。重複キーや追加項目は受け付けません。
+
+```sh
+python3 bin/report-share.py reviewed.json extracted.json
+```
+
+一致すると `cpt.report-share/1` の JSON を返します。出力の `percent` は百分率を小数第1位に四捨五入した値（例では 78.4）、`source_sha256` は確認済みファイルのバイト列の SHA-256 です。入力不備や不一致は終了コード2で停止します。同じ集計対象・期間であることや確認済み資料の信頼性は担当者が確認してください。
+
+報告書に使う場合は区画の通常の資料取り込み手順で計算結果も引用元に含め、件数と割合の出典を明記します。元の件数だけを引用して割合を追記すると、数値の出典を検査する設定では指摘を受けます。

@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[path = "support/schema.rs"]
+mod schema;
 #[path = "support/tree.rs"]
 mod tree;
 
@@ -123,7 +125,7 @@ fn installing_needs_the_report_style_and_the_shown_example_lints_clean() {
     assert!(ok, "{all}");
     assert!(t.root.join("common/knowledge/skills/report-writer/SKILL.md").is_file());
     assert!(t.root.join("common/knowledge/skills/report-check/SKILL.md").is_file());
-    for p in ["report-lint.py", "render-report.py", "reportlib.py", "cpt_client.py"] {
+    for p in ["report-share.py", "report-lint.py", "render-report.py", "reportlib.py", "cpt_client.py"] {
         assert!(t.config.join("kits/report-writing/bin").join(p).is_file(), "{p}");
     }
     let (ok, v, all) = t.cpt(&["kit", "status", "report-writing", "--compartment", "example-co"]);
@@ -310,4 +312,54 @@ fn render_report_writes_self_contained_html_with_the_design_and_ignores_loading_
     // The design's TOML file itself is refused.
     let toml = kit_dir().join("examples/design.toml");
     error(program("render-report.py", &[&doc, out.to_str().unwrap(), "--design", toml.to_str().unwrap()]));
+}
+
+#[test]
+fn report_share_compares_counts_before_rounding() {
+    let t = T::new();
+    for (part, total, percent) in [(29, 37, 78.4), (1, 16, 6.3), (0, 5, 0.0), (3, 3, 100.0)] {
+        let source = json!({"part":part,"total":total}).to_string();
+        let path = t.file("verified.json", &source);
+        let extracted = t.file("extracted.json", &format!(r#"{{"total":{total},"part":{part}}}"#));
+        let (code, result, _) = program("report-share.py", &[&path, &extracted]);
+        assert_eq!(code, Some(0));
+        assert_eq!(result["percent"], percent);
+        schema::validate(&kit_dir().join("schemas/cpt.report-share-1.schema.json"), &result);
+        assert_eq!(result["source_sha256"], cpt::audit::sha256_hex(source.as_bytes()));
+    }
+    let reference = t.file("reference.json", r#"{"part":1,"total":2}"#);
+    let mismatch = t.file("other.json", r#"{"part":2,"total":2}"#);
+    assert!(error(program("report-share.py", &[&reference, &mismatch])).contains("differ"));
+    for bad in [
+        r#"{"part":-1,"total":2}"#,
+        r#"{"part":1.0,"total":2}"#,
+        r#"{"part":1,"total":9007199254740992}"#,
+        r#"{"part":true,"total":2}"#,
+        r#"{"part":1,"total":2,"percent":50}"#,
+        r#"{"part":0,"part":1,"total":2}"#,
+        r#"{"part":0,"total":0}"#,
+        r#"{"part":3,"total":2}"#,
+        &" ".repeat(1025),
+    ] {
+        let path = t.file("bad.json", bad);
+        error(program("report-share.py", &[&reference, &path]));
+        error(program("report-share.py", &[&path, &reference]));
+    }
+}
+
+#[test]
+fn report_share_must_be_cited_to_support_a_derived_number() {
+    let t = T::new();
+    let sources = PathBuf::from(t.sources());
+    let verified = sources.join("reviewed.json");
+    fs::write(&verified, r#"{"part":29,"total":37}"#).unwrap();
+    let extracted = t.file("extracted.json", r#"{"total":37,"part":29}"#);
+    let (code, result, _) = program("report-share.py", &[verified.to_str().unwrap(), &extracted]);
+    assert_eq!(code, Some(0));
+    fs::write(sources.join("share.json"), result.to_string()).unwrap();
+    let doc = example_report().replace("## 課題と対応", "- 満足度は 78.4% だった。[source: reviewed.json]\n\n## 課題と対応");
+    assert_eq!(lint(&t, &doc, &[]).1, ["number-not-in-source"]);
+    let cited = doc.replace("[source: reviewed.json]", "[source: reviewed.json] [source: share.json]");
+    let (code, _, output) = lint(&t, &cited, &[]);
+    assert_eq!(code, Some(0), "{output}");
 }

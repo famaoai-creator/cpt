@@ -30,6 +30,7 @@
 //!   two: no key.
 //! * `auth`: `x-api-key` (Anthropic's default) or `bearer` (OpenAI's).
 //! * `headers`, `body`: more headers and request fields, as given (cpt's fields win).
+//! * `file_tools_only`: omit MCP and WebFetch for small models (default false).
 //! * `max_tokens`: the reply's limit (Anthropic's requests need one; default 16000).
 
 use crate::{strings, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Rules, Usage, UsageSource};
@@ -147,6 +148,13 @@ impl Adapter for Api {
         if let Some(k) = headers.keys().find(|k| ["authorization", "x-api-key"].contains(&k.to_ascii_lowercase().as_str())) {
             return Err(format!("header {k}: the key comes from key_secret or key_command, never from a file"));
         }
+        let files_only = match s.get("file_tools_only") {
+            None => false,
+            Some(v) => v.as_bool().ok_or("file_tools_only must be a boolean")?,
+        };
+        let empty = Map::new();
+        let servers = if files_only { &empty } else { &r.servers };
+        let web = r.web && !files_only;
         let max_tokens = match s.get("max_tokens") {
             None => 16_000,
             Some(v) => v.as_u64().filter(|n| *n > 0).ok_or("max_tokens is a positive number")?,
@@ -168,10 +176,10 @@ impl Adapter for Api {
             "headers": headers,
             "body": obj("body")?,
             "hook": format!("{prefix}{}", r.hook_command),
-            "servers": r.servers,
+            "servers": servers,
             "dir": r.dir,
             "home": r.agent_home,
-            "web": r.web,
+            "web": web,
         });
         let path = format!("{}/{CONFIG_FILE}", r.agent_home);
         let mut notes = vec![
@@ -184,9 +192,13 @@ impl Adapter for Api {
                     (None, None) => "none".to_owned(),
                 }
             ),
-            "tools:      Read, Write, Edit, List, Grep and the MCP servers, each through cpt's hook; no shell".to_owned(),
+            if files_only {
+                "tools:      Read, Write, Edit, List, Grep through cpt's hook; no MCP or shell".to_owned()
+            } else {
+                "tools:      Read, Write, Edit, List, Grep and the MCP servers, each through cpt's hook; no shell".to_owned()
+            },
         ];
-        notes.push(format!("web:        {}", if r.web { "WebFetch (public addresses; each fetch through the hook)" } else { "closed" }));
+        notes.push(format!("web:        {}", if web { "WebFetch (public addresses; each fetch through the hook)" } else { "closed" }));
         let mut shown = config.clone();
         shown["hook"] = json!(r.hook_command);
         Ok(Launch {
@@ -195,7 +207,7 @@ impl Adapter for Api {
             args: vec!["agent".into(), "--config".into(), path],
             notes,
             settings: shown,
-            mcp: json!({ "mcpServers": r.servers }),
+            mcp: json!({ "mcpServers": servers }),
         })
     }
 

@@ -22,6 +22,7 @@
         "incomplete": {"type": "boolean"}
       }
     },
+    "connection_profile_sha256": {"type":"string","pattern":"^[0-9a-f]{64}$"},
     "session_knowledge_read": { "type": "boolean" },
     "agent": {
       "type": "string"

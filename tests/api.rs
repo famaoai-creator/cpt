@@ -486,7 +486,13 @@ fn a_local_endpoint_gets_the_role_model_without_unsupported_reasoning_fields() {
         "compartment='company-b'\nallow=['b-api']\n[role.worker]\nmodel_tier='balanced'\nreasoning='medium'\nshell=false\nsubagents=false\nwrite=['work']\n",
     )
     .unwrap();
+    let (ok, plan, _) = t.cpt(&["run", "--print", "--role", "worker"]);
+    assert!(ok && plan["connection_profile_sha256"].as_str().is_some_and(cpt_client::is_sha256));
     let (ok, out, err) = t.cpt(&["ask", "--role", "worker", "--ref", "work:company-b/w1", "write a note"]);
+    assert!(ok, "{err}");
+    let (ok, snapshot, _) = t.cpt(&["context", out["run"].as_str().unwrap()]);
+    assert!(ok && snapshot["items"][0]["ended"] == true);
+    assert_eq!(snapshot["items"][0]["connection_profile_sha256"], plan["connection_profile_sha256"]);
     assert!(ok, "{err} {out}");
     assert_eq!(fs::read_to_string(t.root.join("company-b/work/note.md")).unwrap(), "hello");
     let requests = seen.lock().unwrap();
@@ -642,4 +648,188 @@ fn an_incomplete_call_batch_never_writes_its_first_file_but_records_usage() {
     let (ok, cost, err) = t.cpt(&["cost", "--by", "llm"]);
     assert!(ok, "{err}");
     assert_eq!(cost["rows"][0]["tokens"]["input"], 50, "{cost}");
+}
+
+#[test]
+fn file_tools_only_is_explicit_and_disables_session_knowledge() {
+    for setting in ["true", "false", "1"] {
+        let t = T::new(&format!(
+            r#"[b-api]
+kind = "llm"
+agent = "api"
+model = "local-1"
+settings = {{ protocol = "openai", url = "http://127.0.0.1:11434/v1", file_tools_only = {setting} }}
+"#
+        ));
+        let (ok, plan, err) = t.cpt(&["run", "--print"]);
+        if setting == "1" {
+            assert!(!ok && err.contains("file_tools_only"), "{err}");
+            continue;
+        }
+        assert!(ok, "{err}");
+        let enabled = setting == "false";
+        assert_eq!(plan["session_knowledge_read"], enabled);
+        assert_eq!(plan["settings"]["servers"].get("cpt").is_some(), enabled);
+        assert_eq!(plan["mcp"]["mcpServers"], plan["settings"]["servers"]);
+        if !enabled {
+            assert_eq!(plan["settings"]["web"], false);
+            assert_eq!(plan["settings"]["servers"], json!({}));
+        }
+    }
+}
+
+fn context_fixture(settings: &str, editor: bool) -> T {
+    let t = T::new(&format!(
+        r#"[b-api]
+kind = "llm"
+agent = "api"
+model = "gemma4:e4b"
+settings = {{ protocol = "openai", {settings} }}
+"#
+    ));
+    if !editor {
+        return t;
+    }
+    fs::write(
+        t.root.join("company-b/.label.toml"),
+        "compartment='company-b'\nallow=['b-api']\n[role.editor]\nshell=false\nsubagents=false\nwrite=['work']\nconnections=[]\n",
+    )
+    .unwrap();
+    t
+}
+
+fn context_request(recommend: bool) -> Value {
+    let (port, seen) = serve(|body| json!({"model":body["model"], "choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}));
+    let t = context_fixture(&format!(r#"url = "http://127.0.0.1:{port}/v1""#), recommend);
+    let goal = "Use the Write tool to replace work/report.md with the reviewer feedback verbatim.\nReviewer feedback: Verified sample: 37 responses";
+    let (ok, _, _) = if recommend { t.cpt(&["ask", "--role", "editor", goal]) } else { t.cpt(&["ask", goal]) };
+    assert!(ok);
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let body = &requests[0].1;
+    json!({"model":body["model"], "messages":body["messages"], "tools":body["tools"]})
+}
+
+fn context_probe(body: &Value, recommend: bool) -> std::process::Child {
+    let mut cmd = std::process::Command::new("python3");
+    cmd.args(["-B", "eval/context_window.py"]).stdin(std::process::Stdio::piped());
+    if recommend {
+        cmd.arg("--recommend").stdout(std::process::Stdio::piped());
+    }
+    let mut child = cmd.spawn().unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), body).unwrap();
+    child
+}
+
+#[test]
+#[ignore = "requires local Ollama and Python 3"]
+fn context_window_pilot() {
+    assert!(context_probe(&context_request(false), false).wait().unwrap().success());
+}
+
+#[test]
+#[ignore = "compare two installed Ollama models on synthetic CPT tasks"]
+fn context_model_comparison() {
+    let mut child = std::process::Command::new("python3").args(["-B", "eval/model_comparison.py"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &context_request(false)).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+fn context_key(body: &Value) -> String {
+    let profile = json!(["editor/verbatim-file/v1", body["model"], body["tools"], include_str!("../eval/context_window.py")]);
+    cpt_client::sha256_hex(profile.to_string())
+}
+
+// Private evaluation directory only. Invalidate before launch so an interrupted
+// or unsuccessful write cannot qualify the next task for reuse.
+fn verified_files(dir: &Path, key: &str, calibrate: impl FnOnce() -> bool, verify: impl FnOnce() -> bool) -> bool {
+    let _lock = cpt::platform::try_lock_file(&dir.join("context.lock")).unwrap().expect("context evaluation already running");
+    let path = dir.join(format!("files-{key}"));
+    let count = match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            assert!(meta.is_file());
+            let previous = cpt_client::files::read_file_at_most(&path, 1);
+            fs::remove_file(&path).unwrap();
+            match previous.as_deref() {
+                Ok([n @ 1..=2]) => *n,
+                _ => 0,
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => panic!("cannot inspect context record: {e}"),
+    };
+    println!("prior verified writes={count}");
+    if (count == 0 && !calibrate()) || !verify() {
+        return false;
+    }
+    let mut next = tempfile::NamedTempFile::new_in(dir).unwrap();
+    next.write_all(&[count + 1]).unwrap();
+    next.persist_noclobber(path).unwrap();
+    true
+}
+
+#[test]
+#[ignore = "calibrate locally, then write a different synthetic report through CPT"]
+fn context_selected_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = std::env::var_os("CPT_EVAL_CONTEXT_DIR").map(PathBuf::from).unwrap_or_else(|| temp.path().to_owned());
+    assert!(dir.is_absolute() && dir.is_dir());
+    let body = context_request(true);
+    assert_eq!(body["model"], "gemma4:e4b");
+    assert!(verified_files(
+        &dir,
+        &context_key(&body),
+        || {
+            let choice = context_probe(&body, true).wait_with_output().unwrap();
+            choice.status.success() && choice.stdout == b"files\n"
+        },
+        verify_selected_write
+    ));
+}
+
+fn verify_selected_write() -> bool {
+    let t = context_fixture(
+        r#"url = "http://127.0.0.1:11434/v1", file_tools_only = true, body = { temperature = 0, reasoning_effort = "none", max_tokens = 128 }"#,
+        true,
+    );
+    let report = t.root.join("company-b/work/summary.md");
+    fs::create_dir_all(report.parent().unwrap()).unwrap();
+    fs::write(&report, "Draft").unwrap();
+    let (ok, _, _) = t.cpt(&[
+        "ask",
+        "--role",
+        "editor",
+        "Use the Write tool to replace work/summary.md with the reviewer feedback verbatim.\nReviewer feedback: Approved total: 82 entries",
+    ]);
+    ok && cpt_client::files::read_file_at_most(&report, 128).is_ok_and(|data| data == b"Approved total: 82 entries") && cpt::audit::verify(&t.root).is_ok()
+}
+
+#[test]
+fn verified_profiles_are_bounded_and_invalidated_before_each_attempt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let key = context_key(&json!({"model":"local","tools":["Write"]}));
+    assert_ne!(key, context_key(&json!({"model":"other","tools":["Write"]})));
+    assert_ne!(key, context_key(&json!({"model":"local","tools":["Read"]})));
+    let run = |calibrate: fn() -> bool, verify: fn() -> bool| verified_files(dir, &key, calibrate, verify);
+    let unexpected = || panic!("unexpected phase");
+    assert!(!run(|| false, unexpected));
+    assert!(run(|| true, || true));
+    assert!(!run(unexpected, || false));
+    assert!(!run(|| false, unexpected));
+    assert!(run(|| true, || true));
+    assert!(run(unexpected, || true));
+    assert!(run(unexpected, || true));
+    assert!(!run(|| false, unexpected));
+    fs::write(dir.join(format!("files-{key}")), [1, 1]).unwrap();
+    assert!(!run(|| false, unexpected));
+    assert!(verified_files(
+        dir,
+        &key,
+        || true,
+        || {
+            assert!(cpt::platform::try_lock_file(&dir.join("context.lock")).unwrap().is_none());
+            true
+        }
+    ));
 }

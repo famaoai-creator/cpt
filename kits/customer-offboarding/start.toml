@@ -2,7 +2,7 @@
 schema = "cpt.start/1"
 title = { ja = "顧客との契約終了の引き継ぎをまとめる", en = "Prepare the handover when a customer leaves" }
 gives = { ja = "渡すもの・残っている仕事の一覧と引き継ぎの計画（削除や通知はしません）", en = "What to hand over and what is still open, with a plan (nothing is deleted or sent)" }
-words = ["契約終了", "解約", "引き継ぎ", "引継ぎ", "引き渡し", "offboarding", "handover"]
+words = ["契約終了", "解約", "契約の終了", "offboarding", "handover when a customer leaves", "contract termination handover"]
 
 [input]
 source = "offboarding"

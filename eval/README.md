@@ -357,3 +357,105 @@ python3 eval/solo-business-pilot.py target/debug --claude claude-sonnet-5-6   # 
 ```
 
 開業の期限、事業計画と資金繰り、見積、日程調整とオンライン会議の参加リンク、契約書の確認、受注、請求、支払いの承認と振込データ、経費、銀行の明細、入金の遅れ、年の締めと税の見込みまでを、`business-plan`・`solo-office`・`contract-review` と `projects/calendar`・`meeting`・`mail` を使って実バイナリで通します。口座を差し替える詐欺、承認前の振込、同じ明細の二重取り込みが止まることも確かめます。外部サービスには接続しません。録音・文字起こし・議事録は含みません（`meeting-pilot.py`）。`--claude` はこの機械でサインイン済みの `claude` を使い、費用がかかります。
+
+## 作業再開と改善の循環を再現する
+
+```sh
+cargo test --locked --test external_mcp improvement_loop
+cargo test --locked --test external_mcp work_search_combines
+```
+
+一時区画で外部 MCP を使い、検索の失敗を Work に記録し、別の接続で再開します。候補が増えた場合の確認を差し戻し、追加の語で対象を1件に絞って再提出します。受理後に flag_knowledge で知識の不足を伝え、knowledge-factory の取り込みを2回実行しても担当作業が1件だけ開くことを確認します。新しい接続でその知識を読み、再び2件ある候補から目的の Work を再開します。レビューと知識の編集はテスト内で模擬します。実モデルや実運用の権限は使いません。
+
+上記の Codex 試験の separated_terms では、100件から語順の異なる依頼を探します。full は連続一致で見つからず別の語で再検索する手順、compact は all_terms を使う手順です。両方とも軽量表示で同じ作業を再開します。単語を既に知っていて初回で一致する場合の短縮を保証する測定ではありません。
+
+selection_bytes は同じ合成 ID・件名から1件を選ぶまでの応答本文のバイト数です。CPT を使わず全件を JSON で渡す場合（plain）、手元で全語一致の1件に絞る場合（locally_filtered）、権限や予定も含む briefing の場合を比較します。再開、推論、品質や運用コストは含みません。
+
+負荷試験は `cargo test --locked --test external_work_load scale -- --ignored --nocapture --test-threads=1` で再現できます。combined はほぼ全件に共通する Draft と1件を特定する数字で検索し、100、1,000、10,000、20,000件の各段階で件数と ID を検査します。RSS は測定終了時のプロセス全体の値です。
+
+## 実モデル間で差し戻しを引き継ぐ
+
+Unix でログイン済みの Codex CLI、Python 3、127.0.0.1:11434 の Ollama とローカルに取得済みの gemma4:e4b を使います。明示的に実行したときだけ合成データを Codex に送信し、利用料が発生する場合があります。
+
+```sh
+cargo test --locked --test external_mcp live_model_work_handoff -- --ignored --nocapture
+```
+
+3件の候補から Codex が利用調査を選び、未確認の成長率を空欄にした初稿を作ります。差し戻し後に別の接続で再開し、Gemma が初稿、試行履歴、レビュー指摘、知識ノートから修正版を作ります。テストが接続ごとの外部 MCP 操作、合成資料の配置、レビューと受理を担当します。モデルが直接ツールを選ぶ評価は含みません。
+
+モデルには人数の抽出を依頼します。4項目を合成資料と照合し、余計な項目や誤りがあれば書き込み前に停止します。割合は照合済みの人数からプログラムで算出します。初稿の版、受理状態、残りの作業件数と監査ログも確認します。
+
+## 実モデルで作業選択を確認する
+
+同じ実モデル環境で `cargo test --locked --test external_mcp live_model_selects -- --ignored --nocapture` を実行します。Codex に合成データを送信し、利用料が発生する場合があります。
+
+テストが読み取り専用の外部 MCP で固定語「CPT 調査」を検索します。各モデルが briefing の search_actions から、曖昧な依頼では確認、明確な依頼では該当 ID を選択します。テストが resume し、モデルがチェックポイントの件数を回答します。モデルに直接の実行権限は渡しません。
+
+既知の正答と一致しない Gemma の回答は、そのまま採用しません。確認要求なら停止し、ほかの不一致なら試験用に許可した Codex 接続が同じ作業を再取得して1回だけ再評価します。元のモデルの回答や会話は渡しません。権限拒否や保留は引き継ぎの対象外です。codex_review が記録された場合はローカル単独の成功と区別します。elapsed_ms は CLI 起動や接続を含み、response_bytes は整形済み JSON のサイズです。
+
+## CPT のツール選択とコンテクスト長を比較する
+
+Ollama のローカルモデル `gemma4:e4b` と Python 3 を使用します。モデルは自動取得しません。
+
+```sh
+python3 -B eval/test_context_window.py
+cargo test --locked --test api context_window_pilot -- --ignored --nocapture
+```
+
+使い捨て区画で `cpt ask` が生成した初回の messages と tools を取得し、ループバックの Ollama /api/chat に渡します。温度0、思考無効、出力上限128、指定ウィンドウは4,096と16,384です。モデルの返した操作は実行しません。テスト成功は計測の完了を示します。結果の判定には各行の outcome を使います。
+
+- `exact` は Write が1回だけ指定され、引数が期待するパスと修正文に完全一致した場合です。ほかに `no_call`、`other_call`、`wrong_args`、`length` があります。
+- `write` は Write のみ、`files` はファイル操作5種、`ten` はそれに先頭の5種を追加、`full` は全ツールです。`compact` は Write 以外の説明を先頭48文字に限定した実験用の条件です。引数スキーマは維持します。
+- `tokens` は Ollama が報告した prompt_eval_count です。切り詰め前の長さとは限りません。`ms` はロードやキャッシュの影響を含むローカルリクエスト全体の時間です。
+- `padded_ten` と `padded_full` は files のユーザー文の先頭に反復文字列を足し、比較先と報告トークン数を合わせます。差が小さすぎる場合やウィンドウ以上の場合は省略します。`unmatched` が出た組は同量比較から除外してください。文の位置や内容の違いは残ります。
+
+[実測結果と解釈](context-window-results.md)を参照してください。実際の成果物の書き込みと再提出は [Workflow の実モデルテスト](../projects/workflow/README.md#ローカルモデルで修正を試す) で確認します。
+
+### 計測した構成で別の修正を実行する
+
+```sh
+cargo test --locked --test api context_selected_write -- --ignored --nocapture
+```
+
+このテストはファイル修正専用です。使い捨て区画の editor 役で通常構成とファイル操作5種を各1回比較します。ウィンドウは4,096、出力用に128トークンを確保します。5種で Write の引数が完全一致し、入力が3,968以下で、通常構成が失敗するか5種の方が入力が短い場合に限り、次の区画で `file_tools_only = true` を使います。それ以外は選択を保留し、テストは書き込み前に失敗します。
+
+次の区画では別のパスと修正文を指定し、実際の `cpt ask` を通したファイル内容の完全一致と監査ログの整合性を検証します。計測は Ollama のネイティブ API、書き込みは OpenAI 互換 API を使うため、後者のウィンドウはサーバー設定に依存します。既定では選択結果を実行後に保持しません。利用中の接続設定は変更しません。
+
+### 成功した構成を次の評価で再利用する
+
+同じシェルで専用の非公開ディレクトリを用意し、下記のループを実行します。各回で別の一時区画を作ります。
+
+```sh
+history_dir="$(mktemp -d)"
+for trial in 1 2 3 4; do
+  CPT_EVAL_CONTEXT_DIR="$history_dir" cargo test --locked --test api context_selected_write -- --ignored --nocapture || break
+done
+```
+
+`prior verified writes` が 0 なら比較を実行し、1 または 2 なら比較だけを省略します。毎回、実モデルによる書き込み、内容の完全一致、監査ログの整合性を確認します。連続3回成功した次の回には再計測します。この上限は実験上の仮設定です。
+
+保存先は既存の絶対パスで指定します。モデルタグ、役割とタスク種別、ツール定義、比較スクリプトをまとめたハッシュがファイル名に入り、内容は成功回数1バイトです。ほかに排他用の context.lock を使用します。プロンプトやモデルの応答は実績に含めません。同じタグのモデルを入れ替えた場合やサーバー設定を変更した場合は、新しい専用ディレクトリを使ってください。
+
+実行前に前回の記録を取り下げ、成功後に再作成します。書き込み失敗や中断の次は再計測します。ロック競合時は実行を止めます。実績は評価用の比較省略に限り、権限や通常の CPT の設定には使いません。
+
+## 担当推薦の負荷計測と複数モデルの継続比較
+
+```sh
+cargo test --locked -p cpt-workflow --bin cpt-workflow suggestion_load -- --ignored --nocapture
+```
+
+同じ合成データを使って索引追加前後の候補検索を各21回実行し、結果の一致と p50、p95 を確認します。メモリ上の SQLite での検索時間のみを測ります。実際の起動、索引作成、証跡検証、意味検索は含みません。
+
+次は Ollama に gemma4:e4b と qwen2.5:0.5b が導入済みの場合に実行できます。履歴には専用の非公開ディレクトリを使います。
+
+```sh
+mkdir -p -m 700 "$HOME/.cpt-eval"
+export CPT_EVAL_CONTEXT_DIR="$HOME/.cpt-eval"
+cargo test --locked --test api context_model_comparison -- --ignored --nocapture
+python3 -B eval/model_comparison.py --daily
+python3 -B eval/test_model_comparison.py
+```
+
+同じ保存先で比較コマンドを繰り返すと `comparison.sqlite` に履歴が蓄積します。自動実行の登録は行いません。出力はモデル・構成別の今回の値と累計値です。`--daily` は UTC 日別の集計を返します。モデルのダイジェスト、ツール定義、採点コード、課題バージョンが違う実績は別集計です。モデルの回答や入力本文は保存しません。計測エラーは件数に含め、時間とトークン数の平均から外します。生成された操作は実行しません。比較の途中でモデルを入れ替えないでください。
+
+[実測値と検証範囲](context-window-results.md#複数モデルと負荷の測定)

@@ -847,7 +847,7 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     let Some(root) = find_root(cwd) else {
         print_json(
             "cpt.guide/1",
-            &json!({"stage":"root", "next":first, "manual":"To set up by hand: choose an empty folder for your tree, create .cpt-root.toml there, then run cpt guide."}),
+            &json!({"stage":"root", "next":first, "manual":"If ~/cpt already contains unrelated files, leave it unchanged. In a separate empty folder, create .cpt-root.toml and run cpt guide there."}),
         );
         return Ok(ExitCode::SUCCESS);
     };

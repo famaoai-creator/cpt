@@ -2,6 +2,9 @@
 
 mod artifact_check;
 mod checker;
+mod quality;
+mod semantic;
+mod suggest;
 
 use cpt_client::uses::{Bounds, Called};
 use cpt_client::{Db, Sql, Statement, Tx};
@@ -341,16 +344,21 @@ impl Cpt {
         }))
     }
 
-    fn knowledge_via_mcp(&self, role: &str, llm: Option<&str>) -> Result<bool> {
+    fn launch_plan(&self, role: &str, llm: Option<&str>) -> Result<Value> {
         let mut args = vec!["run", "--print", "--role", role];
         if let Some(llm) = llm {
             args.extend(["--llm", llm]);
         }
-        let plan =
-            self.output(&args, "cpt.run-plan/1").map_err(|_| "cannot inspect the selected role's CPT launch plan; check its LLM connection and permissions")?;
+        self.output(&args, "cpt.run-plan/1").map_err(|_| "cannot inspect the selected role's CPT launch plan; check its LLM connection and permissions".into())
+    }
+
+    fn knowledge_via_mcp(&self, role: &str, llm: Option<&str>) -> Result<bool> {
+        let plan = self.launch_plan(role, llm)?;
         match plan.get("session_knowledge_read") {
             Some(Value::Bool(true)) => return Ok(true),
-            Some(Value::Bool(false)) => return Err("this launch disables CPT MCP tools; select a role permitted to produce artifacts".into()),
+            Some(Value::Bool(false)) => {
+                return Err("this launch disables CPT MCP tools; select an MCP-enabled connection for knowledge access or omit knowledge selection".into())
+            }
             Some(_) => return Err("invalid CPT knowledge capability in launch plan".into()),
             None => {}
         }
@@ -567,6 +575,7 @@ fn steps() -> Vec<(i64, Sql)> {
             binding TEXT PRIMARY KEY, result TEXT NOT NULL
         ) WITHOUT ROWID;"),
         ),
+        (4, sql("CREATE INDEX submitted_by_work ON attempts(compartment_path, length(work) DESC, work DESC) WHERE phase='submitted';")),
     ]
 }
 
@@ -988,11 +997,68 @@ fn submit(db: &dyn Db, cpt: &Cpt, scope: &str, work: &Work) -> Result<()> {
     Ok(())
 }
 
+// Reuse only the role name, never a launch, project approval or knowledge selection.
+fn accepted_role(db: &dyn Db, scope: &str, source: &Work, target: &Work) -> Result<(String, Fingerprints)> {
+    if source.status != "accepted" || source.compartment != target.compartment || source.id == target.id || source.recipe.is_some() {
+        return Err("role source must be a different accepted manual Work in this compartment".into());
+    }
+    let rows = db.query(
+        sql("SELECT p.role, a.fingerprints FROM attempts a
+        JOIN plans p ON p.reference=a.reference JOIN plan_work w ON w.reference=a.reference
+        WHERE a.compartment_path=?1 AND a.work=?2 AND a.revision=?3 AND p.compartment=?4
+        AND w.opened_sha256=?5 AND a.phase='submitted' AND a.run IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM plan_project j WHERE j.reference=a.reference)"),
+        &[json!(scope), json!(source.id), json!(source.reworks), json!(source.compartment), json!(source.opened_sha256)],
+    )?;
+    let row = rows.first().ok_or("source needs a submitted non-project Workflow plan for its accepted revision")?;
+    let role = row["role"].as_str().filter(|role| cpt_client::name::ok(role)).ok_or("invalid recorded role")?;
+    let hashes: Fingerprints = serde_json::from_str(row["fingerprints"].as_str().ok_or("missing source fingerprints")?)?;
+    Ok((role.to_owned(), hashes))
+}
+
+fn role_from(cpt: &Cpt, db: &dyn Db, scope: &str, target: &Work, id: &str) -> Result<String> {
+    if !cpt_client::name::ok(id) {
+        return Err("invalid source Work id".into());
+    }
+    let source = cpt.work(id)?;
+    verified_role(cpt, db, scope, target, &source)
+}
+
+fn verified_role(cpt: &Cpt, db: &dyn Db, scope: &str, target: &Work, source: &Work) -> Result<String> {
+    let (role, hashes) = accepted_role(db, scope, source, target)?;
+    let specs: Vec<_> = source.criteria.iter().enumerate().filter(|(_, c)| matches!(c, Criterion::Artifact(_))).map(|(i, _)| (source.id.clone(), i)).collect();
+    if specs.is_empty() || specs.len() > 128 || specs.len() != hashes.len() {
+        return Err("role source requires 1–128 recorded artifacts".into());
+    }
+    let (proofs, blocked) = cpt.accepted_inputs(&specs, &source.compartment)?;
+    if !blocked.is_empty() || proofs.iter().any(|p| hashes.get(&p.criterion).and_then(Option::as_ref) != Some(&p.sha256)) {
+        return Err("accepted artifacts no longer match the submitted Workflow run".into());
+    }
+    Ok(role)
+}
+
+/// A review creates a new revision. A retry or failed launch never changes the revision.
+fn revision_role<'a>(action: &str, revision: u32, primary: &'a str, options: &'a [String]) -> Result<(&'a str, &'a [String])> {
+    if options.first().is_none_or(|s| s != "--rework-role") {
+        return Ok((primary, options));
+    }
+    if !matches!(action, "plan" | "run") {
+        return Err("--rework-role is available only for plan and run".into());
+    }
+    let [_, alternate, rest @ ..] = options else { return Err("--rework-role needs a role name".into()) };
+    if !cpt_client::name::ok(primary) || !cpt_client::name::ok(alternate) {
+        return Err("invalid primary or rework role name".into());
+    }
+    Ok((if revision == 0 { primary } else { alternate }, rest))
+}
+
 const USAGE: &str = "Usage: cpt-workflow <absolute-cpt> <compartment-folder> <command> [arguments]
        cpt-workflow --settings <absolute-cpt> <command> [arguments]
 
 Commands:
-  plan | run <work-id> <role> [--knowledge <owner> <note> <sha256> | --auto-knowledge <absolute-policy.json>]
+  plan | run <work-id> <role> [--rework-role <role>] [--knowledge <owner> <note> <sha256> | --auto-knowledge <absolute-policy.json>]
+  suggest-role <work-id> [--quality] [--semantic ja|en]
+  plan <work-id> --role-from <accepted-work-id>
   plan-project <work-id> <role> <project> [--knowledge <owner> <note> <sha256>]
   run-approved <work-id> <role> <reference> <gate-sha256> <llm> [--knowledge <owner> <note> <sha256>]
   depend <work-id> <predecessor> <criterion>
@@ -1055,7 +1121,26 @@ fn main() -> Result<()> {
     let store = cpt.client().store(EXT, &work.compartment);
     store.migrate(&steps())?;
     let db: &dyn Db = &store;
+    let inherited;
+    let tail = match tail {
+        [flag, source] if flag == "--role-from" && action == "plan" => {
+            inherited = [role_from(&cpt, db, scope, &work, source)?];
+            cpt.launch_plan(&inherited[0], None)?;
+            inherited.as_slice()
+        }
+        _ => tail,
+    };
     match (action.as_str(), tail) {
+        ("suggest-role", options) => {
+            let quality = options.first().is_some_and(|s| s == "--quality");
+            let lang = match &options[usize::from(quality)..] {
+                [] => None,
+                [flag, lang] if flag == "--semantic" && matches!(lang.as_str(), "ja" | "en") => Some(lang.as_str()),
+                _ => return Err("expected suggest-role <work-id> [--quality] [--semantic ja|en]".into()),
+            };
+            println!("{}", suggest::report(&cpt, db, scope, &work, quality, lang)?);
+            return Ok(());
+        }
         ("check" | "review-check", [name]) => {
             let result = artifact_check::report(&cpt, db, &work, name, action == "check")?;
             println!("{result}");
@@ -1085,6 +1170,8 @@ fn main() -> Result<()> {
             {
                 return Err("run requires an open, manually created Work with an artifact and an explicit role".into());
             }
+            let routed = selection.first().is_some_and(|s| s == "--rework-role");
+            let (role, selection) = revision_role(action, work.reworks, role, selection)?;
             let approved_selection = if let [flag, policy] = selection {
                 if flag != "--auto-knowledge" || project.is_some() || pinned.is_some() {
                     return Err("--auto-knowledge is available for plan and run; use explicit --knowledge for project gates".into());
@@ -1099,6 +1186,8 @@ fn main() -> Result<()> {
             let mut knowledge = cpt.knowledge_ref(&work, selection)?;
             if let Some(k) = knowledge.as_mut() {
                 k.via_mcp = cpt.knowledge_via_mcp(role, pinned.map(|(_, _, llm)| llm))?;
+            } else if routed {
+                cpt.launch_plan(role, None)?;
             }
             let before = if launch { Some(cpt.fingerprints(&work)?) } else { None };
             let (inputs, blocked, prerequisites) = dependency_inputs(db, &cpt, scope, &work)?;
@@ -1284,6 +1373,106 @@ mod tests {
             rework_note: None,
             recipe: None,
         }
+    }
+
+    #[test]
+    fn pending_submission_does_not_query_context_or_affect_quality() {
+        let db = local();
+        let mut w = work("w1", "demo", vec![]);
+        plan(&db, "/s", &w, "writer", "hash", None, (0, None)).unwrap();
+        db.exec("UPDATE attempts SET phase='submitted', run='r1' WHERE phase='planned'");
+        w.status = "delivered".into();
+        let mut history = quality::History::default();
+        assert!(!history.observe(&db, "/s", &w, None, |_, _| panic!("pending review")).unwrap());
+        assert_eq!(history.rank(&mut vec![(60, "writer".into(), "w1".into())]), json!([]));
+    }
+
+    #[test]
+    fn quality_assigns_rework_to_the_role_that_submitted_that_revision() {
+        let db = local();
+        let mut w = work("w1", "demo", vec![]);
+        let mut h = quality::History::default();
+        for (rev, role) in [(0, "writer"), (1, "editor")] {
+            w.reworks = rev;
+            plan(&db, "/s", &w, role, "hash", None, (0, None)).unwrap();
+            db.exec("UPDATE attempts SET phase='submitted', run='r1', ask_ms=100 WHERE phase='planned'");
+        }
+        w.status = "accepted".into();
+        h.observe(&db, "/s", &w, Some("editor"), |_, _| Some(None)).unwrap();
+        let mut other = work("w2", "demo", vec![]);
+        plan(&db, "/s", &other, "writer", "hash", None, (0, None)).unwrap();
+        db.exec("UPDATE attempts SET phase='submitted', run='r2', ask_ms=200 WHERE phase='planned'");
+        other.status = "accepted".into();
+        h.observe(&db, "/s", &other, Some("writer"), |_, _| Some(None)).unwrap();
+        let mut choices = vec![(62, "writer".into(), "w2".into()), (60, "editor".into(), "w1".into())];
+        let rows = h.rank(&mut choices);
+        assert_eq!(rows[0]["role"], "editor");
+        assert_eq!(rows[1]["acceptance_percent"], 50);
+        assert_eq!(rows[1]["reworked"], 1);
+        assert_eq!(rows[0]["reworked"], 0);
+        assert_eq!(rows[0]["acceptance_percent"], 100);
+        assert!(rows[1]["mean_peak_input_tokens"].is_null());
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].1, "editor");
+    }
+
+    #[test]
+    fn only_the_submitted_accepted_nonproject_revision_supplies_a_role() {
+        for project in [None, Some("project")] {
+            let db = local();
+            let mut source = work("w1", "demo", vec![Criterion::Artifact("work/report.md".into())]);
+            let target = work("w2", "demo", vec![]);
+            plan(&db, "/s", &source, "editor", "hash", project, (0, None)).unwrap();
+            source.status = "accepted".into();
+            let lookup = |w: &Work| accepted_role(&db, "/s", w, &target);
+            assert!(lookup(&source).is_err());
+            let hashes = json!({"0":"proof"}).to_string();
+            assert!(db.tx(&[st("UPDATE attempts SET phase='submitted', run='r1', fingerprints=?1", vec![json!(hashes)]).changed(1)]).unwrap().committed);
+            if project.is_some() {
+                assert!(lookup(&source).is_err());
+                continue;
+            }
+            assert_eq!(lookup(&source).unwrap().0, "editor");
+            assert!(accepted_role(&db, "/other", &source, &target).is_err());
+            assert!(accepted_role(&db, "/s", &source, &source).is_err());
+            source.reworks = 1;
+            assert!(lookup(&source).is_err());
+            source.reworks = 0;
+            source.status = "delivered".into();
+            assert!(lookup(&source).is_err());
+            source.status = "accepted".into();
+            source.opened_sha256 = "b".repeat(64);
+            assert!(lookup(&source).is_err());
+        }
+    }
+
+    #[test]
+    fn rework_routing_is_explicit_and_cannot_replace_a_pinned_role() {
+        let args = ["--rework-role", "editor", "--auto-knowledge", "/policy"].map(String::from);
+        for action in ["plan", "run"] {
+            assert_eq!(revision_role(action, 0, "writer", &args).unwrap(), ("writer", &args[2..]));
+            assert_eq!(revision_role(action, 2, "writer", &args).unwrap(), ("editor", &args[2..]));
+            assert_eq!(revision_role(action, 2, "writer", &args[2..]).unwrap(), ("writer", &args[2..]));
+        }
+        for action in ["plan-project", "run-approved"] {
+            assert!(revision_role(action, 1, "writer", &args).is_err());
+        }
+        for name in ["", "--knowledge", "x/y", "a\nb", &"a".repeat(64)] {
+            assert!(revision_role("plan", 0, "writer", &["--rework-role".into(), name.into()]).is_err());
+        }
+        assert!(revision_role("run", 1, "writer", &args[..1]).is_err());
+    }
+
+    #[test]
+    fn rework_cannot_launch_under_a_role_different_from_its_plan() {
+        let db = local();
+        let mut w = work("w1", "demo", vec![]);
+        w.reworks = 1;
+        plan(&db, "/s", &w, "editor", "hash", None, (0, None)).unwrap();
+        let start = |role| start_attempt(&Memory::default(), &db, "/s", &w, role, "hash", None, (&[], 0)).is_ok();
+        assert!(!start("writer"));
+        assert!(start("editor"));
+        assert!(!start("editor"));
     }
 
     #[test]

@@ -50,6 +50,8 @@ pub struct Plan {
     pub env: Vec<(String, String)>,
     /// The LLM this session uses.
     pub llm: String,
+    /// Stable comparison of configured launch choices, excluding per-run data.
+    pub connection_profile_sha256: String,
     /// The program that runs it.
     pub agent: Agent,
     /// Its adapter (see [`crate::adapter`]), and the agent as the person knows it.
@@ -818,6 +820,21 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     // The sign-ins whose connectors the label allows, in the agent's own session.
     rules.allow_sign_ins(&crate::hosted::kinds().into_iter().filter(|k| has(&Kind::Hosted(k.clone()))).collect::<Vec<_>>());
     let launch = adapter.launch(&rules)?;
+    // Use configured settings before the adapter adds run-specific paths and hook environment.
+    let profile = json!([
+        "connection-profile/1",
+        llm_name,
+        agent,
+        model,
+        effort,
+        i.role,
+        rules.llm_settings,
+        rules.web,
+        rules.no_shell,
+        rules.no_subagents,
+        rules.servers.keys().collect::<Vec<_>>()
+    ]);
+    let connection_profile_sha256 = crate::audit::sha256_hex(profile.to_string().as_bytes());
     crate::adapter::check_launch(&launch, &rules)?;
     // MCP servers the agent would load besides cpt's: the adapter says where from; one that
     // does not say is refused (other_mcp_servers).
@@ -862,6 +879,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         bridged,
         env,
         llm: llm_name,
+        connection_profile_sha256,
         agent,
         adapter,
         agent_display: display,

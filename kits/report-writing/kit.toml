@@ -7,7 +7,7 @@ skills = ["skills/report-writer", "skills/report-check"]
 # Placed under <config>/kits/report-writing/. Programs run outside sessions (the person,
 # a scheduler); they read only cpt's JSON answers and the files they are given.
 # bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py (tests keep it the same).
-programs = ["bin/cpt_client.py", "bin/cpt_page.py", "bin/reportlib.py", "bin/report-lint.py", "bin/render-report.py"]
+programs = ["bin/cpt_client.py", "bin/cpt_page.py", "bin/reportlib.py", "bin/report-lint.py", "bin/report-share.py", "bin/render-report.py"]
 
 # Per-compartment definitions (cpt def add). The kit brings none; types/*.md describe them.
 [requires]
