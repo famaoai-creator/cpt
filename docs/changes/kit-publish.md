@@ -1,6 +1,6 @@
 # キットの公開: `cpt kit pack`・`cpt kit publish` とフィルタの段 `kit`
 
-キットを成果物に束ね、索引に公開できるようになりました。あわせて、持ち込みと公開の両方を通るフィルタの段 `kit` が入りました。設計は [docs/kit-sharing-concept.md](../kit-sharing-concept.md) の節4と節2cに、現行の仕様は[工程のリファレンス](../reference/process.md)の「キットを束ね、公開する」にあります。
+キットを成果物に束ね、索引に公開できるようになりました。あわせて、持ち込みと公開の両方を通るフィルタの段 `kit` が入りました。設計は [docs/development/notes/kit-sharing-concept.md](../development/notes/kit-sharing-concept.md) の節4と節2cに、現行の仕様は[工程のリファレンス](../reference/process.md)の「キットを束ね、公開する」にあります。
 
 ## 以前の動作
 

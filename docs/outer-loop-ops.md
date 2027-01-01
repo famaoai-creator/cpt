@@ -37,4 +37,4 @@ cpt-ops tick --live（Reconciler + 3-Class Self-Healer）
 3. **コマンド直接生成の禁止**: プランナーが返せる行動は閉じた 9 種類の `PlanAction`（`ensure_compartment`, `ensure_intake_schedule`, `ensure_loop`, `ensure_loop_schedule`, `dispatch_intake_drop`, `open_work`, `repair_and_retry`, `file_improvement_issue`, `ask_person`）だけです。LLM プランナー出力は入口で `RepairAndRetry` / `FileImprovementIssue` を拒否し、識別子とパスを検査します。
 4. **権限不足の安全な降格**: `autonomy.toml` に該当ルールがない・shadow モード・`people_only` / `refused` が返った場合はクラッシュせず `NeedsPerson` 状態として記録・通知します。
 
-関連: [projects/ops/README.md](../projects/ops/README.md) · [core-model.md](core-model.md) · [reference/autonomy.md](reference/autonomy.md) · [outer-loop-ops-improvement-plan.md](outer-loop-ops-improvement-plan.md)
+関連: [projects/ops/README.md](../projects/ops/README.md) · [core-model.md](core-model.md) · [reference/autonomy.md](reference/autonomy.md) · [outer-loop-ops-improvement-plan.md](development/notes/outer-loop-ops-improvement-plan.md)

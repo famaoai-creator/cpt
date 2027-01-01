@@ -1,5 +1,5 @@
 //! A program that uses another extension's: what each registration declares, and which
-//! provider a use has now — or the one reason it has none (`docs/capability-use-concept.md`).
+//! provider a use has now — or the one reason it has none (`docs/development/notes/capability-use-concept.md`).
 //!
 //! The host reads the registrations, whether the person accepted each, and whether a
 //! program is the one pinned. Nothing here chooses for the person: two providers are an

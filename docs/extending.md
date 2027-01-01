@@ -352,7 +352,7 @@ cpt mcp grant company-a --destination newtool --client newtool
 
 ### ほかの拡張の機能を使う（`cpt ext resolve`、`cpt.ext-resolve/1`）
 
-プログラムが、別の拡張の機能（文字起こしなど）を「あれば使う」ための宣言です。相手は製品名ではなく、約束の名前（`cpt.<名前>/<版>`）で指します。宣言は両方の登録ファイルの `[cpt]` に書き、どちらも人が受け入れるまで効きません。拡張を入れただけでは、どのプログラムもそれを使いません。設計の理由は[設計の文書](capability-use-concept.md)にあります。
+プログラムが、別の拡張の機能（文字起こしなど）を「あれば使う」ための宣言です。相手は製品名ではなく、約束の名前（`cpt.<名前>/<版>`）で指します。宣言は両方の登録ファイルの `[cpt]` に書き、どちらも人が受け入れるまで効きません。拡張を入れただけでは、どのプログラムもそれを使いません。設計の理由は[設計の文書](development/notes/capability-use-concept.md)にあります。
 
 ```toml
 # <config>/ext/voice.toml：提供する
@@ -548,7 +548,7 @@ match cpt.dialog("workflow").ask("company-a", &Question::confirm("w1 を今実�
 
 [Playground](../projects/playground/README.md) では、対応操作のチェック、読み取り試行、記録、ドラフトから Work への引き継ぎを行えます。
 
-[CPT Voice](../projects/voice/README.md) は会議録音をトラック別に文字起こしします。[音声セッションの構想](voice-concept.md) では、会議記録・リアルタイム対話・同時通訳を、共通のデバイス境界で扱う設計をまとめています。
+[CPT Voice](../projects/voice/README.md) は会議録音をトラック別に文字起こしします。[音声セッションの構想](development/notes/voice-concept.md) では、会議記録・リアルタイム対話・同時通訳を、共通のデバイス境界で扱う設計をまとめています。
 
 6プロジェクトとも `--settings /absolute/bin/cpt <操作> ...` で、登録された設定を読めます。設定ファイルのパスは運用者が管理する `<config>/ext/<名前>.toml` です。コンパートメントのパスは絶対パスで指定します。
 

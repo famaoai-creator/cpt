@@ -1,6 +1,6 @@
 # キットの個人化と更新の道具:`cpt kit fork`・`cpt kit diff`・`cpt kit upgrade`
 
-キットを導入したあと、その工程・プログラム・skill を個人が直しながら、上流の更新も取り込めるようになりました。現行の仕様は[工程のリファレンス](../reference/process.md)の「キットを個人化し、更新を取り込む」に、設計は [docs/kit-sharing-concept.md](../kit-sharing-concept.md) にあります。
+キットを導入したあと、その工程・プログラム・skill を個人が直しながら、上流の更新も取り込めるようになりました。現行の仕様は[工程のリファレンス](../reference/process.md)の「キットを個人化し、更新を取り込む」に、設計は [docs/development/notes/kit-sharing-concept.md](../development/notes/kit-sharing-concept.md) にあります。
 
 ## 以前の動作
 

@@ -6,7 +6,7 @@
 
 - 待ち行列パネルの説明は「cpt の判断は端末で答えます」だけでした。英語も同じでした。
 - `projects/console/README.md` の「人の判断は端末で」は、`cpt queue answer`、`cpt work review`、`cpt ext accept` を画面から答えない、と書いていました。画面から実行するのは拡張の質問と、理由を添えた `cpt stop` / `cpt hold` だけ、としていました。
-- `docs/console-day-ui.md` の「まだ端末が要ること」は、`cpt ext accept` を常に端末とし、待ち行列の質問も常に「端末で答える」としていました。
+- `docs/development/notes/console-day-ui.md` の「まだ端末が要ること」は、`cpt ext accept` を常に端末とし、待ち行列の質問も常に「端末で答える」としていました。
 
 端末から `cpt-console gui` を起動したコンソールは、以前から `cpt console grant` を受け、上の操作を画面で実行していました。標準入力が端末でないときと `--view-only` は見るだけで、端末を開いていました。
 

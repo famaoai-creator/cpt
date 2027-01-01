@@ -19,4 +19,4 @@ PPTX では、読み取りと同じ入力のバイト列も検査するように
 
 上限：part は 4,000 個、1つの part は展開して 64 MiB、合計は 256 MiB までです。超えたファイルは検査せずにエラーにします。同じ上限を `cpt document pptx filter` も使うので、展開した合計が 256 MiB を超える PPTX は `pptx filter` でもエラーになります。
 
-詳しくは [文書と知覚の移植計画](../document-media-port-plan.md) の「調べる」にあります。
+詳しくは [文書と知覚の移植計画](../development/notes/document-media-port-plan.md) の「調べる」にあります。

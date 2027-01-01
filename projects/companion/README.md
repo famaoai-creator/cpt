@@ -1,6 +1,6 @@
 # cpt-companion
 
-`cpt` の中核（`src/`・`crates/cpt-core`・`schemas/`）を変更せずに、動物マスコット・擬人化 2D アバター・3D・人のコピーなどのキャラクター表現と `cpt` の状態・音声を結び付ける拡張です。設計の詳細は [docs/companion-concept.md](../../docs/companion-concept.md) を参照してください。
+`cpt` の中核（`src/`・`crates/cpt-core`・`schemas/`）を変更せずに、動物マスコット・擬人化 2D アバター・3D・人のコピーなどのキャラクター表現と `cpt` の状態・音声を結び付ける拡張です。設計の詳細は [docs/development/notes/companion-concept.md](../../docs/development/notes/companion-concept.md) を参照してください。
 
 ## 含まれるもの
 

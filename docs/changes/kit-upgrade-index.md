@@ -1,6 +1,6 @@
 # キットの更新の統合: `cpt kit upgrade <名>` が索引から新版を取り込む
 
-`cpt kit upgrade` にフォルダを渡さずに動かせるようになりました。キットがどの索引から来たかを cpt が覚えておき、その索引のいちばん新しい版を、判断のうえで取り込みます。設計は [docs/kit-sharing-concept.md](../kit-sharing-concept.md) の節3と節7(段階4)に、現行の仕様は[工程のリファレンス](../reference/process.md)の「キットを個人化し、更新を取り込む」にあります。
+`cpt kit upgrade` にフォルダを渡さずに動かせるようになりました。キットがどの索引から来たかを cpt が覚えておき、その索引のいちばん新しい版を、判断のうえで取り込みます。設計は [docs/development/notes/kit-sharing-concept.md](../development/notes/kit-sharing-concept.md) の節3と節7(段階4)に、現行の仕様は[工程のリファレンス](../reference/process.md)の「キットを個人化し、更新を取り込む」にあります。
 
 ## 以前の動作
 
