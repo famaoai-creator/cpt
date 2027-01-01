@@ -208,7 +208,7 @@ cpt agenda add --compartment company-a --kind event --title "週次定例" \
 
 #### カレンダーから入った予定を規則で録る（`calendar_sources`）
 
-`calendar_agenda = true` のとき、`calendar_sources` に取り込み源の名前を並べると、その源のカレンダーから入った予定（参照 `intake:<源>/<イベント ID>`）も会議として読みます。`events` に並べる必要も、`media.toml` の会議ごとの許可も要りません。誰が録音を始めてよいかは cpt が決めます（`record` の規則と、人の `rule_record = true`。本体の README「会議の録音を規則で始める」）。
+`calendar_agenda = true` のとき、`calendar_sources` に取り込み源の名前を並べると、その源のカレンダーから入った予定（参照 `intake:<源>/<イベント ID>`）も会議として読みます。`events` に並べる必要も、`media.toml` の会議ごとの許可も要りません。誰が録音を始めてよいかは cpt が決めます（`record` の規則と、人の `rule_record = true`。[予定のリファレンス](../../docs/reference/agenda.md#agenda)の「会議の録音を規則で始める」）。
 
 ```toml
 [meeting_tick]

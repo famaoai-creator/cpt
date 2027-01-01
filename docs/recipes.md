@@ -2,6 +2,8 @@
 
 Written for an AI agent to execute. Each recipe lists preconditions, human-only steps, exact commands, and a verification command with its expected exit code.
 
+To explain a result or ask for a human-only step, see [answering-people.md](answering-people.md).
+
 Conventions:
 - `<ROOT>`: the directory containing `.cpt-root.toml`.
 - `<COMP>`: a compartment name. A compartment is a directory under `<ROOT>` that contains `.label.toml`.

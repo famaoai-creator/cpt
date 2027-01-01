@@ -57,6 +57,7 @@ checked: 2027-01-01
 | 音声プロバイダーの機能の申告 | 設定の `modes` だけを照合している。部分・確定結果、時刻、取消・再開、待機復帰をアダプターが申告し、待機・収音停止・終了を別の状態にする。 | [voice](notes/voice-concept.md) |
 | 全二重の推論委譲とツール実行 | モデルからの委譲の要求は今はエラー。cpt の gate と任せる判断を通して操作できるようにする。 | [voice](notes/voice-concept.md) |
 | 音声セッションへの映像入力 | Voice は映像を受け取らない。音声とは別の許可で足す。 | [voice](notes/voice-concept.md) |
+| 使い方の文書をナレッジとして配る | リポジトリを正とし、キットの skill として `common` に配る。写しと原本のずれ、検索に仕様と開発文書が混ざらないことを確かめる。 | [開発文書](README.md) |
 
 ## 条件がそろえば
 
@@ -84,3 +85,4 @@ checked: 2027-01-01
 | 支払い手段の `status` | 手段に結果を照会する口が無く、`check` は `cpt act` の記録だけを読む。照会できる手段を最初に足すときに入れる案。 | [payment](notes/payment-concept.md) |
 | ほかのエージェント決済の仕様 | Stripe の Shared Payment Token、Delegated Payment Spec、AP2、MPP は未実装。版が定まり、使いたい相手が決まってから作る。 | [payment](notes/payment-concept.md) |
 | 支払いの本番での確認 | F-REGI の本番の画面構成と決済、x402 の本番ネットワークと他者の売り手は未検証。使う前に確かめる。 | [変更記録](../changes/payment-ledger-and-methods.md)、[cpt-x402](../../projects/x402/README.md) |
+| 人間向けの文書 | 人には AI が伝えるので、後に回した。AI の説明だけでは足りない場面が分かったら、その分だけ書く。 | [決定](decisions/people-hear-it-from-the-ai.md) |

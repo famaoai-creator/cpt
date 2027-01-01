@@ -8,6 +8,15 @@ cpt do "write the minutes" meeting.txt         # pass an input file
 cpt do "weekly status draft for leadership"    # some tasks only need words
 ```
 
+- [How It Works](#how-it-works)
+  - [When a file and task keywords point to different workflows](#when-a-file-and-task-keywords-point-to-different-workflows)
+- [Plan Steps](#plan-steps)
+- [Supported Inputs](#supported-inputs)
+- [Programmatic Usage](#programmatic-usage)
+- [Registering an Entry (`start.toml`)](#registering-an-entry-starttoml)
+- [Verification](#verification)
+- [Planning related tasks](#planning-related-tasks)
+
 ## How It Works
 
 - **Only asks what a person must decide**: which task (if ambiguous), whose information it is (if multiple compartments exist), which AI to use (if multiple are found), which input file to use, and a single final confirmation.

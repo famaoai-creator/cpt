@@ -4,6 +4,17 @@
 
 - [MCP サーバ](#mcp)
 - [コンパートメントごとの記憶と接続](#memory)
+  - [記憶（Claude Code の設定フォルダ）](#記憶claude-code-の設定フォルダ)
+  - [エージェントが自分で読み込む指示ファイル](#エージェントが自分で読み込む指示ファイル)
+  - [skills：エージェントが自分で読み込む知識](#skills)
+  - [コネクタ（メール・予定表・チャットなど）](#コネクタメール予定表チャットなど)
+  - [画面・ブラウザ操作の使い分け](#画面ブラウザ操作の使い分け)
+  - [ブラウザ（`cpt-browser`）](#ブラウザcpt-browser)
+  - [コネクタの初期設定と診断](#コネクタの初期設定と診断)
+  - [LLM が使っている MCP を見つける（`cpt connectors`）](#llm-が使っている-mcp-を見つけるcpt-connectors)
+  - [ほかの LLM から claude.ai のコネクタを使う（`claude_ai_tools` / `claude_ai_call`）](#ほかの-llm-から-claudeai-のコネクタを使うclaude_ai_tools--claude_ai_call)
+  - [ほかの LLM から ChatGPT のアプリを使う（`chatgpt_tools` / `chatgpt_call`）](#ほかの-llm-から-chatgpt-のアプリを使うchatgpt_tools--chatgpt_call)
+  - [コンパートメントごとの秘密（`cpt secret`）](#コンパートメントごとの秘密cpt-secret)
 
 <a id="mcp"></a>
 

@@ -9,6 +9,7 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 | Identify allowed actions, exit codes, and files before acting | [Root README](../README.md) |
 | Use CPT safely from an external AI via `cpt mcp --external` | [.agents/skills/cpt/SKILL.md](../.agents/skills/cpt/SKILL.md) · [external-client-mcp-bridge.md](changes/external-client-mcp-bridge.md) |
 | Follow repository rules while editing `cpt` as an AI agent | [AGENTS.md](../AGENTS.md) |
+| Answer a person's question about CPT, so they need not read documents | [answering-people.md](answering-people.md) |
 | Run step-by-step commands as an AI agent | [recipes.md](recipes.md) |
 | Plan or launch a task via `cpt do` / `start.toml` | [reference/start.md](reference/start.md) |
 | Walk through creating, delivering, and accepting a work item | [getting-started.md](getting-started.md) |
@@ -22,6 +23,8 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 | Verify invariants with model checks (`check_all.py`) | [formal/README.md](formal/README.md) |
 
 ## Feature Reference (`docs/reference/`)
+
+These files are long. Each starts with a list of its sections: read that list, then only the section you need.
 
 | Topic | Document |
 |---|---|
@@ -40,16 +43,21 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 | MCP server, connectors, bridges & secrets | [connections.md](reference/connections.md) |
 | Compartment expiry, handover, backup, restore & budgets | [lifecycle.md](reference/lifecycle.md) |
 
+<a id="kits"></a>
+
 ## Workflow Kits (`kits/`)
 
-| Category | Kits |
+| Goal | Kit(s) |
 |---|---|
-| **Meetings & follow-ups** | [meeting-minutes](../kits/meeting-minutes/README.md) · [action-tracker](../kits/action-tracker/README.md) |
-| **Triage & reporting** | [inbox-triage](../kits/inbox-triage/README.md) · [periodic-digest](../kits/periodic-digest/README.md) · [report-writing](../kits/report-writing/README.md) · [scheduled-intake](../kits/scheduled-intake/README.md) |
-| **Review & compliance** | [contract-review](../kits/contract-review/README.md) · [decision-conformance](../kits/decision-conformance/README.md) · [compliance-evidence](../kits/compliance-evidence/README.md) |
-| **Creation & knowledge** | [deliverable-factory](../kits/deliverable-factory/README.md) · [knowledge-factory](../kits/knowledge-factory/README.md) · [software-factory](../kits/software-factory/README.md) |
-| **Business of one** | [business-plan](../kits/business-plan/README.md) · [solo-office](../kits/solo-office/README.md) |
-| **Lifecycle** | [customer-offboarding](../kits/customer-offboarding/README.md) |
+| Capture meeting minutes and track follow-ups | [meeting-minutes](../kits/meeting-minutes/README.md) → [action-tracker](../kits/action-tracker/README.md) |
+| Triage incoming items and publish regular reports | [inbox-triage](../kits/inbox-triage/README.md) · [periodic-digest](../kits/periodic-digest/README.md) · [report-writing](../kits/report-writing/README.md) |
+| Poll sources on a schedule | [scheduled-intake](../kits/scheduled-intake/README.md) |
+| Review contracts, decisions, and compliance controls | [contract-review](../kits/contract-review/README.md) · [decision-conformance](../kits/decision-conformance/README.md) · [compliance-evidence](../kits/compliance-evidence/README.md) |
+| Produce deliverables, knowledge, or software | [deliverable-factory](../kits/deliverable-factory/README.md) · [knowledge-factory](../kits/knowledge-factory/README.md) · [software-factory](../kits/software-factory/README.md) |
+| Run a business of one in Japan: plan, quotes, invoices, bills, books, tax estimates | [business-plan](../kits/business-plan/README.md) → [solo-office](../kits/solo-office/README.md) |
+| Hand off and close a client compartment | [customer-offboarding](../kits/customer-offboarding/README.md) |
+
+To install and adopt one, see [Getting Started](getting-started.md#kits).
 
 ## Companion Programs (`projects/`)
 

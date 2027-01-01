@@ -3,8 +3,10 @@
 [入門](../../README.md) · [運用リファレンス](../operations.md) · [設計と保証範囲](../core-model.md)
 
 - [画像・連続録画・音声連携](visual-capture.md)
+
 - [予定（`cpt agenda`）](#agenda)
 - [定義：コンパートメントごとに入れる型付きのデータ（`cpt def`）](#def)
+  - [議事録キット（`kits/meeting-minutes`）](#議事録キットkitsmeeting-minutes)
 - [人のコンソール（`cpt-console`）](#console)
 - [本人の機器：self に集めてコンパートメントへ振り分ける（`cpt device`、`cpt focus`）](#device)
 

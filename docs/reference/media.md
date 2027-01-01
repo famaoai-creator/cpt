@@ -4,6 +4,24 @@
 
 [読み取り](#read) · [文書編集](#document) · [生成](#generate) · [ツールの実行環境](#tools) · [検査の囲い](#box)
 
+- [知覚と生成：read / listen / watch / speak / generate](#read)
+  - [文書を調べる・直す（`cpt document`）](#document)
+  - [生成：1つのアクション、いくつものエンジン（`cpt generate`）](#generate)
+  - [参照画像を使って編集・動画生成する](#参照画像を使って編集動画生成する)
+  - [エンジンを選ぶ条件と見積額](#エンジンを選ぶ条件と見積額)
+  - [既存の Codex・Grok・Antigravity CLI を使う](#既存の-codexgrokantigravity-cli-を使う)
+  - [LLM 接続を画像・動画生成に使う](#llm-接続を画像動画生成に使う)
+  - [既存の MP4 を編集する](#既存の-mp4-を編集する)
+  - [動画の完了を後で確認する](#動画の完了を後で確認する)
+  - [生成分の使用量と費用](#生成分の使用量と費用)
+  - [Gemini と Veo の API 接続](#gemini-と-veo-の-api-接続)
+  - [Apple Siliconで画像を生成する](#apple-siliconで画像を生成する)
+  - [Windows で画像を生成する](#windows-で画像を生成する)
+  - [生成拡張の登録（`cpt ext generation`）](#生成拡張の登録cpt-ext-generation)
+  - [ツールの実行環境（`cpt tools`）](#tools)
+  - [エンジンの囲い：ツールには、その仕事だけを見せる](#エンジンの囲いツールにはその仕事だけを見せる)
+  - [check の囲い（`cpt box`）](#box)
+
 <a id="read"></a>
 
 ## 知覚と生成：read / listen / watch / speak / generate

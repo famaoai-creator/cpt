@@ -28,13 +28,14 @@ Run `cpt caller` (or check `$CPT_SESSION`) before issuing commands.
 | Execute standard workflows as an AI agent | [AI Agent Recipes](docs/recipes.md) |
 | Plan or launch work from natural language (`cpt do`) | [docs/reference/start.md](docs/reference/start.md) |
 | Walk through creating and accepting a first work item | [Getting Started](docs/getting-started.md) |
+| Answer a person's question about CPT | [Answering a Person](docs/answering-people.md) |
 | Diagnose state, errors, holds, filters, or costs | [Operations Guide](docs/operations.md) |
 | Browse all specs, kits, companion programs, and drafts | [Docs Hub](docs/README.md) |
 | Connect an external AI via scoped MCP (`cpt mcp --external`) | [SKILL.md](.agents/skills/cpt/SKILL.md) · [external-client-mcp-bridge.md](docs/changes/external-client-mcp-bridge.md) |
 | Connect an external AI via legacy MCP or local runner | [MCP setup](projects/cpt-ai/mcp/SETUP.md) · [cpt-ai](projects/cpt-ai/README.md) |
 | Contribute code to this repository as an AI agent | [AGENTS.md](AGENTS.md) · [development-policy.md](docs/development-policy.md) |
 | Manage setup and reviews via GUI | [Console](projects/console/README.md) |
-| Adopt repeatable business workflows | [Kits index](docs/getting-started.md#kits) · [Desk](projects/desk/README.md) |
+| Adopt repeatable business workflows | [Kits by goal](docs/README.md#kits) · [Desk](projects/desk/README.md) |
 
 ## Files & Authority Matrix
 

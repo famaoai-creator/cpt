@@ -14,8 +14,8 @@
 //!   (`name.restored-<generation>.ext`), and `out/` keeps its versions. Each file is linked
 //!   in place only if nothing is there at that moment, so a session writing meanwhile loses
 //!   nothing. Its label stays as it is.
-//! - **`--replace`** puts the generation's files and label in place of the compartment's (a
-//!   person's): what it holds now is backed up first, to the generation's place, and the
+//! - **`--replace`** puts the generation's files and label in place of the compartment's (the
+//!   person, or a `restore` rule naming `replace`): what it holds now is backed up first, to the generation's place, and the
 //!   label says `restoring` while files are written, so no session starts meanwhile (as
 //!   `cpt close` does with `closing`). A closed compartment is reopened this way only.
 //!
@@ -46,7 +46,7 @@ pub enum Mode {
     As(CompartmentId),
     /// Only what the compartment no longer has.
     Missing,
-    /// In place of what it has now (a person).
+    /// In place of what it has now (the person, or a `restore` rule naming `replace`).
     Replace,
 }
 
@@ -256,7 +256,7 @@ pub fn plan(root: &Path, folders: crate::backup::Folders, generation: &str, mode
     if let (Mode::Missing, Some(l)) = (mode, &now_label) {
         if l.status != Status::Active {
             return Err(crate::CptError::refused(format!(
-                "compartment '{c}' is {}: putting files back into it opens it again, which only a person does (cpt restore {generation} --replace)",
+                "compartment '{c}' is {}: putting files back into it opens it again, which only cpt restore {generation} --replace does (the person, or a restore rule with what = [\"replace\"])",
                 l.status
             )));
         }

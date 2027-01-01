@@ -19,7 +19,7 @@
   - `check-settings`: `cpt-console` の設定フォームから渡される `ext/companion.toml` を検証（`cpt.settings-check/1`）
   - `doctor`: `cpt`・管理ツリー・`ext/companion.toml`・`packs_dir` 配下パック・外部ツール（`desk` / `voice_stt` / `tts` / `renderer_plugin`）を自己診断
   - `serve`: `127.0.0.1` 限定・乱数鍵つきの視覚的インタラクティブ画面を起動（`ext/companion.toml` 連動・SSE ライブ反映・複数パック切替 `--packs-dir`・コンパートメント別担当キャラ・押して話すローカル音声入力 `--voice-stt`・ローカル TTS `--tts`・WAV 再生・`cpt-desk` 対話・`--voice-stdin`・組み込み `sprite-2d` / `vrm-3d` / `video-worker` キャンバス表示および `--renderer-plugin` 上書きに対応）
-- **ブラウザ・Node アダプター**: `adapters/companion-client.mjs`（`CompanionDriver`）・`adapters/renderers.mjs`（`vrm-3d` / `video-worker` 標準レンダラー）・`cpt-console` 用ビュー `adapters/console-view.js`
+- **ブラウザ・Node アダプター**: `adapters/companion-client.mjs`（`CompanionDriver`）・`adapters/renderers.mjs`（`vrm-3d` / `video-worker` 標準レンダラー。`vrm-3d` は簡易な 2D の絵で、VRM のモデルは描きません。描くには `--renderer-plugin` を使います）・`cpt-console` 用ビュー `adapters/console-view.js`
 
 ## 使い方
 

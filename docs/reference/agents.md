@@ -4,9 +4,21 @@
 
 - [Claude Code に組み込む](#claude)
 - [`cpt run`：OS のサンドボックスごと起動する（推奨）](#run)
+  - [Codex で動かす](#codex)
+  - [Devin で動かす](#devin)
+  - [Grok Build で動かす](#grok)
+  - [Cursor Agent で動かす](#cursor)
+  - [Antigravity CLI で動かす](#agy)
+  - [シェルを使わせないエージェントには、cpt の箱のシェルと端末](#boxed)
+  - [API で動かす（cpt 自身のエージェント）](#api)
+  - [エージェント同士で話させる（`cpt talk`）](#エージェント同士で話させるcpt-talk)
+  - [役割（ラベルの `[role.<名前>]`）](#role)
+  - [エージェントが自分から話しかける（ラベルの `[talk]`）](#エージェントが自分から話しかけるラベルの-talk)
+  - [モデルとエフォートを選ぶ](#モデルとエフォートを選ぶ)
+  - [使った分とコスト（`cpt cost`）](#使った分とコストcpt-cost)
+  - [コンテクストの埋まり具合（`cpt context`）](#コンテクストの埋まり具合cpt-context)
+  - [プログラムから仕事を渡す（`cpt ask`）](#ask-agent)
 - [これでも防げないもの](#limits)
-
-[Codex](#codex) · [Devin](#devin) · [Grok](#grok) · [Cursor](#cursor) · [Antigravity](#agy) · [箱のシェル](#boxed) · [API](#api) · [役割](#role) · [プログラムからの依頼](#ask-agent)
 
 <a id="claude"></a>
 

@@ -49,7 +49,11 @@ pub(crate) fn restore_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) 
     if r.phase != cpt::expiry::Phase::Open {
         cpt::diag::warn(
             "restore.expired",
-            format!("'{}' is past its until ({}): the clock does not go back. Only a person extends it", r.into, r.until.as_deref().unwrap_or("?")),
+            format!(
+                "'{}' is past its until ({}): the clock does not go back. Only the person, or a label rule with what = [\"widen\"], extends it",
+                r.into,
+                r.until.as_deref().unwrap_or("?")
+            ),
         );
     }
     Ok(ExitCode::SUCCESS)
