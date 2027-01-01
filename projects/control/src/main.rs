@@ -66,15 +66,7 @@ fn steps() -> Vec<(i64, Sql)> {
 
 /// One statement, its own transaction: whether it changed exactly one row.
 fn one(db: &dyn Db, text: &str, params: Vec<Value>) -> Result<bool> {
-    let mut s = Statement::new(sql(text)).changed(1);
-    for p in params {
-        s = s.param(p);
-    }
-    Ok(db.tx(&[s])?.committed)
-}
-
-fn statement(text: &str, params: Vec<Value>) -> Statement {
-    params.into_iter().fold(Statement::new(sql(text)), Statement::param)
+    Ok(db.tx(&[Statement::numbered(text, params).changed(1)])?.committed)
 }
 
 /// A column that SQLite answers 0/1 and PostgreSQL true/false.
@@ -267,7 +259,7 @@ fn bind_work(db: &dyn Db, project: &str, work: &str, hash: &str, actor: &str, ti
     let p = project_row(db, project)?;
     let (root, compartment) = (p["managed_root"].as_str().unwrap_or_default(), p["compartment"].as_str().unwrap_or_default());
     // Bound once: a second binding of the same Work keeps the first, then both are compared.
-    db.tx(&[statement(
+    db.tx(&[Statement::numbered(
         "INSERT INTO project_work (managed_root, compartment, work, opened_sha256, project, by_actor, bound_at)
          SELECT managed_root, compartment, ?2, ?3, id, ?4, ?5 FROM projects WHERE id=?1
          ON CONFLICT DO NOTHING",
@@ -328,7 +320,7 @@ fn approve_work(db: &dyn Db, a: WorkApproval<'_>, time: i64) -> Result<Value> {
     }
     // The approval and its Work, together or not at all.
     let done = db.tx(&[
-        statement(
+        Statement::numbered(
             "INSERT INTO approvals (reference, charter, expires, by_actor, task_sha256)
              SELECT ?1, c.id, ?2, ?3, ?4 FROM charters c JOIN projects p ON p.id=c.project
                 JOIN project_work w ON w.project=p.id AND w.managed_root=p.managed_root AND w.compartment=p.compartment
@@ -347,7 +339,10 @@ fn approve_work(db: &dyn Db, a: WorkApproval<'_>, time: i64) -> Result<Value> {
             ],
         )
         .changed(1),
-        statement("INSERT INTO approval_work (reference, work, opened_sha256) VALUES (?1, ?2, ?3)", vec![json!(a.reference), json!(a.work), json!(a.opening)]),
+        Statement::numbered(
+            "INSERT INTO approval_work (reference, work, opened_sha256) VALUES (?1, ?2, ?3)",
+            vec![json!(a.reference), json!(a.work), json!(a.opening)],
+        ),
     ]);
     match done {
         Ok(t) if t.committed => view(db, a.reference, time, false),

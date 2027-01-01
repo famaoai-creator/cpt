@@ -1,7 +1,8 @@
 //! Domain model and typed action / repair structures for the outer loop.
 
+use cpt_client::settings_check::{Problem, Request};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -13,13 +14,10 @@ pub const MAX_PLAN_ACTIONS: usize = 12;
 pub const MAX_REPAIR_HISTORY: usize = 50;
 pub const MAX_GOAL_BYTES: usize = 4096;
 pub const MAX_PANEL_STDIN_BYTES: u64 = 64 * 1024;
-pub const MAX_SETTINGS_CHECK_STDIN_BYTES: u64 = 128 * 1024;
 pub const MAX_FILED_ISSUES: usize = 200;
 pub const FILED_ISSUE_TTL_SECONDS: i64 = 7 * 86_400;
 pub const MAX_DELIVERED_DROPS: usize = 200;
 
-pub const SETTINGS_CHECK_REQUEST_SCHEMA: &str = "cpt.settings-check-request/1";
-pub const SETTINGS_CHECK_SCHEMA: &str = "cpt.settings-check/1";
 pub const SETTINGS_FILE: &str = "ext/ops.toml";
 
 const FORBIDDEN_UNHOLD_PREFIXES: &[&str] = &["all", "decision:unhold", "rule:"];
@@ -312,36 +310,12 @@ impl Settings {
     }
 }
 
-/// Handle `cpt-ops check-settings` reading one `cpt.settings-check-request/1` and returning `cpt.settings-check/1`.
-pub fn handle_check_settings(req_raw: &str) -> Result<Value, String> {
-    let req: Value = serde_json::from_str(req_raw).map_err(|e| format!("invalid settings check JSON: {e}"))?;
-    if req["schema"].as_str() != Some(SETTINGS_CHECK_REQUEST_SCHEMA) {
-        return Err(format!("expected {SETTINGS_CHECK_REQUEST_SCHEMA}"));
+/// What is wrong with new values of `ext/ops.toml` (`cpt-ops check-settings`).
+pub fn check_settings(request: &Request) -> Vec<Problem> {
+    if let Some(file) = request.file.as_deref().filter(|f| *f != SETTINGS_FILE) {
+        return vec![(String::new(), format!("expected file {SETTINGS_FILE:?}, got {file:?}"))];
     }
-    if let Some(file) = req.get("file").and_then(Value::as_str) {
-        if file != SETTINGS_FILE {
-            return Ok(json!({
-                "schema": SETTINGS_CHECK_SCHEMA,
-                "ok": false,
-                "problems": [{ "key": "", "message": format!("expected file {SETTINGS_FILE:?}, got {file:?}") }]
-            }));
-        }
-    }
-    match Settings::validate_extension(&req["settings"]) {
-        Ok(_) => Ok(json!({
-            "schema": SETTINGS_CHECK_SCHEMA,
-            "ok": true,
-            "problems": []
-        })),
-        Err(problems) => {
-            let list: Vec<Value> = problems.into_iter().take(50).map(|(key, message)| json!({ "key": key, "message": message })).collect();
-            Ok(json!({
-                "schema": SETTINGS_CHECK_SCHEMA,
-                "ok": false,
-                "problems": list
-            }))
-        }
-    }
+    Settings::validate_extension(&request.settings).err().unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

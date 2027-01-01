@@ -32,7 +32,8 @@ import re
 import sys
 
 sys.dont_write_bytecode = True
-from cpt_client import Cpt, CptError, DONE, FOUND, run  # noqa: E402
+from cpt_client import CptError, DONE, FOUND, run  # noqa: E402
+from cpt_operator import operator_client  # noqa: E402
 
 MAX_PUT_BYTES = 256 * 1024
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
@@ -827,15 +828,7 @@ def dispatch_cli(argv):
     cmd = argv[2]
     rest = argv[3:]
 
-    if not Path(cpt_exe).is_absolute():
-        fail("the cpt executable must be an absolute path")
-    folder = Path(tree_dir).resolve(strict=True)
-    cpt = Cpt(cpt_exe, cwd=folder)
-
-    caller = cpt.call(["caller"], "cpt.caller/1", timeout=30)
-    if caller.value.get("session"):
-        fail("run cpt-inbox as an operator, outside CPT sessions")
-
+    cpt = operator_client(cpt_exe, tree_dir, "cpt-inbox")
     settings = load_settings(cpt)
     if cmd == "put":
         return cmd_put(cpt, settings, rest)

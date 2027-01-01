@@ -4,13 +4,12 @@
 Usage: reply-lint.py <reply-pack.md> [cpt-def-show.json]
 Exit 0 means no findings; 1 means review findings; 2 means an error.
 """
-import json
 import re
 import sys
-from pathlib import Path
 
 sys.dont_write_bytecode = True
-from cpt_client import load_def, read_text, run  # noqa: E402
+from cpt_client import load_def, run  # noqa: E402
+from cpt_lint import Artifact, answer, command, strings  # noqa: E402
 
 SCHEMA = "cpt.inbox-reply-lint/1"
 MAX_BYTES = 256 * 1024
@@ -22,16 +21,13 @@ SECRET_MARKERS = [
     "sk-proj-",
 ]
 DEFAULT_SECTIONS = ["Triage", "Proposed reply", "Facts used", "Open questions", "Human review"]
-HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*$")
 
 
 def load_policy(path):
     if path is None:
         return {"required_sections": DEFAULT_SECTIONS, "forbidden_phrases": []}
     data = load_def(path, "cpt.reply-policy/1")
-    sections = data.get("required_sections")
-    if not isinstance(sections, list) or not sections or any(not isinstance(x, str) or not x for x in sections):
-        raise ValueError("policy required_sections must be a non-empty list")
+    sections = strings(data, "required_sections", "policy", some=True)
     forbidden = data.get("forbidden_phrases", [])
     if not isinstance(forbidden, list) or len(forbidden) > 100 or any(not isinstance(x, str) or not x or len(x) > 200 for x in forbidden):
         raise ValueError("policy forbidden_phrases must be at most 100 short strings")
@@ -39,42 +35,25 @@ def load_policy(path):
 
 
 def lint(artifact, policy_path=None):
-    path = Path(artifact)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("artifact is not a plain file")
-    text = read_text(path, MAX_BYTES, "artifact")
+    pack = Artifact(artifact, MAX_BYTES)
     policy = load_policy(policy_path)
-    findings = []
-    headings = []
-    for number, line in enumerate(text.splitlines(), 1):
-        match = HEADING.match(line)
-        if match:
-            headings.append((number, match.group(1).strip()))
-    for section in policy["required_sections"]:
-        if not any(title == section or title.startswith(section) for _, title in headings):
-            findings.append({"rule": "required-section", "message": f"missing section: {section}"})
-    lowered = text.lower()
+    findings = pack.missing_sections(policy["required_sections"])
     for phrase in policy["forbidden_phrases"]:
-        if phrase.lower() in lowered:
-            line = next((i for i, row in enumerate(text.splitlines(), 1) if phrase.lower() in row.lower()), None)
+        if phrase.lower() in pack.lower:
+            line = next((i for i, row in enumerate(pack.lines, 1) if phrase.lower() in row.lower()), None)
             findings.append({"rule": "forbidden-phrase", "message": f"forbidden phrase appears: {phrase}", "line": line})
     for marker in SECRET_MARKERS:
-        if marker.lower() in lowered:
+        if marker.lower() in pack.lower:
             findings.append({"rule": "secret-marker", "message": "the reply pack appears to contain a secret"})
-    if "human review: required" not in lowered:
+    if "human review: required" not in pack.lower:
         findings.append({"rule": "human-review", "message": "the pack must say: Human review: required"})
-    if re.search(r"\b(i sent|i have sent|送信しました|送信済みです)\b", lowered):
+    if re.search(r"\b(i sent|i have sent|送信しました|送信済みです)\b", pack.lower):
         findings.append({"rule": "not-sent", "message": "the pack must not claim an unreviewed reply was sent"})
-    return {"schema": SCHEMA, "ok": not findings, "findings": findings, "artifact": str(path), "policy": str(policy_path) if policy_path else None}
+    return answer(SCHEMA, findings, pack, policy_path)
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
-        raise ValueError("usage: reply-lint.py <reply-pack.md> [cpt-def-show.json]")
-    out = lint(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)
-    print(json.dumps(out, ensure_ascii=False, sort_keys=True))
-    if not out["ok"]:
-        raise SystemExit(1)
+    return command(lint, "reply-lint.py <reply-pack.md> [cpt-def-show.json]")
 
 
 if __name__ == "__main__":

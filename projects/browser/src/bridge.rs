@@ -653,7 +653,7 @@ pub fn launcher(exe: &Path, mailbox: &Path, inbox: &Path) -> (String, String) {
         let b = |p: &Path| p.display().to_string().replace('%', "%%");
         ("cpt-browser-host.bat".into(), format!("@echo off\r\n\"{}\" host --mailbox \"{}\" --inbox \"{}\" %*\r\n", b(exe), b(mailbox), b(inbox)))
     } else {
-        let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+        let q = |p: &Path| cpt_client::sh_quote(&p.display().to_string());
         ("cpt-browser-host".into(), format!("#!/bin/sh\nexec {} host --mailbox {} --inbox {} \"$@\"\n", q(exe), q(mailbox), q(inbox)))
     }
 }

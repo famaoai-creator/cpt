@@ -1,5 +1,5 @@
 //! Operator-side review evidence. Each lookup uses the current Work, artifact and checker revision.
-use super::{checker, json, sql, st, Cpt, Criterion, Db, Path, Result, Value, Work, EXT};
+use super::{checker, json, sql, Cpt, Criterion, Db, Path, Result, Statement, Value, Work, EXT};
 
 pub(super) fn report(cpt: &Cpt, db: &dyn Db, work: &Work, name: &str, execute: bool) -> Result<Value> {
     let settings = cpt.client().extension_settings(EXT)?;
@@ -98,7 +98,7 @@ pub(super) fn report(cpt: &Cpt, db: &dyn Db, work: &Work, name: &str, execute: b
     {
         return Err("Work or artifact changed during checking; rerun check".into());
     }
-    let tx = db.tx(&[st(
+    let tx = db.tx(&[Statement::numbered(
         "INSERT INTO artifact_checks (binding,result) VALUES (?1,?2) ON CONFLICT (binding) DO UPDATE SET result=excluded.result",
         vec![json!(binding), json!(result.to_string())],
     )])?;

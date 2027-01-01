@@ -15,10 +15,6 @@ fn sql(text: &str) -> Sql {
     Sql::numbered(text)
 }
 
-fn st(text: &str, params: Vec<Value>) -> Statement {
-    params.into_iter().fold(Statement::new(sql(text)), Statement::param)
-}
-
 /// Schema migrations (append-only; never alter an existing version).
 pub fn migrations() -> Vec<(i64, Sql)> {
     vec![
@@ -135,7 +131,7 @@ pub fn insert_wait(db: &dyn Db, rec: &WaitRecord) -> Result<(), String> {
     let action_json = serde_json::to_string(&rec.action).map_err(|e| e.to_string())?;
     let retired_refs_json = serde_json::to_string(&rec.retired_refs).map_err(|e| e.to_string())?;
     let t = db
-        .tx(&[st(
+        .tx(&[Statement::numbered(
             "INSERT INTO waits (id, compartment, managed_root, dedup_key, trigger_json, action_json, status, note, created_unix, updated_unix, expires_unix, dispatch_ref, trigger_summary_json, result_json, blocked_reason, cancel_reason, retired_refs_json)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
             vec![
@@ -237,7 +233,7 @@ pub fn claim_for_dispatch<L: LeaseStore + Clone + Send + 'static>(
 
     let state = Arc::new((Mutex::new(Some(version)), Condvar::new()));
     let summary_json = serde_json::to_string(summary).map_err(|e| e.to_string())?;
-    let t = match db.tx(&[st(
+    let t = match db.tx(&[Statement::numbered(
         "UPDATE waits SET status='dispatching', dispatch_ref=?1, trigger_summary_json=?2, updated_unix=?3 WHERE id=?4 AND status='waiting'",
         vec![json!(dispatch_ref), json!(summary_json), json!(now_unix), json!(wait_id)],
     )
@@ -288,7 +284,7 @@ pub fn claim_for_dispatch<L: LeaseStore + Clone + Send + 'static>(
 pub fn finish_dispatch(db: &dyn Db, wait_id: &str, dispatch_ref: &str, status: WaitStatus, result: &DispatchResult, now_unix: i64) -> Result<(), String> {
     let result_json = serde_json::to_string(result).map_err(|e| e.to_string())?;
     let t = db
-        .tx(&[st(
+        .tx(&[Statement::numbered(
             "UPDATE waits SET status=?1, result_json=?2, updated_unix=?3 WHERE id=?4 AND status='dispatching' AND dispatch_ref=?5",
             vec![json!(status.as_str()), json!(result_json), json!(now_unix), json!(wait_id), json!(dispatch_ref)],
         )
@@ -303,7 +299,7 @@ pub fn finish_dispatch(db: &dyn Db, wait_id: &str, dispatch_ref: &str, status: W
 pub fn mark_blocked(db: &dyn Db, wait_id: &str, reason: &str, summary: Option<&TriggerSummary>, now_unix: i64) -> Result<bool, String> {
     let summary_json = summary.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
     let t = db
-        .tx(&[st(
+        .tx(&[Statement::numbered(
             "UPDATE waits SET status='blocked', blocked_reason=?1, trigger_summary_json=COALESCE(?2, trigger_summary_json), updated_unix=?3 WHERE id=?4 AND status='waiting'",
             vec![json!(reason), json!(summary_json), json!(now_unix), json!(wait_id)],
         )
@@ -314,7 +310,7 @@ pub fn mark_blocked(db: &dyn Db, wait_id: &str, reason: &str, summary: Option<&T
 
 pub fn mark_cancelled(db: &dyn Db, wait_id: &str, reason: &str, now_unix: i64) -> Result<bool, String> {
     let t = db
-        .tx(&[st(
+        .tx(&[Statement::numbered(
             "UPDATE waits SET status='cancelled', cancel_reason=?1, updated_unix=?2 WHERE id=?3 AND status IN ('waiting','blocked','failed')",
             vec![json!(reason), json!(now_unix), json!(wait_id)],
         )
@@ -339,7 +335,7 @@ pub fn reset_for_retry(db: &dyn Db, rec: &WaitRecord, now_unix: i64) -> Result<(
     let kept_result_json = kept_result_json.as_ref().map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
     let expected = rec.dispatch_ref.as_deref().unwrap_or("");
     let t = db
-        .tx(&[st(
+        .tx(&[Statement::numbered(
             "UPDATE waits SET status='waiting', dispatch_ref=NULL, blocked_reason=NULL, result_json=?1, retired_refs_json=?2, updated_unix=?3
              WHERE id=?4 AND status IN ('dispatching','failed','blocked') AND COALESCE(dispatch_ref, '')=?5",
             vec![json!(kept_result_json), json!(retired_json), json!(now_unix), json!(rec.id), json!(expected)],

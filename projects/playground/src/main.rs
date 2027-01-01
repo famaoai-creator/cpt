@@ -389,7 +389,7 @@ fn dispatch(cpt: &Cpt, args: &[String]) -> Result<Value> {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.as_slice() == ["check-settings"] {
-        return settings_check::run_cli();
+        return Ok(cpt_client::settings_check::run(settings_check::check)?);
     }
     let [flag, exe, rest @ ..] = args.as_slice() else {
         return Err("usage: cpt-playground --settings <absolute-cpt> [--compartment <name>] <command> [...] | check-settings".into());

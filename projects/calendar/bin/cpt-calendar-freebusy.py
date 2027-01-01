@@ -34,7 +34,8 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from cpt_client import Cpt, run  # noqa: E402
+from cpt_client import run  # noqa: E402
+from cpt_operator import operator_client  # noqa: E402
 
 SCHEMA = "cpt.calendar-freebusy/1"
 EVENTS_SCHEMA = "cpt.calendar-events/1"
@@ -415,15 +416,7 @@ def fetch_agenda(cpt, compartments, from_iso, to_iso):
 
 
 def run_freebusy(exe, target_dir):
-    cpt_path = Path(exe)
-    if not cpt_path.is_absolute():
-        fail("the cpt executable must be an absolute path")
-    folder = Path(target_dir).resolve(strict=True)
-    base = Cpt(str(cpt_path), cwd=folder)
-
-    caller = base.call(["caller"], "cpt.caller/1", timeout=30)
-    if caller.value.get("session"):
-        fail("run calendar freebusy as an operator, outside CPT sessions")
+    base = operator_client(exe, target_dir, "calendar freebusy")
 
     settings = read_settings(base)
     now = int(time.time())

@@ -25,7 +25,8 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from cpt_client import FOUND, Cpt, CptError, run  # noqa: E402
+from cpt_client import FOUND, CptError, run  # noqa: E402
+from cpt_operator import operator_client  # noqa: E402
 
 try:
     import tomllib
@@ -555,13 +556,9 @@ def publish(client, out):
 
 def conform(exe, folder, probes_name, publish_it=False):
     """Read the ledger and the probes through cpt, the probed files directly; the report."""
-    if not os.path.isabs(exe):
-        raise ValueError("the cpt executable must be an absolute path")
     scope = Path(folder).resolve(strict=True)
-    client = Cpt(exe, cwd=str(scope))
+    client = operator_client(exe, scope, "decision-conform.py")
     call = lambda args, schema: client.call(args, schema, MAX_ANSWER, timeout=60).value  # noqa: E731
-    if call(["caller"], "cpt.caller/1").get("session"):
-        raise ValueError("run decision-conform.py as an operator, outside cpt sessions")
     where = call(["which", "."], "cpt.which/1")
     compartment = where.get("compartment")
     if not compartment or not where.get("label_dir") or Path(where["label_dir"]).resolve() != scope:

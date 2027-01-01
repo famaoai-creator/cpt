@@ -183,7 +183,7 @@ else:
             self.run_with(items=LEDGER[:4])
 
     def test_it_refuses_to_run_inside_a_session(self):
-        with self.assertRaisesRegex(ValueError, "outside cpt sessions"):
+        with self.assertRaisesRegex(ValueError, "outside CPT sessions"):
             MOD.conform(self.fake_cpt(session=True), self.folder, "portal")
 
     def test_markdown_lock_and_one_publication_per_set_of_conflicts(self):

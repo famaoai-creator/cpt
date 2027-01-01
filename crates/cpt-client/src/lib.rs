@@ -142,6 +142,8 @@ pub mod hold;
 pub mod http;
 pub mod layout;
 pub mod name;
+#[cfg(feature = "extension-contracts")]
+pub mod panel;
 pub mod pcm;
 pub mod pinned;
 pub mod platform;
@@ -149,6 +151,8 @@ pub mod platform;
 pub mod raster;
 pub mod recording;
 pub mod run;
+#[cfg(feature = "extension-contracts")]
+pub mod settings_check;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 mod store;
@@ -160,6 +164,11 @@ pub use self::run::{run_bounded, Limits, Ran, Stopped};
 #[cfg(feature = "local-store")]
 pub use self::store::local;
 pub use self::store::{Db, Kv, KvEntry, Sql, Statement, Store, StoreOutcome, Tx};
+
+/// A value as one word of a POSIX shell command, in single quotes.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
 
 /// `30s`, `15m`, `2h`, `1d` in seconds.
 pub fn duration(s: &str) -> Result<i64, String> {
@@ -1235,6 +1244,13 @@ mod tests {
 
 #[cfg(test)]
 mod common_format_tests {
+    #[test]
+    fn a_quoted_word_stays_one_word_of_the_shell() {
+        assert_eq!(super::sh_quote("a b; $(x) `y` \"z\""), "'a b; $(x) `y` \"z\"'");
+        assert_eq!(super::sh_quote("it's"), "'it'\\''s'");
+        assert_eq!(super::sh_quote(""), "''");
+    }
+
     #[test]
     fn hex_random_and_uuid_have_the_shared_forms() {
         assert_eq!(super::hex([0, 15, 16, 255]), "000f10ff");

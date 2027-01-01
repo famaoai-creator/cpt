@@ -255,7 +255,7 @@ fn shared() -> Vec<String> {
 #[test]
 fn every_kit_carries_and_installs_the_shared_files_its_programs_import() {
     let shared = shared();
-    assert_eq!(shared, ["cpt_client", "cpt_connector", "cpt_https", "cpt_page"]);
+    assert_eq!(shared, ["cpt_client", "cpt_connector", "cpt_https", "cpt_lint", "cpt_operator", "cpt_page"]);
     let kits = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits");
     let mut copies = 0;
     for kit in fs::read_dir(&kits).unwrap().flatten().map(|e| e.path()).filter(|k| k.join("bin").is_dir()) {
@@ -285,6 +285,62 @@ fn every_kit_carries_and_installs_the_shared_files_its_programs_import() {
         }
     }
     assert!(copies >= 1, "the meeting-minutes kit carries the client");
+}
+
+#[test]
+fn an_operators_program_starts_only_with_an_absolute_cpt_and_outside_a_session() {
+    let d = tempfile::tempdir().unwrap();
+    let cpt = |name: &str, session: bool| {
+        let p = d.path().join(name);
+        tree::program(&p, &format!("#!/bin/sh\nprintf '{{\"schema\":\"cpt.caller/1\",\"session\":{session}}}'\n"));
+        p.display().to_string()
+    };
+    let script = "import json, sys\nfrom cpt_operator import operator_client\n\
+        try: print(json.dumps(operator_client(sys.argv[1], sys.argv[2], 'mail intake') is not None))\n\
+        except ValueError as e: print(json.dumps(str(e)))";
+    let folder = d.path().to_str().unwrap();
+    for (exe, want) in [
+        (cpt("person", false), json!(true)),
+        (cpt("agent", true), json!("run mail intake as an operator, outside CPT sessions")),
+        ("cpt".into(), json!("the cpt executable must be an absolute path")),
+    ] {
+        let (_, v, all) = python(script, &[&exe, folder], &[]);
+        assert_eq!(v, want, "{all}");
+    }
+}
+
+#[test]
+fn a_lint_reads_one_plain_file_and_exits_by_its_findings() {
+    let d = tempfile::tempdir().unwrap();
+    let file = |name: &str, text: &str| {
+        fs::write(d.path().join(name), text).unwrap();
+        d.path().join(name).display().to_string()
+    };
+    let script = "from cpt_client import run\nfrom cpt_lint import Artifact, answer, command, strings\n\
+        def lint(path, policy=None):\n    a = Artifact(path, 1024)\n\
+        \x20   return answer('t/1', a.missing_sections(strings({'s': ['Scope', 'Facts']}, 's', 'policy', some=True)) + a.unnamed(['Logs'], 'term', 'not named'), a, policy)\n\
+        run(lambda: command(lint, 'lint.py <file>'))";
+    let good = file("good.md", "# Scope of work\n\n## Facts\n\nsee the LOGS\n");
+    let (code, v, all) = python(script, &[&good], &[]);
+    assert_eq!((code, &v), (Some(0), &json!({ "schema": "t/1", "ok": true, "findings": [], "artifact": good, "policy": null })), "{all}");
+    let (code, v, all) = python(script, &[&file("bad.md", "# Scope\n\nFacts\n")], &[]);
+    let found = json!([{ "rule": "required-section", "message": "missing section: Facts" }, { "rule": "term", "message": "not named: Logs" }]);
+    assert_eq!((code, &v["findings"]), (Some(1), &found), "{all}");
+    std::os::unix::fs::symlink(&good, d.path().join("link.md")).unwrap();
+    let link = d.path().join("link.md").display().to_string();
+    for args in [vec![link.as_str()], vec![], vec![file("long.md", &"x".repeat(1025)).leak()]] {
+        let (code, v, all) = python(script, &args, &[]);
+        assert!(code == Some(2) && v.is_null() && all.contains("cpt.error/1"), "{args:?}: {all}");
+    }
+    let (_, v, all) = python(
+        "import json\nfrom cpt_lint import strings\nout = [strings({}, 'k', 'p', optional=True)]\n\
+        for d, o in [({}, {}), ({'k': ['']}, {}), ({'k': 'x'}, {}), ({'k': []}, {'some': True})]:\n\
+        \x20   try: out.append(strings(d, 'k', 'p', **o))\n\x20   except ValueError as e: out.append(str(e))\nprint(json.dumps(out))",
+        &[],
+        &[],
+    );
+    let list = "p k must be a list of strings";
+    assert_eq!(v, json!([[], list, list, list, "p k must be a non-empty list"]), "{all}");
 }
 
 /// `serve` with one tool `echo` and one that raises, given `lines` on its stdin.

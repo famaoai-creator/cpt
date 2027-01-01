@@ -64,6 +64,10 @@ impl Statement {
     pub fn new(sql: Sql) -> Statement {
         Statement { sql, params: Vec::new(), expect: None }
     }
+    /// [`Sql::numbered`] text with its parameters, in order.
+    pub fn numbered(text: &str, params: Vec<Value>) -> Statement {
+        Statement { sql: Sql::numbered(text), params, expect: None }
+    }
     pub fn param(mut self, v: impl Into<Value>) -> Statement {
         self.params.push(v.into());
         self

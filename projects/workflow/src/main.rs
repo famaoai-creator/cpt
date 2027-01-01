@@ -449,7 +449,7 @@ impl Cpt {
                     knowledge.folder.to_str().ok_or("knowledge folder must be UTF-8")?,
                 ];
                 task.push_str("\nUse the selected knowledge note as source material. First run this command through the CPT-governed shell from the assigned compartment. If it fails, stop without writing any artifacts. Use only its verified output for this note.\n");
-                task.push_str(&words.map(|word| format!("'{}'", word.replace('\'', "'\\''"))).join(" "));
+                task.push_str(&words.map(cpt_client::sh_quote).join(" "));
             }
             task.push_str(&format!("\nOnly when a direct quotation is permitted and appropriate in a Markdown artifact, put an exact source line after '> ' and put [cpt-note:{}] alone on the next line. Do not disclose restricted material.", knowledge.sha256));
             let digest = cpt_client::sha256_hex(serde_json::to_vec(&knowledge.derived_from)?);
@@ -520,10 +520,6 @@ const JOURNAL_GONE: &str = "the workflow journal is no longer used: Workflow kee
 /// SQLite's text and PostgreSQL's from one (`?N` → `$N`, no `WITHOUT ROWID`).
 fn sql(text: &str) -> Sql {
     Sql::numbered(text)
-}
-
-fn st(text: &str, params: Vec<Value>) -> Statement {
-    params.into_iter().fold(Statement::new(sql(text)), Statement::param)
 }
 
 /// The steps of the tables, in order. A step that ran may not change: add one.
@@ -602,7 +598,7 @@ fn attempt(db: &dyn Db, scope: &str, work: &Work) -> Result<Option<Attempt>> {
 /// Kept only if the Work still has `count` prerequisites. They are only ever added (and
 /// only before a revision has an attempt), so the same count is the same set.
 fn dependencies_are(scope: &str, work: &Work, count: usize) -> Statement {
-    st(
+    Statement::numbered(
         "SELECT 1 AS same WHERE (SELECT count(*) FROM dependencies WHERE compartment_path=?1 AND work=?2) = ?3",
         vec![json!(scope), json!(work.id), json!(count)],
     )
@@ -611,7 +607,7 @@ fn dependencies_are(scope: &str, work: &Work, count: usize) -> Statement {
 
 /// A new attempt of the current revision: kept only if the revision has none yet.
 fn new_attempt(scope: &str, work: &Work, reference: &str, phase: &str) -> Statement {
-    st(
+    Statement::numbered(
         "INSERT INTO attempts (compartment_path, work, revision, reference, phase)
          VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING",
         vec![json!(scope), json!(work.id), json!(work.reworks), json!(reference), json!(phase)],
@@ -630,9 +626,12 @@ fn add_dependency(db: &dyn Db, scope: &str, work: &Work, predecessor: &Work, cri
     }
     let edge = vec![json!(scope), json!(work.id), json!(predecessor.id), json!(criterion)];
     let t = db.tx(&[
-        st("SELECT 1 AS planned FROM attempts WHERE compartment_path=?1 AND work=?2 AND revision=?3", vec![json!(scope), json!(work.id), json!(work.reworks)])
-            .rows(false),
-        st(
+        Statement::numbered(
+            "SELECT 1 AS planned FROM attempts WHERE compartment_path=?1 AND work=?2 AND revision=?3",
+            vec![json!(scope), json!(work.id), json!(work.reworks)],
+        )
+        .rows(false),
+        Statement::numbered(
             "WITH RECURSIVE ancestors(id) AS (
                 SELECT ?3 UNION SELECT d.predecessor FROM dependencies d JOIN ancestors a ON d.work=a.id
                 WHERE d.compartment_path=?1
@@ -640,13 +639,13 @@ fn add_dependency(db: &dyn Db, scope: &str, work: &Work, predecessor: &Work, cri
             vec![json!(scope), json!(work.id), json!(predecessor.id)],
         )
         .rows(false),
-        st(
+        Statement::numbered(
             "INSERT INTO dependencies SELECT ?1,?2,?3,?4
              WHERE (SELECT count(*) FROM dependencies WHERE compartment_path=?1 AND work=?2) < 128
              ON CONFLICT DO NOTHING",
             edge.clone(),
         ),
-        st("SELECT 1 AS kept FROM dependencies WHERE compartment_path=?1 AND work=?2 AND predecessor=?3 AND criterion=?4", edge).rows(true),
+        Statement::numbered("SELECT 1 AS kept FROM dependencies WHERE compartment_path=?1 AND work=?2 AND predecessor=?3 AND criterion=?4", edge).rows(true),
     ])?;
     match (t.committed, failed_at(&t)) {
         (true, _) => Ok(()),
@@ -723,9 +722,9 @@ fn plan(
         if same_task && registered == project {
             return Ok(());
         }
-        statements.push(st("DELETE FROM attempts WHERE reference=?1 AND phase='planned'", vec![json!(state.reference)]).changed(1));
+        statements.push(Statement::numbered("DELETE FROM attempts WHERE reference=?1 AND phase='planned'", vec![json!(state.reference)]).changed(1));
         for table in ["plans", "plan_work", "plan_project", "plan_knowledge"] {
-            statements.push(st(&format!("DELETE FROM {table} WHERE reference=?1"), vec![json!(state.reference)]));
+            statements.push(Statement::numbered(&format!("DELETE FROM {table} WHERE reference=?1"), vec![json!(state.reference)]));
         }
     }
     let nonce = nonce()?;
@@ -737,12 +736,16 @@ fn plan(
     };
     statements.push(new_attempt(scope, work, &reference, "planned"));
     if let Some(project) = project {
-        statements.push(st("INSERT INTO plan_project VALUES (?1,?2)", vec![json!(reference), json!(project)]).changed(1));
+        statements.push(Statement::numbered("INSERT INTO plan_project VALUES (?1,?2)", vec![json!(reference), json!(project)]).changed(1));
     }
-    statements.push(st("INSERT INTO plans VALUES (?1,?2,?3,?4)", vec![json!(reference), json!(role), json!(hash), json!(work.compartment)]).changed(1));
-    statements.push(st("INSERT INTO plan_work VALUES (?1,?2)", vec![json!(reference), json!(work.opened_sha256)]).changed(1));
+    statements.push(
+        Statement::numbered("INSERT INTO plans VALUES (?1,?2,?3,?4)", vec![json!(reference), json!(role), json!(hash), json!(work.compartment)]).changed(1),
+    );
+    statements.push(Statement::numbered("INSERT INTO plan_work VALUES (?1,?2)", vec![json!(reference), json!(work.opened_sha256)]).changed(1));
     if let Some(knowledge) = knowledge {
-        statements.push(st("INSERT INTO plan_knowledge VALUES (?1,?2)", vec![json!(reference), json!(serde_json::to_string(knowledge)?)]).changed(1));
+        statements.push(
+            Statement::numbered("INSERT INTO plan_knowledge VALUES (?1,?2)", vec![json!(reference), json!(serde_json::to_string(knowledge)?)]).changed(1),
+        );
     }
     let t = db.tx(&statements)?;
     match (t.committed, failed_at(&t)) {
@@ -777,7 +780,7 @@ fn start_attempt<S: LeaseStore>(
     let planned = state.is_some();
     let reference = if let Some(state) = state {
         statements.push(
-            st(
+            Statement::numbered(
                 "UPDATE attempts SET phase='launching' WHERE reference=?1 AND phase='planned'
                  AND EXISTS(SELECT 1 FROM plans WHERE reference=?1 AND role=?2
                      AND task_sha256=?3 AND compartment=?4)
@@ -793,7 +796,8 @@ fn start_attempt<S: LeaseStore>(
         reference
     };
     if !inputs.is_empty() {
-        statements.push(st("INSERT INTO attempt_inputs VALUES (?1,?2)", vec![json!(reference), json!(serde_json::to_string(inputs)?)]).changed(1));
+        statements
+            .push(Statement::numbered("INSERT INTO attempt_inputs VALUES (?1,?2)", vec![json!(reference), json!(serde_json::to_string(inputs)?)]).changed(1));
     }
     // A failed lease acquisition must leave the plan and its inputs untouched.
     // If the transaction loses a race, dropping the guard releases only our version.
@@ -907,15 +911,16 @@ fn retire_attempt(db: &dyn Db, scope: &str, work: &Work, reference: &str, runs: 
     }
     let now = cpt_client::now_unix();
     let mut statements = vec![
-        st("SELECT 1 AS unconfirmed FROM attempts WHERE reference=?1 AND phase='launching' AND run IS NULL", vec![json!(state.reference)]).rows(true),
-        st(
+        Statement::numbered("SELECT 1 AS unconfirmed FROM attempts WHERE reference=?1 AND phase='launching' AND run IS NULL", vec![json!(state.reference)])
+            .rows(true),
+        Statement::numbered(
             "INSERT INTO retired_attempts VALUES (?1,?2,?3,?4,?5,?6)",
             vec![json!(state.reference), json!(scope), json!(work.id), json!(work.reworks), json!(serde_json::to_string(runs)?), json!(now)],
         )
         .changed(1),
     ];
     for table in ["attempts", "plans", "plan_work", "plan_project", "plan_knowledge", "attempt_inputs"] {
-        statements.push(st(&format!("DELETE FROM {table} WHERE reference=?1"), vec![json!(state.reference)]));
+        statements.push(Statement::numbered(&format!("DELETE FROM {table} WHERE reference=?1"), vec![json!(state.reference)]));
     }
     if !db.tx(&statements)?.committed {
         return Err("the attempt changed while it was being retired; check status and run retry again".into());
@@ -972,8 +977,11 @@ fn submit(db: &dyn Db, cpt: &Cpt, scope: &str, work: &Work) -> Result<()> {
         "delivered" | "accepted" | "rejected" => {}
         _ => return Err("Work is no longer open for submission".into()),
     }
-    let t =
-        db.tx(&[st("UPDATE attempts SET phase='submitted' WHERE reference=?1 AND phase IN ('ready','submitted')", vec![json!(state.reference)]).changed(1)])?;
+    let t = db.tx(&[Statement::numbered(
+        "UPDATE attempts SET phase='submitted' WHERE reference=?1 AND phase IN ('ready','submitted')",
+        vec![json!(state.reference)],
+    )
+    .changed(1)])?;
     if !t.committed {
         return Err("the attempt changed during submission; check status".into());
     }
@@ -1113,7 +1121,7 @@ fn main() -> Result<()> {
                         if after == before || after.is_empty() || after.values().any(Option::is_none) {
                             return Err(format!("{reference}: CPT has no changed complete artifact set").into());
                         }
-                        let t = db.tx(&[st(
+                        let t = db.tx(&[Statement::numbered(
                             "UPDATE attempts SET phase='ready', run=?1, ask_ms=?2, fingerprints=?3
                              WHERE reference=?4 AND phase='launching'",
                             vec![json!(run), json!(ms), json!(serde_json::to_string(&after)?), json!(reference)],

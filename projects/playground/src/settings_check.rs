@@ -2,32 +2,32 @@
 //! values (`cpt.settings-check-request/1` on stdin -> `cpt.settings-check/1` on stdout)
 //! before Console saves a form.
 
-use serde_json::{json, Value};
+use cpt_client::settings_check::{Problem, Request};
+use serde_json::Value;
 use std::path::Path;
 
-const MAX_REQUEST_BYTES: u64 = 512 * 1024;
 const VIDEO_PRESETS: &[&str] = &["480p", "720p", "1080p"];
 
-fn check_path(problems: &mut Vec<String>, label: &str, value: &Value) {
+fn check_path(problems: &mut Vec<Problem>, label: &str, value: &Value) {
     let Some(s) = value.as_str() else {
-        problems.push(format!("{label}: must be a string path"));
+        problems.push((label.to_owned(), "must be a string path".into()));
         return;
     };
     if s.trim().is_empty() || !Path::new(s).is_absolute() || s.chars().any(char::is_control) {
-        problems.push(format!("{label}: must be an absolute path without control characters"));
+        problems.push((label.to_owned(), "must be an absolute path without control characters".into()));
     }
 }
 
-fn check_range(problems: &mut Vec<String>, label: &str, value: &Value, min: i64, max: i64) {
+fn check_range(problems: &mut Vec<Problem>, label: &str, value: &Value, min: i64, max: i64) {
     match value.as_i64() {
         Some(n) if (min..=max).contains(&n) => {}
-        _ => problems.push(format!("{label}: must be an integer between {min} and {max}")),
+        _ => problems.push((label.to_owned(), format!("must be an integer between {min} and {max}"))),
     }
 }
 
-fn check_output(problems: &mut Vec<String>, label: &str, value: &Value) {
+fn check_output(problems: &mut Vec<Problem>, label: &str, value: &Value) {
     let Some(s) = value.as_str() else {
-        problems.push(format!("{label}: must be a relative path under work/"));
+        problems.push((label.to_owned(), "must be a relative path under work/".into()));
         return;
     };
     if !s.starts_with("work/") && s != "work"
@@ -35,44 +35,44 @@ fn check_output(problems: &mut Vec<String>, label: &str, value: &Value) {
         || s.chars().any(char::is_control)
         || s.split('/').any(|p| matches!(p, "" | "." | ".."))
     {
-        problems.push(format!("{label}: must be a relative path under work/ with no '..'"));
+        problems.push((label.to_owned(), "must be a relative path under work/ with no '..'".into()));
     }
 }
 
-fn check_selector(problems: &mut Vec<String>, label: &str, value: &Value) {
+fn check_selector(problems: &mut Vec<Problem>, label: &str, value: &Value) {
     let Some(obj) = value.as_object() else {
-        problems.push(format!("{label}: must be a table with uid or label"));
+        problems.push((label.to_owned(), "must be a table with uid or label".into()));
         return;
     };
     let valid_str = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control));
     let uid = obj.get("uid");
     let lbl = obj.get("label");
     if uid.is_none() && lbl.is_none() {
-        problems.push(format!("{label}: must specify uid or label"));
+        problems.push((label.to_owned(), "must specify uid or label".into()));
         return;
     }
     if let Some(u) = uid {
         if !valid_str(u) {
-            problems.push(format!("{label}.uid: must be non-empty text of at most 1024 bytes without control characters"));
+            problems.push((format!("{label}.uid"), "must be non-empty text of at most 1024 bytes without control characters".into()));
         }
     }
     if let Some(l) = lbl {
         if !valid_str(l) {
-            problems.push(format!("{label}.label: must be non-empty text of at most 1024 bytes without control characters"));
+            problems.push((format!("{label}.label"), "must be non-empty text of at most 1024 bytes without control characters".into()));
         }
     }
 }
 
-fn check_region_delta(problems: &mut Vec<String>, label: &str, value: &Value) {
+fn check_region_delta(problems: &mut Vec<Problem>, label: &str, value: &Value) {
     match value.as_f64() {
         Some(n) if n.is_finite() && (0.01..=1.0).contains(&n) => {}
-        _ => problems.push(format!("{label}: must be a number between 0.01 and 1.0")),
+        _ => problems.push((label.to_owned(), "must be a number between 0.01 and 1.0".into())),
     }
 }
 
-fn check_camera_snapshot(problems: &mut Vec<String>, prefix: &str, snap: &Value) {
+fn check_camera_snapshot(problems: &mut Vec<Problem>, prefix: &str, snap: &Value) {
     let Some(obj) = snap.as_object() else {
-        problems.push(format!("{prefix}: must be a table"));
+        problems.push((prefix.to_owned(), "must be a table".into()));
         return;
     };
     if let Some(v) = obj.get("interval_seconds") {
@@ -89,15 +89,15 @@ fn check_camera_snapshot(problems: &mut Vec<String>, prefix: &str, snap: &Value)
     }
 }
 
-fn check_screen(problems: &mut Vec<String>, prefix: &str, screen: &Value) {
+fn check_screen(problems: &mut Vec<Problem>, prefix: &str, screen: &Value) {
     let Some(obj) = screen.as_object() else {
-        problems.push(format!("{prefix}: must be a table"));
+        problems.push((prefix.to_owned(), "must be a table".into()));
         return;
     };
     if let Some(apps) = obj.get("apps") {
         match apps.as_array() {
             Some(list) if !list.is_empty() && list.iter().all(|x| x.as_str().is_some_and(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))) => {}
-            _ => problems.push(format!("{prefix}.apps: must be a non-empty list of app ids")),
+            _ => problems.push((format!("{prefix}.apps"), "must be a non-empty list of app ids".into())),
         }
     }
     if let Some(v) = obj.get("interval_seconds") {
@@ -111,17 +111,17 @@ fn check_screen(problems: &mut Vec<String>, prefix: &str, screen: &Value) {
     }
     if let Some(v) = obj.get("title") {
         if !v.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)) {
-            problems.push(format!("{prefix}.title: non-empty text of at most 256 chars"));
+            problems.push((format!("{prefix}.title"), "non-empty text of at most 256 chars".into()));
         }
     }
 }
 
-fn check_media_slice(problems: &mut Vec<String>, prefix: &str, obj: &serde_json::Map<String, Value>, require_folder: bool) {
+fn check_media_slice(problems: &mut Vec<Problem>, prefix: &str, obj: &serde_json::Map<String, Value>, require_folder: bool) {
     let p = |k: &str| if prefix.is_empty() { k.to_owned() } else { format!("{prefix}.{k}") };
     if let Some(v) = obj.get("folder") {
         check_path(problems, &p("folder"), v);
     } else if require_folder {
-        problems.push(format!("{}: folder is required", if prefix.is_empty() { "media.toml" } else { prefix }));
+        problems.push((if prefix.is_empty() { "media.toml" } else { prefix }.to_owned(), "folder is required".into()));
     }
     if let Some(v) = obj.get("output") {
         check_output(problems, &p("output"), v);
@@ -140,7 +140,7 @@ fn check_media_slice(problems: &mut Vec<String>, prefix: &str, obj: &serde_json:
     }
     if let Some(v) = obj.get("tracks") {
         if !matches!(v.as_str(), Some("stereo" | "split")) {
-            problems.push(format!("{}: must be \"stereo\" or \"split\"", p("tracks")));
+            problems.push((p("tracks"), "must be \"stereo\" or \"split\"".into()));
         }
     }
     if let Some(v) = obj.get("keep_days") {
@@ -151,7 +151,7 @@ fn check_media_slice(problems: &mut Vec<String>, prefix: &str, obj: &serde_json:
     }
     if let Some(v) = obj.get("video_preset") {
         if !v.as_str().is_some_and(|s| VIDEO_PRESETS.contains(&s)) {
-            problems.push(format!("{}: must be one of 480p, 720p, 1080p", p("video_preset")));
+            problems.push((p("video_preset"), "must be one of 480p, 720p, 1080p".into()));
         }
     }
     if let Some(v) = obj.get("video_fps") {
@@ -176,35 +176,35 @@ fn check_media_slice(problems: &mut Vec<String>, prefix: &str, obj: &serde_json:
     }
 }
 
-pub(super) fn check_settings_value(file: &str, settings: &Value) -> Vec<String> {
+pub(super) fn check_settings_value(file: &str, settings: &Value) -> Vec<Problem> {
     let mut problems = Vec::new();
     let Some(obj) = settings.as_object() else {
-        return vec!["settings must be a TOML table".into()];
+        return vec![(String::new(), "settings must be a TOML table".into())];
     };
     let has_folder = obj.contains_key("folder");
     let comps = obj.get("compartments");
     if has_folder && comps.is_some() {
-        problems.push(format!("{file}: use either top-level folder or [compartments.<name>], not both"));
+        problems.push((String::new(), format!("{file}: use either top-level folder or [compartments.<name>], not both")));
         return problems;
     }
     if file == "ext/playground.toml" {
         if let Some(comps_val) = comps {
             let Some(map) = comps_val.as_object() else {
-                problems.push("compartments: must be a table".into());
+                problems.push(("compartments".into(), "must be a table".into()));
                 return problems;
             };
             for (name, val) in map {
                 if let Err(e) = cpt_client::name::check("a compartment", name) {
-                    problems.push(format!("compartments.{name}: {e}"));
+                    problems.push((format!("compartments.{name}"), e.to_string()));
                 }
                 if let Some(slice) = val.as_object() {
                     if let Some(folder) = slice.get("folder") {
                         check_path(&mut problems, &format!("compartments.{name}.folder"), folder);
                     } else {
-                        problems.push(format!("compartments.{name}: folder is required"));
+                        problems.push((format!("compartments.{name}"), "folder is required".into()));
                     }
                 } else {
-                    problems.push(format!("compartments.{name}: must be a table"));
+                    problems.push((format!("compartments.{name}"), "must be a table".into()));
                 }
             }
         } else if let Some(folder) = obj.get("folder") {
@@ -214,7 +214,7 @@ pub(super) fn check_settings_value(file: &str, settings: &Value) -> Vec<String> 
     }
 
     if file != "ext/media.toml" {
-        problems.push(format!("{file}: unsupported settings file (expected ext/media.toml or ext/playground.toml)"));
+        problems.push((String::new(), format!("{file}: unsupported settings file (expected ext/media.toml or ext/playground.toml)")));
         return problems;
     }
 
@@ -225,56 +225,66 @@ pub(super) fn check_settings_value(file: &str, settings: &Value) -> Vec<String> 
     if let Some(comps_val) = comps {
         check_media_slice(&mut problems, "", obj, false);
         let Some(map) = comps_val.as_object() else {
-            problems.push("compartments: must be a table".into());
+            problems.push(("compartments".into(), "must be a table".into()));
             return problems;
         };
         for (name, val) in map {
             if let Err(e) = cpt_client::name::check("a compartment", name) {
-                problems.push(format!("compartments.{name}: {e}"));
+                problems.push((format!("compartments.{name}"), e.to_string()));
             }
             if let Some(slice) = val.as_object() {
                 check_media_slice(&mut problems, &format!("compartments.{name}"), slice, true);
                 if !slice.contains_key("output") && !top_has_output {
-                    problems.push(format!("compartments.{name}: output is required (either per-compartment or top-level)"));
+                    problems.push((format!("compartments.{name}"), "output is required (either per-compartment or top-level)".into()));
                 }
                 if !slice.contains_key("segment_seconds") && !top_has_segment {
-                    problems.push(format!("compartments.{name}: segment_seconds is required (either per-compartment or top-level)"));
+                    problems.push((format!("compartments.{name}"), "segment_seconds is required (either per-compartment or top-level)".into()));
                 }
                 if slice.get("adhoc_camera_video") == Some(&Value::Bool(true)) && !slice.contains_key("adhoc_camera_minutes") && !top_has_adhoc_cam {
-                    problems.push(format!("compartments.{name}.adhoc_camera_video: requires adhoc_camera_minutes"));
+                    problems.push((format!("compartments.{name}.adhoc_camera_video"), "requires adhoc_camera_minutes".into()));
                 }
             } else {
-                problems.push(format!("compartments.{name}: must be a table"));
+                problems.push((format!("compartments.{name}"), "must be a table".into()));
             }
         }
         if obj.get("adhoc_camera_video") == Some(&Value::Bool(true)) && !top_has_adhoc_cam {
-            problems.push("adhoc_camera_video: requires adhoc_camera_minutes".into());
+            problems.push(("adhoc_camera_video".into(), "requires adhoc_camera_minutes".into()));
         }
     } else {
         check_media_slice(&mut problems, "", obj, false);
         if obj.get("adhoc_camera_video") == Some(&Value::Bool(true)) && !top_has_adhoc_cam {
-            problems.push("adhoc_camera_video: requires adhoc_camera_minutes".into());
+            problems.push(("adhoc_camera_video".into(), "requires adhoc_camera_minutes".into()));
         }
     }
     problems
 }
 
-pub(super) fn run_cli() -> super::Result<()> {
-    let raw = cpt_client::files::read_string_at_most(std::io::stdin().lock(), MAX_REQUEST_BYTES)?;
-    let req: Value = serde_json::from_str(&raw).map_err(|e| format!("not a cpt.settings-check-request/1: {e}"))?;
-    if req["schema"] != "cpt.settings-check-request/1" {
-        return Err("not a cpt.settings-check-request/1".into());
-    }
-    let file = req["file"].as_str().unwrap_or("ext/media.toml");
-    let problems = check_settings_value(file, &req["settings"]);
-    println!("{}", json!({ "schema": "cpt.settings-check/1", "ok": problems.is_empty(), "problems": problems }));
-    Ok(())
+pub(super) fn check(request: &Request) -> Vec<Problem> {
+    check_settings_value(request.file.as_deref().unwrap_or("ext/media.toml"), &request.settings)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::abs;
+    use serde_json::json;
+
+    #[test]
+    fn a_problem_names_its_key_and_says_why_as_the_console_shows_it() {
+        let raw = json!({ "schema": "cpt.settings-check-request/1", "file": "ext/media.toml", "text": "",
+            "settings": { "video_preset": "4k", "camera": {}, "compartments": { "a": { "folder": abs("/a"), "output": "work/x" } } } });
+        let answer = cpt_client::settings_check::answer(&raw.to_string(), check).unwrap();
+        let schema: Value = serde_json::from_str(include_str!("../../console/schemas/cpt.settings-check-1.schema.json")).unwrap();
+        assert!(jsonschema::validator_for(&schema).unwrap().is_valid(&answer), "{answer}");
+        assert_eq!(answer["ok"], false);
+        for (key, why) in [
+            ("video_preset", "must be one of 480p, 720p, 1080p"),
+            ("camera", "must specify uid or label"),
+            ("compartments.a", "segment_seconds is required (either per-compartment or top-level)"),
+        ] {
+            assert!(answer["problems"].as_array().unwrap().contains(&json!({ "key": key, "message": why })), "{key}: {answer}");
+        }
+    }
 
     #[test]
     fn validates_media_single_multi_and_mixed() {

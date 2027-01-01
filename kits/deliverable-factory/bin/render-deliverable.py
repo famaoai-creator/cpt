@@ -9,7 +9,8 @@ from pathlib import Path
 import sys
 
 sys.dont_write_bytecode = True
-from cpt_client import Cpt, run  # noqa: E402
+from cpt_client import run  # noqa: E402
+from cpt_operator import operator_client  # noqa: E402
 
 SCHEMA = "cpt.deliverable-render/1"
 TARGETS = {"pptx", "docx", "xlsx", "pdf"}
@@ -23,9 +24,6 @@ def main():
     exe, input_name, output_name, _flag, target = args
     if target not in TARGETS:
         raise ValueError("--to must be pptx, docx, xlsx or pdf")
-    cpt_path = Path(exe)
-    if not cpt_path.is_absolute():
-        raise ValueError("the cpt executable must be an absolute path")
     source = Path(input_name)
     output = Path(output_name)
     if not source.is_absolute() or not output.is_absolute():
@@ -34,10 +32,7 @@ def main():
         raise ValueError("input must be a plain file of at most 4 MiB")
     if output.exists() or output.is_symlink():
         raise ValueError("output already exists; choose a new file (never overwrite deliverables here)")
-    client = Cpt(str(cpt_path), cwd=source.parent)
-    caller = client.call(["caller"], "cpt.caller/1", timeout=30)
-    if caller.value.get("session"):
-        raise ValueError("run deliverable rendering as an operator, outside CPT sessions")
+    client = operator_client(exe, source.parent, "deliverable rendering")
     answer = client.call(["document", "render", str(source), "--to", target, "--out", str(output)], "cpt.document-op/1", 4 * 1024 * 1024, timeout=120)
     if not answer.held:
         raise ValueError("cpt document render did not complete")

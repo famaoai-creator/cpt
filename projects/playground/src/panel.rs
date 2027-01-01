@@ -11,6 +11,7 @@
 
 use super::compartments::{configured_compartments, resolve_media_folder};
 use super::{Cpt, Result};
+use cpt_client::panel::{ja, person_action, program_action, t};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
@@ -21,40 +22,6 @@ const DEFAULT_RECORD_SECONDS: u32 = 30;
 const MAX_RECORD_SECONDS: u32 = 3600;
 const MAX_EVIDENCE_CARDS: usize = 16;
 const MAX_EVIDENCE_WORKERS: usize = 4;
-
-fn ja(req: &Value) -> bool {
-    req["locale"].as_str() != Some("en")
-}
-
-fn t<'a>(req: &Value, ja_text: &'a str, en: &'a str) -> &'a str {
-    if ja(req) {
-        ja_text
-    } else {
-        en
-    }
-}
-
-fn program_action(panel: &str, label: &str, name: String, fields: Value, confirm: Option<String>, tone: &str) -> Value {
-    let mut a = json!({ "kind": "program", "panel": panel, "label": label, "name": name, "tone": tone });
-    if fields.as_array().is_some_and(|f| !f.is_empty()) {
-        a["fields"] = fields;
-    }
-    if let Some(c) = confirm {
-        a["confirm"] = json!(c);
-    }
-    a
-}
-
-fn person_action(label: &str, argv: Vec<String>, compartment: &str, fields: Value, confirm: Option<String>, tone: &str) -> Value {
-    let mut a = json!({ "kind": "person", "label": label, "argv": argv, "compartment": compartment, "tone": tone });
-    if fields.as_array().is_some_and(|f| !f.is_empty()) {
-        a["fields"] = fields;
-    }
-    if let Some(c) = confirm {
-        a["confirm"] = json!(c);
-    }
-    a
-}
 
 /// Normalize an event ID into a valid Playground session name (`cam-...`, lowercase `a-z0-9-`,
 /// max 63 chars, satisfying `cpt_client::name::ok`). Adds a short SHA-256 suffix whenever the

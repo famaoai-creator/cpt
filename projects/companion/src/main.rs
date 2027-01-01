@@ -7,7 +7,7 @@ use cpt_companion::pack::{
 };
 use cpt_companion::panel::{handle_panel_request, MAX_PANEL_REQUEST_BYTES};
 use cpt_companion::server::{build_server, run_server, validate_renderer_plugin_path, ServerConfig, Stt};
-use cpt_companion::settings::{handle_check_settings, load_governed_settings, CompanionSettings, DICTATE, MAX_SETTINGS_CHECK_BYTES};
+use cpt_companion::settings::{check_settings, load_governed_settings, CompanionSettings, DICTATE};
 use cpt_companion::source::{fetch_compartment_snapshot, find_cpt, find_root};
 use cpt_companion::state::{reduce_snapshot, CompanionState, Locale, SnapshotInput, STATE_SCHEMA};
 use serde_json::{json, Value};
@@ -353,11 +353,7 @@ fn cmd_check_settings(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("usage: cpt-companion check-settings".into());
     }
-    let mut stdin = io::stdin().lock();
-    let raw = cpt_client::files::read_string_at_most(&mut stdin, MAX_SETTINGS_CHECK_BYTES).map_err(|e| e.to_string())?;
-    let res = handle_check_settings(&raw)?;
-    println!("{}", serde_json::to_string(&res).map_err(|e| e.to_string())?);
-    Ok(())
+    cpt_client::settings_check::run(check_settings)
 }
 
 fn cmd_doctor(args: &[String]) -> Result<(), String> {

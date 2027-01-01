@@ -1,3 +1,4 @@
+use cpt_client::settings_check::Problem;
 use cpt_client::Cpt;
 use cpt_client::Sha256;
 use hound::{WavReader, WavSpec, WavWriter};
@@ -270,15 +271,7 @@ fn main() -> Result<()> {
         [verb] if verb == "check-settings" => {
             // Whether voice.toml's new values hold, before they are saved (the console's
             // settings form): cpt.settings-check-request/1 in, cpt.settings-check/1 out.
-            let mut input = String::new();
-            std::io::stdin().take(1 << 20).read_to_string(&mut input)?;
-            let request: Value = serde_json::from_str(&input).map_err(|e| format!("not a cpt.settings-check-request/1: {e}"))?;
-            if request["schema"] != "cpt.settings-check-request/1" {
-                return Err("not a cpt.settings-check-request/1".into());
-            }
-            let problems = check_settings(&request["settings"]);
-            println!("{}", json!({ "schema": "cpt.settings-check/1", "ok": problems.is_empty(), "problems": problems }));
-            return Ok(());
+            return Ok(cpt_client::settings_check::run(|request| check_settings(&request.settings))?);
         }
         [flag, exe, verb, provider] if flag == "--settings" && verb == "transcribe-utterance" => {
             // A short instruction a person spoke (the console's push-to-talk): a 16 kHz mono
@@ -524,11 +517,11 @@ fn with_hint(settings: &Value, provider: &str, folder: &Path, hint: &[String]) -
     Ok(out)
 }
 
-fn check_problem(out: &mut Vec<Value>, key: &str, message: String) {
-    out.push(json!({ "key": key, "message": message }));
+fn check_problem(out: &mut Vec<Problem>, key: &str, message: String) {
+    out.push((key.to_owned(), message));
 }
 
-fn check_worker(config: &Value, key: &str, out: &mut Vec<Value>) {
+fn check_worker(config: &Value, key: &str, out: &mut Vec<Problem>) {
     if !config.is_object() {
         check_problem(out, key, "a table with command and model".into());
     } else if let Err(e) = workers::Worker::new(config) {
@@ -536,7 +529,7 @@ fn check_worker(config: &Value, key: &str, out: &mut Vec<Value>) {
     }
 }
 
-fn check_provider_reference(settings: &Value, profile: &Value, key: &str, out: &mut Vec<Value>) {
+fn check_provider_reference(settings: &Value, profile: &Value, key: &str, out: &mut Vec<Problem>) {
     match profile.get("stt").and_then(Value::as_str) {
         Some(provider) if settings["providers"].get(provider).is_some_and(Value::is_object) => {}
         _ => check_problem(out, key, "the name of a configured provider".into()),
@@ -545,7 +538,7 @@ fn check_provider_reference(settings: &Value, profile: &Value, key: &str, out: &
 
 /// What does not hold in voice.toml's values (as JSON): the same checks its commands make
 /// when they read it, each `{key, message}`.
-fn check_settings(settings: &Value) -> Vec<Value> {
+fn check_settings(settings: &Value) -> Vec<Problem> {
     let mut out = Vec::new();
     if !settings.is_object() {
         check_problem(&mut out, "", "voice.toml is a table".into());
@@ -969,7 +962,7 @@ mod whisper_tests {
         let mut settings = json!({"meeting_summary":{"command":bin,"model":"system","language":"ja"}});
         assert!(check_settings(&settings).is_empty());
         settings["meeting_summary"]["local_providers"] = json!([bin]);
-        assert_eq!(check_settings(&settings)[0]["key"], "meeting_summary");
+        assert_eq!(check_settings(&settings)[0].0, "meeting_summary");
         settings["meeting_summary"]["model"] = json!("auto");
         assert!(check_settings(&settings).is_empty());
         for invalid in [json!([]), json!(["relative"]), json!([bin, bin, bin, bin, bin])] {
@@ -985,9 +978,9 @@ mod whisper_tests {
         assert!(check_settings(&ok).is_empty());
         let bad = json!({ "folder": "rec", "meeting_trim_padding_ms": 5000,
                           "providers": { "a": { "command": "/bin/w", "model": "m" }, "b": { "adapter": "whisper-cpp", "command": "/bin/w", "model": "m", "language": "ja" } } });
-        let keys: Vec<String> = check_settings(&bad).iter().map(|p| p["key"].as_str().unwrap().to_owned()).collect();
+        let keys: Vec<String> = check_settings(&bad).iter().map(|(key, _)| key.clone()).collect();
         assert_eq!(keys, ["folder", "meeting_trim_padding_ms", "providers.a", "providers.b"]);
-        assert_eq!(check_settings(&json!({ "providers": [] }))[0]["key"], "providers");
+        assert_eq!(check_settings(&json!({ "providers": [] }))[0].0, "providers");
     }
 
     #[cfg(unix)]
@@ -1011,11 +1004,11 @@ mod whisper_tests {
         });
         assert!(check_settings(&ok).is_empty(), "{:?}", check_settings(&ok));
         ok["translation"]["local"].as_object_mut().unwrap().remove("translator");
-        assert_eq!(check_settings(&ok)[0]["key"], "translation.local.stt");
+        assert_eq!(check_settings(&ok)[0].0, "translation.local.stt");
         ok["providers"]["local"]["adapter"] = json!("whisper-cpp");
         ok["providers"]["local"]["weights"] = json!("/models/small.bin");
         ok["streams"] = json!({"direct":{"translation_profile":"local","target_language":"ja"}});
-        assert_eq!(check_settings(&ok)[0]["key"], "streams.direct.target_language");
+        assert_eq!(check_settings(&ok)[0].0, "streams.direct.target_language");
         ok["streams"]["direct"]["target_language"] = json!("en");
         assert!(check_settings(&ok).is_empty());
 
@@ -1034,7 +1027,7 @@ mod whisper_tests {
                 "translator": { "command": "/bin/translate", "model": "translator", "history_turns": 17 },
             } },
         });
-        let keys: Vec<String> = check_settings(&bad).iter().map(|problem| problem["key"].as_str().unwrap().to_owned()).collect();
+        let keys: Vec<String> = check_settings(&bad).iter().map(|(key, _)| key.clone()).collect();
         assert_eq!(
             keys,
             [

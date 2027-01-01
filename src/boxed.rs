@@ -190,11 +190,6 @@ pub fn prepare(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state: &
     prepare_as(root, dir, shell_cmd, config, state, run, false, 24 * 3600)
 }
 
-/// `'…'` for sh.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// The command as the box runs it (macOS and Linux). `cpt __session` gives it a session of
 /// its own, so no terminal of the person's is its controlling terminal (nothing it runs can
 /// type into the person's terminal, TIOCSTI) and, with `tty`, makes its pseudo-terminal the
@@ -204,9 +199,9 @@ fn sh_quote(s: &str) -> String {
 /// left in the background goes with it), or after `lifetime` seconds. The command then runs
 /// in a fresh shell that does not know the watcher (its `wait` waits for its own jobs).
 pub fn sessioned(exe: &Path, command: &str, tty: bool, lifetime: u64) -> String {
-    let cpt = sh_quote(&exe.display().to_string());
-    let inner = format!("( {cpt} __watch {} {lifetime} ) & exec /bin/sh -c {}", std::process::id(), sh_quote(command));
-    format!("exec {cpt} __session{} -- /bin/sh -c {}", if tty { " --tty" } else { "" }, sh_quote(&inner))
+    let cpt = cpt_client::sh_quote(&exe.display().to_string());
+    let inner = format!("( {cpt} __watch {} {lifetime} ) & exec /bin/sh -c {}", std::process::id(), cpt_client::sh_quote(command));
+    format!("exec {cpt} __session{} -- /bin/sh -c {}", if tty { " --tty" } else { "" }, cpt_client::sh_quote(&inner))
 }
 
 /// [`prepare`] for a terminal (`tty`: its input will be a pseudo-terminal) or with a lifetime

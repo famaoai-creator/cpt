@@ -1,6 +1,7 @@
+use cpt_client::settings_check::answer;
 use cpt_client::Error;
 use cpt_ops::model::{
-    handle_check_settings, validate_goal_text, DesiredLoop, Goal, GoalKind, GoalStatus, OpsState, OutcomeStatus, PlanAction, RepairClass, RepairCounter,
+    check_settings, validate_goal_text, DesiredLoop, Goal, GoalKind, GoalStatus, OpsState, OutcomeStatus, PlanAction, RepairClass, RepairCounter,
     RepairStrategy, Settings, MAX_GOAL_BYTES,
 };
 use cpt_ops::observe::{
@@ -720,7 +721,7 @@ fn settings_validation_and_check_settings_enforce_bounds_and_names() {
         "settings": { "root": "/tmp/ops-tree", "max_repairs_per_target": 3 }
     })
     .to_string();
-    let valid_ans = handle_check_settings(&valid_req).unwrap();
+    let valid_ans = answer(&valid_req, check_settings).unwrap();
     validate_schema_at(&schema_path, &valid_ans);
     assert_eq!(valid_ans["ok"], true);
 
@@ -730,7 +731,7 @@ fn settings_validation_and_check_settings_enforce_bounds_and_names() {
         "settings": { "root": "relative/path", "improve_compartment": "BAD" }
     })
     .to_string();
-    let invalid_ans = handle_check_settings(&invalid_req).unwrap();
+    let invalid_ans = answer(&invalid_req, check_settings).unwrap();
     validate_schema_at(&schema_path, &invalid_ans);
     assert_eq!(invalid_ans["ok"], false);
     assert!(!invalid_ans["problems"].as_array().unwrap().is_empty());

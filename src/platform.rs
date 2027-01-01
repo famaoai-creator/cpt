@@ -899,10 +899,7 @@ pub fn package_signed_by(answer: &str, signer: &str) -> Result<(), String> {
 pub use cpt_adapter::driver::sandboxes::{container_argv, container_version, BoxKind, Confine, CONTAINER_MIN};
 use cpt_adapter::driver::sandboxes::{Identity, NetworkProbe, Sandbox};
 
-/// Single-quote a value for a POSIX shell.
-pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+pub use cpt_client::sh_quote;
 
 /// Render a native sandbox plan for the requested OS without probing the host.
 pub fn confine_argv(os: Os, c: &Confine, inner: &[String], bwrap: Option<&Path>) -> Option<Vec<String>> {

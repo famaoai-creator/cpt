@@ -1,10 +1,7 @@
 //! Native terminal launchers and their matching shell syntax.
 use crate::extension::Extensions;
+use cpt_client::sh_quote as quote;
 use std::process::Command;
-
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
 
 pub(super) fn render(dir: &str, exe: &str, argv: &[String], windows: bool) -> Result<String, String> {
     if [dir, exe].iter().any(|v| v.chars().any(char::is_control)) {

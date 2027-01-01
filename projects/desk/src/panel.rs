@@ -20,21 +20,10 @@
 //! the action there), and passes only the fields the action declared.
 
 use super::*;
+use cpt_client::panel::{ja, program_action, t};
 
 /// A desk as the panel sees it: compartment, folder, settings.
 type Desk = (String, String, Value);
-
-fn ja(req: &Value) -> bool {
-    req["locale"].as_str() != Some("en")
-}
-
-fn t<'a>(req: &Value, ja_text: &'a str, en: &'a str) -> &'a str {
-    if ja(req) {
-        ja_text
-    } else {
-        en
-    }
-}
 
 /// A store or settings error as the next setup step when the panel can know it. cpt's exact
 /// reason stays at the end; the person should not have to know what `[cpt] scopes` means
@@ -132,17 +121,6 @@ fn lane_of(status: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn program(panel: &str, label: &str, name: String, fields: Value, confirm: Option<String>, tone: &str) -> Value {
-    let mut a = json!({ "kind": "program", "label": label, "panel": panel, "name": name, "tone": tone });
-    if fields.as_array().is_some_and(|f| !f.is_empty()) {
-        a["fields"] = fields;
-    }
-    if let Some(c) = confirm {
-        a["confirm"] = json!(c);
-    }
-    a
-}
-
 /// One desk's threads as cards, and its last reply.
 /// A desk's cards by lane, and the last thing the desk said.
 type Cards = (Vec<(String, Value)>, Option<String>);
@@ -170,7 +148,7 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
         }
         let mut actions = Vec::new();
         if matches!(status, "idle" | "failed" | "interrupted") {
-            actions.push(program(
+            actions.push(program_action(
                 panel,
                 t(req, "このスレッドと話す", "Talk to this thread"),
                 format!("continue:{c}:{id}"),
@@ -180,7 +158,7 @@ fn cards(base: &cpt_client::Cpt, desk: &Desk, req: &Value, panel: &str) -> Resul
             ));
         }
         if status != "running" {
-            actions.push(program(
+            actions.push(program_action(
                 panel,
                 t(req, "閉じる", "Close"),
                 format!("close:{c}:{id}"),
@@ -316,7 +294,7 @@ fn say_actions(desks: &[Desk], req: &Value, name: &str) -> Vec<Value> {
         .iter()
         .map(|(c, _, _)| {
             let label = if desks.len() > 1 { format!("{} {c}", t(req, "窓口に話す：", "Talk to")) } else { t(req, "窓口に話す", "Talk to the desk").to_owned() };
-            program(
+            program_action(
                 name,
                 &label,
                 format!("say:{c}"),
@@ -459,7 +437,7 @@ mod tests {
         let ja_req = json!({});
         assert_eq!(status_word(&ja_req, "interrupted"), "途中で止まった");
         assert_eq!(status_word(&json!({"locale": "en"}), "interrupted"), "interrupted");
-        let a = program("desk", "x", "close:acme:t1".into(), json!([]), Some("sure?".into()), "warn");
+        let a = program_action("desk", "x", "close:acme:t1".into(), json!([]), Some("sure?".into()), "warn");
         assert_eq!(a["kind"], "program");
         assert!(a.get("fields").is_none() && a["confirm"] == "sure?");
     }
