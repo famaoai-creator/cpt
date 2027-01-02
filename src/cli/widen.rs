@@ -79,7 +79,13 @@ fn widen_one(
     let task = cpt::proposal::widen_task(root, p, days)?;
     // Said first: a run that dies while they read leaves it to the person, if the label changes.
     cpt::proposal::keys_asked(root, state, &p.id, true)?;
-    let by = by_rule("widening a label", a, root, Some((&checkers, task)))?;
+    let by = match by_rule_keyed("widening a label", a, root, Some((&checkers, task)))? {
+        Keyed::Decided(by, _) => by,
+        Keyed::Refused(no, person_decides) => {
+            cpt::proposal::key_no(root, state, &p.id, &no)?;
+            return Err(person_decides.into());
+        }
+    };
     cpt::proposal::keys_asked(root, state, &p.id, false)?;
     let now = cpt::clock::now_unix();
     let c = cpt::connect::Connections::load(config)?;

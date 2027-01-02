@@ -179,8 +179,8 @@ fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment
     for p in crate::proposal::waiting(state)?.into_iter().filter(|p| p.tree == tree) {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
         let question = Decision::Proposal { id: &p.id, decision: p.decision(), title: crate::proposal::title(root, &config, state, &p) };
-        // That keys were asked of it changes nothing the person is asked.
-        out.push(question.waiting(c, digest(&crate::proposal::Proposal { keys_asked: false, ..p.clone() })?));
+        // What keys said of it changes nothing of what the person is asked: the title says it.
+        out.push(question.waiting(c, digest(&crate::proposal::Proposal { keys_asked: false, key_no: None, turn: 0, ..p.clone() })?));
     }
     let ids: Vec<CompartmentId> = compartments.iter().map(|c| c.id.clone()).collect();
     for p in crate::agenda_in::waiting(state, &ids)?.into_iter().filter(|p| p.tree == tree) {

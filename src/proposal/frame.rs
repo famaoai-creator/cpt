@@ -180,7 +180,14 @@ pub(super) fn may_by_rule(root: &Path, config: &Path, state: &Path, p: &Proposal
     if sha(before) == p.base_sha256 {
         match frame::asked(&frame::of(root, config, state, &p.compartment), before, &p.text) {
             Some(crate::autonomy::FRAME_NARROW) => return Ok(false),
-            Some(_) if until.is_some() => return Ok(true),
+            Some(_) if until.is_some() => {
+                // Under the lock: the person may have said no while the keys read.
+                let given = given(root, p).map_err(|e| e.message)?;
+                return match super::refused::of(&super::stored(state)?.items, p, &given).first() {
+                    Some(x) => Err(format!("{} is the person's to apply: {} was turned down, and adds some of the same", p.id, x.id)),
+                    None => Ok(true),
+                };
+            }
             Some(_) => return Err(format!("{} widens the label: a rule applies it only for a time, and none is given", p.id)),
             None => {}
         }
@@ -194,16 +201,26 @@ fn given(root: &Path, p: &Proposal) -> Result<Vec<crate::label::Given>, crate::C
     Ok(frame::lent::entries(&before, &p.text).ok_or_else(|| format!("{} adds more than entries, or the label changed since", p.id))?)
 }
 
-/// Whether a proposal before `p` made the same label of this compartment, as cpt reads it,
-/// whatever became of it: its keys are not asked again under a new reason until one says OK.
-/// One that `p` stands for ([`super::renew`]) is the same request: it counts once its keys
-/// were asked, whatever label it made.
-fn seen_before(state: &Path, p: &Proposal) -> Result<bool, String> {
+/// What the question on the proposed label `p` says of who turned down what it adds to `before`.
+pub(super) fn refused(state: &Path, p: &Proposal, before: &str) -> String {
+    let given = frame::lent::moved(before, &p.text).map(|m| m.add).unwrap_or_default();
+    super::stored(state).map(|s| super::refused::said(&s.items, p, &given)).unwrap_or_default()
+}
+
+/// Whether no rule is asked of `p`: some of what it adds was turned down ([`super::refused`]),
+/// or a proposal before it made the same label of this compartment, as cpt reads it, whatever
+/// became of it. One that `p` stands for ([`super::renew`]) is the same request, not one before.
+fn seen_before(state: &Path, p: &Proposal, before: &str) -> Result<bool, String> {
+    let items = super::stored(state)?.items;
+    let Some(given) = frame::lent::entries(before, &p.text) else { return Ok(true) };
+    if !super::refused::of(&items, p, &given).is_empty() {
+        return Ok(true);
+    }
     let label = |x: &Proposal| crate::label::Label::parse(&x.text).ok();
     let mine = label(p);
-    let earlier = super::stored(state)?.items.into_iter().take_while(|x| x.id != p.id);
+    let mut earlier = items.iter().take_while(|x| x.id != p.id);
     let ours = |x: &Proposal| x.what == What::Label && x.tree == p.tree && x.compartment == p.compartment;
-    Ok(earlier.filter(ours).any(|x| if p.replaces.contains(&x.id) { x.keys_asked } else { label(&x) == mine }))
+    Ok(earlier.any(|x| ours(x) && !p.replaces.contains(&x.id) && label(x) == mine))
 }
 
 /// The proposed labels that wait and a `frame-widen` rule may be asked of: what a program outside
@@ -217,7 +234,7 @@ pub fn widenings(root: &Path, config: &Path, state: &Path) -> Result<Vec<Proposa
         }
         let Ok(before) = crate::label::text_of(root, &p.compartment) else { continue };
         let op = frame::asked(&frame::of(root, config, state, &p.compartment), &before, &p.text);
-        if op == Some(crate::autonomy::FRAME_WIDEN) && sha(&before) == p.base_sha256 && !seen_before(state, &p)? {
+        if op == Some(crate::autonomy::FRAME_WIDEN) && sha(&before) == p.base_sha256 && !seen_before(state, &p, &before)? {
             out.push(p);
         }
     }

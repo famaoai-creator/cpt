@@ -18,7 +18,7 @@ for line in sys.stdin:
     with open(os.path.join(here, "asked"), "a") as f:
         f.write(json.dumps({"task": task, "cwd": os.getcwd()}) + "\n")
     word = "CONCERNS" if "BAD" in task else "OK"
-    answer = "I looked.\nVERDICT %s: %s" % (re.search(r"`VERDICT (\w+):", task).group(1), word)
+    answer = "I looked, and \x1b[31mit may reach the live service.\nVERDICT %s: %s" % (re.search(r"`VERDICT (\w+):", task).group(1), word)
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": "fake"}), flush=True)
 "#;
 
@@ -463,4 +463,106 @@ fn a_change_of_more_than_entries_says_that_the_label_changed() {
     assert!(title.contains("the label changed since") && !title.contains("WIDENS"), "{title}");
     assert!(!t.cpt(true, &["queue", "answer", asked[0]["id"].as_str().unwrap(), "apply"], None).0);
     assert!(!t.label().contains("codex"));
+}
+
+fn answer(t: &T, q: &Value, word: &str) {
+    let (ok, _, all) = t.cpt(true, &["queue", "answer", q["id"].as_str().unwrap(), word], None);
+    assert!(ok, "{all}");
+}
+
+/// Something else of the label changes, and the person sets the frame beside it again.
+fn another_change(t: &T, n: usize) {
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(json!({ "merge": format!("allow = [\"claude\"]\n[role.r{n}]\nshell = false") }))).0);
+    let (ok, _, all) = t.cpt(
+        false,
+        &["label", "frame", "propose", "company-a"],
+        Some(json!({ "merge": "allow = [\"codex\", \"example.com\", \"api.example.com\"]", "why": "x" })),
+    );
+    assert!(ok, "{all}");
+    let frame = t.queue().into_iter().find(|q| q["title"].as_str().unwrap().contains("the frame of")).unwrap();
+    answer(t, &frame, "apply");
+}
+
+#[test]
+fn what_the_person_rejected_no_rule_applies_later_however_it_comes() {
+    let t = T::new();
+    t.propose(entry("api.example.com"), "x");
+    answer(&t, &t.queue()[0], "reject");
+    another_change(&t, 1);
+    // The same again with the label changed, with more beside it, and the site that holds it.
+    for (edit, n) in [(entry("api.example.com"), 2), (json!({ "merge": "allow = [\"codex\", \"api.example.com\"]" }), 3), (entry("example.com"), 4)] {
+        t.propose(edit, "a better reason");
+        assert!(t.tick().is_empty() && t.asked().is_empty(), "{n}");
+        let q = t.queue().into_iter().find(|q| q["kind"] == "decide").unwrap();
+        assert!(q["title"].as_str().unwrap().contains("INSIDE the frame"), "{q}");
+        assert!(q["title"].as_str().unwrap().contains("You rejected this, or a part of it, before (p"), "{q}");
+        answer(&t, &q, "reject");
+        another_change(&t, n);
+    }
+    // What was only rejected beside it is not given by a rule either; the person gives it, and that ends it.
+    t.propose(codex(), "x");
+    assert!(t.tick().is_empty() && t.asked().is_empty());
+    answer(&t, &t.queue().into_iter().find(|q| q["kind"] == "decide").unwrap(), "apply");
+    let take = json!({ "remove": [{ "path": ["allow"], "entry": "codex" }] });
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(take)).0);
+    another_change(&t, 9);
+    t.propose(codex(), "needed again");
+    assert!(t.tick()[0]["by"].is_string() && t.label().contains("codex") && t.asked().len() == 1);
+}
+
+#[test]
+fn a_no_said_while_the_keys_read_stops_the_rule() {
+    let t = T::new();
+    let (p, other) = (t.propose(codex(), "x"), t.propose(json!({ "merge": "allow = [\"codex\", \"example.com\"]" }), "y"));
+    let p = cpt::proposal::widenings(&t.t.root, &t.t.config, &t.t.state).unwrap().into_iter().find(|x| x.id == p["id"]).unwrap();
+    let decide = |id: &str, word: &str| cpt::proposal::decide(&t.t.root, &t.t.state, &t.t.config, id, word, "person:t", &|_| true);
+    decide(other["id"].as_str().unwrap(), "reject").unwrap();
+    let now = cpt::clock::now_unix();
+    let e = cpt::proposal::apply_widening(&t.t.root, &t.t.config, &t.t.state, &p, "policy:r", now + 86_400, &|_| true, now).unwrap_err();
+    assert!(e.message.contains("was turned down") && t.label() == LABEL, "{}", e.message);
+}
+
+#[test]
+fn the_question_says_what_the_key_said_against_it_and_stays_the_same_question() {
+    let t = T::new();
+    t.propose(codex(), "BAD");
+    let before = t.queue()[0].clone();
+    assert!(!before["title"].as_str().unwrap().contains("The key"));
+    t.tick();
+    let now = t.queue()[0].clone();
+    let title = now["title"].as_str().unwrap();
+    assert!(title.contains("The key 'checker' of rule r-") && title.contains("did not say OK to this"), "{title}");
+    assert!(title.contains("(an AI's reading, not checked): I looked, and \\u{1b}[31mit may reach the live service."), "{title}");
+    assert!(!title.contains("VERDICT") && !title.contains('\u{1b}'), "{title}");
+    assert_eq!((&now["id"], t.queue().len()), (&before["id"], 1));
+    // Its words stay with what it read: not in the audit log.
+    let log = json!(cpt::audit::read(&t.t.root, None, None).unwrap()).to_string();
+    assert!(log.contains("\"event\":\"key\"") && !log.contains("live service"));
+    // The same change with another reason is the person's, who sees what the key said then.
+    t.propose(json!({ "text": format!("# once more\n{WIDER}") }), "a better reason");
+    assert!(t.tick().is_empty() && t.asked().len() == 1);
+    let again = t.queue().into_iter().find(|q| q["title"].as_str().unwrap().contains("a better reason")).unwrap();
+    assert!(again["title"].as_str().unwrap().contains("before (p2)"), "{again}");
+}
+
+#[test]
+fn what_was_rejected_before_cpt_kept_what_a_proposal_adds_stays_the_persons() {
+    let t = T::new();
+    t.propose(codex(), "x");
+    answer(&t, &t.queue()[0], "reject");
+    // As an older cpt left it.
+    let file = t.t.state.join("proposals.json");
+    let mut kept: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    for p in kept["items"].as_array_mut().unwrap() {
+        let p = p.as_object_mut().unwrap();
+        p.remove("change");
+        p.remove("turn");
+    }
+    fs::write(&file, kept.to_string()).unwrap();
+    another_change(&t, 1);
+    t.propose(codex(), "a better reason");
+    assert!(t.tick().is_empty() && t.asked().is_empty());
+    // What it did not hold is a rule's as it was.
+    t.propose(entry("example.com"), "the manual is there");
+    assert!(t.tick().len() == 1 && t.label().contains("example.com") && !t.label().contains("codex"));
 }
