@@ -204,7 +204,7 @@ fn given(root: &Path, p: &Proposal) -> Result<Vec<crate::label::Given>, crate::C
 /// What the question on the proposed label `p` says of who turned down what it adds to `before`.
 pub(super) fn refused(state: &Path, p: &Proposal, before: &str) -> String {
     let given = frame::lent::moved(before, &p.text).map(|m| m.add).unwrap_or_default();
-    super::stored(state).map(|s| super::refused::said(&s.items, p, &given)).unwrap_or_default()
+    super::stored(state).map(|s| super::refused::said(&super::refused::of(&s.items, p, &given), p)).unwrap_or_default()
 }
 
 /// Whether no rule is asked of `p`: some of what it adds was turned down ([`super::refused`]),

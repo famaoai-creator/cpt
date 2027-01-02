@@ -29,7 +29,7 @@ pub struct Taken {
 }
 
 /// Whether `a` alone decides all that `b` does.
-fn holds(a: &Rule, b: &Rule) -> bool {
+pub(crate) fn holds(a: &Rule, b: &Rule) -> bool {
     inside(std::slice::from_ref(a), std::iter::once(b)).is_ok()
 }
 
@@ -54,6 +54,11 @@ fn apart(a: &Rule, b: &Rule) -> bool {
         || named(b, a)
         || spends
         || a.adhoc_minutes.is_some() != b.adhoc_minutes.is_some()
+}
+
+/// Whether some request may be for both.
+pub(crate) fn overlap(a: &Rule, b: &Rule) -> bool {
+    !apart(a, b)
 }
 
 impl Taken {

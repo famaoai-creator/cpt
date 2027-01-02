@@ -29,12 +29,11 @@ checked: 2027-01-01
 
 | 項目 | いまの状態と次にすること | 出典 |
 |---|---|---|
-| 「人だけ」の指定を、名指しした規則に任せる | 判定者の名前の読み書きは一つの型にまとめた。規則の枠は印まである（下の行）。拡張の確認と選択は `what = ["choice"]`、本人指定の質問は `what = ["reserved"]`、Scout が本人に残した案は `what = ["scout:reserved"]` の規則に任せられる。フィルタの印は `filter` の `what = ["flag:<種類>"]` の規則に任せられる。次に、`from = "operator"` の事実を任せる | [計画](notes/actor-unification-plan.md)、[決定](decisions/decide-by-authority-not-by-person.md) |
+| 「人だけ」の指定を、名指しした規則に任せる | 判定者の名前の読み書きは一つの型にまとめた。規則の枠の中の規則は、[期限付きで有効にできる](decisions/rules-in-effect-for-a-time.md)。拡張の確認と選択は `what = ["choice"]`、本人指定の質問は `what = ["reserved"]`、Scout が本人に残した案は `what = ["scout:reserved"]` の規則に任せられる。フィルタの印は `filter` の `what = ["flag:<種類>"]` の規則に任せられる。次に、`from = "operator"` の事実を任せる | [計画](notes/actor-unification-plan.md)、[決定](decisions/decide-by-authority-not-by-person.md) |
 | 責任者までたどる表示と、枠の中でしたことのまとめた報告 | 枠の受け入れの記録はある。判断から規則、枠、責任者までを読む口と、枠ごとの報告を足す | [決定](decisions/responsible-is-who-accepted-the-frame.md) |
 | 枠の中で広げた設定の延長を任せる | 今は、切れたものをもう一度足す案を人に聞く。使われたかを調べる方法を決めてから、規則に任せる | [決定](decisions/widening-renewed-by-use.md) |
 | 秘密で止まった内容を、AI が除いて作り直す | 今は止めて人を待つ。作った側に、値を出さずに手がかりを返す口を足す | [決定](decisions/secret-found-is-remade-without-it.md) |
-| 規則の枠の中なら、規則を有効にすることも任せる | 枠の印、外した規則を戻す案の区別、影モードでの人の答えとの比較まである。影モードの結果を見てから、別の AI の確認と期限を付けて任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/frame-written-as-a-label.md) |
-| 枠の中で任せる設定の変更を、実際の案件で確かめて広げる | 狭めるだけの案と、足すだけの案（期限付き）は、規則を live にすれば自動で適用する。自動で狭めた変更を人がどれだけ戻すか、鍵の AI がどれだけ正しく止めるかを見る。その後、役割や件数を広げる案、規則を有効にすることも枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md)、[決定](decisions/narrowing-applied-by-rule.md)、[決定](decisions/widening-applied-for-a-time.md)、[決定](decisions/taken-away-stays-away.md) |
+| 枠の中で任せる設定の変更を、実際の案件で確かめて広げる | 狭めるだけの案と、足すだけの案（期限付き）は、規則を live にすれば自動で適用する。自動で狭めた変更を人がどれだけ戻すか、鍵の AI がどれだけ正しく止めるかを見る。枠の中の規則も、鍵と期限を付けて有効にできる。その答えが人と合うかも見る。その後、役割や件数を広げる案も枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md)、[決定](decisions/narrowing-applied-by-rule.md)、[決定](decisions/widening-applied-for-a-time.md)、[決定](decisions/taken-away-stays-away.md) |
 | 人への質問と取り込みの運用を測る | 合成した案件でしか試していない。同種の実案件で、初稿までの時間、人の回答回数、差し戻し、期限超過を比べる。 | [note](notes/actor-delegation-concept.md) |
 | コンパートメントをまたぐ案件（v2） | 未実装。A 社の案件が契約に沿った封筒を出し、B 社が受信箱で受けて自分の案件を開く形で設計する。 | [note](notes/case-draft.md) |
 | キュレーターの定期点検と直す順番 | 退役の候補を報告する手順は skill にあるが、レシピ `curate` は旗が来たときしか開かない。定期に開く入口と、計測で順番を決める手順を足す。 | [note](notes/knowledge-factory-plan.md) |

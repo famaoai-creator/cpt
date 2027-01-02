@@ -5,44 +5,29 @@
 use serde_json::{json, Value};
 use std::fs;
 use std::process::Stdio;
+#[path = "support/keyed.rs"]
+mod keyed;
 #[path = "support/tree.rs"]
 mod tree;
-
-/// A key: keeps what it was asked, and says CONCERNS of a reason with BAD in it.
-const AGENT: &str = r#"#!/usr/bin/env python3
-import json, os, re, sys
-here = os.path.dirname(os.path.abspath(__file__))
-print(json.dumps({"type": "system", "subtype": "init", "session_id": "fake"}), flush=True)
-for line in sys.stdin:
-    task = json.loads(line)["message"]["content"]
-    with open(os.path.join(here, "asked"), "a") as f:
-        f.write(json.dumps({"task": task, "cwd": os.getcwd()}) + "\n")
-    word = "CONCERNS" if "BAD" in task else "OK"
-    answer = "I looked, and \x1b[31mit may reach the live service.\nVERDICT %s: %s" % (re.search(r"`VERDICT (\w+):", task).group(1), word)
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": "fake"}), flush=True)
-"#;
+use keyed::{Keyed, CHECKER};
 
 const LABEL: &str = "compartment = \"company-a\"\nallow = [\"claude\"]\n";
 const WIDER: &str = "compartment = \"company-a\"\nallow = [\"claude\", \"codex\"]\n";
-const CHECKER: &str =
-    "compartment = \"checks\"\nallow = [\"claude\"]\n[role.checker]\nllms = [\"claude\"]\nconnections = []\nwrite = []\nshell = false\ndevices = []\n";
 const RULE: &str = "keys = [\"checker\"]\nkeys_in = \"checks\"\nuntil_max_days = 7\n";
 
-struct T {
-    t: tree::Tree,
-    grant: String,
+struct T(Keyed);
+
+impl std::ops::Deref for T {
+    type Target = Keyed;
+    fn deref(&self) -> &Keyed {
+        &self.0
+    }
 }
 
 impl T {
-    /// company-a with a frame that holds codex and example.com, the checker's compartment, and
-    /// the live rule.
+    /// company-a with a frame that holds codex and example.com, and the live rule.
     fn new() -> T {
-        let t = tree::Tree::new();
-        t.write("a/.label.toml", LABEL).write("a/work/plan.md", "BUSINESS").write("checks/.label.toml", CHECKER);
-        cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:t").unwrap();
-        tree::program(&t.base.join("bin/claude"), AGENT);
-        let grant = tree::console_grant(&t.state, &t.root);
-        let t = T { t, grant };
+        let t = T(Keyed::new(LABEL));
         let (ok, v, all) =
             t.cpt(false, &["label", "frame", "propose", "company-a"], Some(json!({ "merge": "allow = [\"codex\", \"example.com\"]", "why": "x" })));
         assert!(ok, "{v} {all}");
@@ -55,27 +40,6 @@ impl T {
     fn rule(&self, more: &str) {
         let text = format!("owner = \"t\"\n[[rule]]\ndecision = \"label\"\ncompartment = \"company-a\"\nwhat = [\"frame-widen\"]\nmode = \"live\"\n{more}");
         tree::w(&self.t.config.join("autonomy.toml"), &text);
-    }
-
-    fn cpt(&self, person: bool, args: &[&str], input: Option<Value>) -> (bool, Value, String) {
-        let mut c = self.t.cpt("");
-        let path = std::env::join_paths(std::iter::once(self.t.base.join("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
-        c.args(args).env("PATH", path).env("HOME", &self.t.base).stdin(Stdio::null());
-        if person {
-            c.env("CPT_CONSOLE_GRANT", &self.grant);
-        }
-        if let Some(v) = input {
-            let file = self.t.base.join("in.json");
-            fs::write(&file, v.to_string()).unwrap();
-            c.stdin(fs::File::open(file).unwrap());
-        }
-        let o = c.output().unwrap();
-        let out = String::from_utf8_lossy(&o.stdout).into_owned();
-        (o.status.success(), serde_json::from_str(&out).unwrap_or(Value::Null), format!("{out}{}", String::from_utf8_lossy(&o.stderr)))
-    }
-
-    fn queue(&self) -> Vec<Value> {
-        self.cpt(true, &["queue", "list"], None).1["items"].as_array().unwrap().clone()
     }
 
     fn label(&self) -> String {
@@ -92,14 +56,7 @@ impl T {
 
     /// What the tick did with labels.
     fn tick(&self) -> Vec<Value> {
-        let (ok, v, all) = self.cpt(false, &["autonomy", "tick"], None);
-        assert!(ok, "{all}");
-        v["done"].as_array().unwrap().iter().filter(|d| d["decision"] == "label").cloned().collect()
-    }
-
-    fn asked(&self) -> Vec<Value> {
-        let text = fs::read_to_string(self.t.base.join("bin/asked")).unwrap_or_default();
-        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        self.ticked("label")
     }
 
     fn lent(&self) -> Vec<cpt::frame::lent::Lent> {

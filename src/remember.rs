@@ -90,6 +90,7 @@ pub fn base_for(decision: &str, compartment: &str) -> Rule {
         rule_accepted: false,
         adhoc_minutes: None,
         what: vec![],
+        until: None,
         only: None,
     }
 }

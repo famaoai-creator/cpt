@@ -337,6 +337,9 @@ pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<S
     if e.rule.mode != Mode::Live || e.shadowed_by.is_some() {
         return Ok(Some(format!("rule {rule} is no longer live")));
     }
+    if e.rule.over(crate::clock::now_unix()) {
+        return Ok(Some(super::kernel::over(e)));
+    }
     if let Some(why) = not_after_rule_accept(e, a) {
         return Ok(Some(why));
     }

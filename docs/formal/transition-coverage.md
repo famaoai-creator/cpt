@@ -31,8 +31,9 @@
 | [拡張の質問](autonomy/a15_dialog_answer.py) | 1920 | 鍵に尋ねるか、鍵の答えを受け取るか（同上。尋ねた後の登録の変更と由来は [autonomy_cli.rs](../../tests/autonomy_cli.rs) の個別の試験） |
 | [Scout の予約語](work/scout_take_once.py) | 8 | 巡回と `cpt intake scout take` で規則が取り上げるか（[autonomy_cli.rs](../../tests/autonomy_cli.rs)） |
 | [人の事実](work/delegated_fact.py) | 144 | `cpt fact record` で記録できるか、その後に案件がどこへ進むか（[matter.rs](../../tests/matter.rs)） |
+| [枠の中の規則](boundaries/rule_frame_for_a_time.py) | 960 | 規則の案を規則と鍵に尋ねるか、OK の後に有効にできるか（[model_gates.rs](../../tests/model_gates.rs)） |
 
-照合するのは上の5つだけです。モデルに無い条件（上限、時間帯、金額など）と、ほかの判断のモデルは照合していません。`OPT_IN` に操作を足すときは、`named_operations.py` にも足します。
+照合するのは上の6つだけです。モデルに無い条件（上限、時間帯、金額など）と、ほかの判断のモデルは照合していません。`OPT_IN` に操作を足すときは、`named_operations.py` にも足します。
 
 ## 並行動作と復旧
 

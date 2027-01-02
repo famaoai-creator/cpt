@@ -13,7 +13,8 @@ Found by this model, and fixed before the code was used: with the text before a 
 after it, a rule written by hand, then taken away through cpt, which stops before the record,
 was not seen as taken away.
 
-Today nothing is added on the verdict: it marks a proposal (rule_frame.py).
+What is added on the verdict is for a time, and one that is over counts as taken away
+(rule_frame_for_a_time.py).
 
 State: (the rule is live, the accepted frame, the record: (frame, seen live, taken) or None, a
 write of cpt's whose record is not made yet: the rule was live before it or None, the truth:

@@ -42,15 +42,36 @@ fn only_writing_and_ratifying_the_rules_stays_undelegated() {
 }
 
 #[test]
-fn a_rule_about_rules_stays_in_the_shadow_and_names_what_it_is_for() {
+fn a_rule_about_rules_names_what_it_is_for_and_when_live_its_keys_and_days() {
     let d = tmp("rule-rules");
     let rule = |rest: &str| write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"rule\"\n{rest}"));
     rule("what = [\"frame-add\"]\n");
     assert!(load(&d).is_ok());
-    for bad in ["", "what = [\"*\"]\n", "what = [\"frame-add\"]\nmode = \"live\"\n"] {
+    for (bad, why) in [("", "is for what ="), ("what = [\"*\"]\n", "is for what ="), ("what = [\"frame-add\"]\nmode = \"live\"\n", "keys with keys_in")] {
         rule(bad);
-        assert!(load(&d).unwrap_err().contains("stays in the shadow"), "{bad}");
+        assert!(load(&d).unwrap_err().contains(why), "{bad}");
     }
+}
+
+#[test]
+fn a_rule_decides_nothing_from_the_moment_its_time_is_over() {
+    let (state, d) = (tmp("until-state"), tmp("until"));
+    let text = |until: &str| format!("owner = \"P\"\n[[rule]]\ndecision = \"close\"\ncompartment = \"a\"\nmode = \"live\"\n{until}");
+    let ask = Ask { decision: "close", compartment: "a", subject: "a", what: "close", actor: Some("program"), ..Default::default() };
+    write(&d, POLICY_FILE, &text("until = \"2027-01-16T00:00:00Z\"\n"));
+    let p = load(&d).unwrap();
+    let end = crate::clock::parse("2027-01-16").unwrap();
+    for (now, live) in [(end - 1, true), (end, false), (end + 1, false)] {
+        let Considered::Rule(r) = consider(&state, &p, &ask, now).unwrap() else { panic!("{now}") };
+        assert_eq!(r.mode == Mode::Live, live, "{now}: {}", r.why);
+        assert!(live || r.why.contains("it is over (until 2027-01-16T00:00:00Z)"), "{}", r.why);
+    }
+    // What it started does not go on either, and a rule without one keeps the id it had.
+    write(&d, POLICY_FILE, &text("until = \"2020-01-01\"\n"));
+    let p = load(&d).unwrap();
+    assert!(goes_on(&state, &p, &ask, &p.rules[0].id).unwrap().unwrap().contains("it is over"));
+    let bare: Rule = toml::from_str("decision = \"close\"").unwrap();
+    assert!(!serde_json::to_string(&bare).unwrap().contains("until"));
 }
 
 #[test]

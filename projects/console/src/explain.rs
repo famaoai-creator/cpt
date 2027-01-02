@@ -322,6 +322,7 @@ impl Say {
             "max_turns" => ("1回に進める数", "Turns at a time"),
             "daily_turns" => ("1日に進める数", "Turns a day"),
             "daily" => ("1日の上限", "At most a day"),
+            "until" => ("この時刻から決めない", "Decides nothing from"),
             "parallel" => ("並べて進める数", "In parallel"),
             "timeout" => ("待つ時間の上限（秒）", "Time limit (seconds)"),
             "agent" => ("使う AI のプログラム", "The AI program"),

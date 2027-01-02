@@ -1,5 +1,6 @@
-//! What `cpt autonomy tick` does with labels: takes back what was given for a time and is
-//! over, and asks the rules (and their keys) of the widenings that wait.
+//! What `cpt autonomy tick` does with the settings a rule changes for a time: takes back what of
+//! a label is over, and asks the rules (and their keys) of the widenings and the proposed rules
+//! that wait.
 use crate::*;
 
 /// Take back what is over in every compartment. Before anything else of the tick, and whatever
@@ -48,7 +49,15 @@ pub(crate) fn widen_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
             // No rule, a hold, the shadow: it waits on the person, as it does.
             _ => continue,
         };
-        out.push(match widen_one(root, config, state, policy, &ready.rule, &p, &a) {
+        let c = cpt::connect::Connections::load(config)?;
+        let change = Change {
+            what: "widening a label",
+            proposal: &p,
+            ask: &a,
+            task: &|days| cpt::proposal::widen_task(root, &p, days),
+            apply: &|by, until, now| cpt::proposal::apply_widening(root, config, state, &p, by, until, &|n| c.kind(n).is_some(), now),
+        };
+        out.push(match keyed_for_a_time(root, state, policy, &ready.rule, &change) {
             Ok(by) => json!({ "decision": "label", "compartment": p.compartment, "proposal": p.id, "by": by }),
             Err(e) => json!({ "decision": "label", "compartment": p.compartment, "proposal": p.id, "not_done": e.message }),
         });
@@ -59,15 +68,67 @@ pub(crate) fn widen_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
     Ok(out)
 }
 
-fn widen_one(
-    root: &Path,
-    config: &Path,
-    state: &Path,
-    policy: &cpt::autonomy::Policy,
-    rule: &str,
-    p: &cpt::proposal::Proposal,
-    a: &cpt::autonomy::Ask,
-) -> Result<String, CptError> {
+/// The proposed rules that wait inside the frame of their compartment's rules: each asked of the
+/// rule about rules that takes it and its keys, and put in effect for the rule's time once all
+/// said OK. At the end of the tick: what it writes changes the policy the rest was asked of, and
+/// the other proposals were written against, so one a tick.
+pub(crate) fn rules_tick(root: &Path, config: &Path, state: &Path) -> Result<Vec<serde_json::Value>, CptError> {
+    use cpt::autonomy::{Considered, Mode, FRAME_ADD, RULE};
+    let policy = cpt::autonomy::load(config)?;
+    if !root.join(ROOT_FILE).is_file() || !policy.rules.iter().any(|r| r.rule.decision == RULE && r.rule.mode == Mode::Live) {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for p in cpt::proposal::additions(root, config, state)? {
+        let subject = cpt::proposal::rules_subject(&p.id);
+        let a = cpt::autonomy::Ask {
+            decision: RULE,
+            compartment: &p.compartment,
+            subject: &subject,
+            what: FRAME_ADD,
+            actor: Some("program"),
+            ..Default::default()
+        };
+        let ready = match cpt::autonomy::consider(state, &policy, &a, cpt::clock::now_unix())? {
+            Considered::Rule(r) if r.mode == Mode::Live => r,
+            // No rule, a hold, the shadow: it waits on the person, as it does.
+            _ => continue,
+        };
+        let change = Change {
+            what: "putting rules in effect",
+            proposal: &p,
+            ask: &a,
+            task: &|days| Ok(cpt::proposal::rules_task(config, &p, days)?),
+            apply: &|by, until, now| cpt::proposal::apply_rules(root, config, state, &p, by, until, now).map(|_| ()),
+        };
+        match keyed_for_a_time(root, state, &policy, &ready.rule, &change) {
+            Ok(by) => {
+                out.push(json!({ "decision": RULE, "compartment": p.compartment, "proposal": p.id, "by": by }));
+                break;
+            }
+            Err(e) => out.push(json!({ "decision": RULE, "compartment": p.compartment, "proposal": p.id, "not_done": e.message })),
+        }
+    }
+    if !out.is_empty() {
+        cpt::queue::sync(root, state, cpt::clock::now_unix())?;
+    }
+    Ok(out)
+}
+
+/// A proposed change of a compartment's settings that a rule makes for a time, once its keys,
+/// roles of another compartment, said OK.
+struct Change<'a> {
+    what: &'a str,
+    proposal: &'a cpt::proposal::Proposal,
+    ask: &'a cpt::autonomy::Ask<'a>,
+    /// What the keys read, for so many days.
+    task: &'a dyn Fn(u32) -> Result<String, CptError>,
+    /// By whom, until which unix second, and the time now.
+    apply: &'a dyn Fn(&str, i64, i64) -> Result<(), CptError>,
+}
+
+fn keyed_for_a_time(root: &Path, state: &Path, policy: &cpt::autonomy::Policy, rule: &str, c: &Change) -> Result<String, CptError> {
+    let p = c.proposal;
     let r = policy.rules.iter().find(|r| r.id == rule).ok_or_else(|| format!("rule {rule} is not in the policy"))?;
     let (Some(keys_in), Some(days)) = (&r.rule.keys_in, r.rule.until_max_days) else {
         return Err(format!("rule {rule} has no keys_in or until_max_days").into());
@@ -76,10 +137,10 @@ fn widen_one(
     apart(root, &checkers, &r.rule.keys, p)?;
     // Keys are agents: two ticks do not have them read at once.
     let _one = cpt::act::keys_lock(state, &checkers)?.ok_or("its keys are deciding something else now: the next tick asks")?;
-    let task = cpt::proposal::widen_task(root, p, days)?;
-    // Said first: a run that dies while they read leaves it to the person, if the label changes.
+    let task = (c.task)(days)?;
+    // Said first: a run that dies while they read leaves it to the person, if the setting changes.
     cpt::proposal::keys_asked(root, state, &p.id, true)?;
-    let by = match by_rule_keyed("widening a label", a, root, Some((&checkers, task)))? {
+    let by = match by_rule_keyed(c.what, c.ask, root, Some((&checkers, task)))? {
         Keyed::Decided(by, _) => by,
         Keyed::Refused(no, person_decides) => {
             cpt::proposal::key_no(root, state, &p.id, &no)?;
@@ -88,12 +149,11 @@ fn widen_one(
     };
     cpt::proposal::keys_asked(root, state, &p.id, false)?;
     let now = cpt::clock::now_unix();
-    let c = cpt::connect::Connections::load(config)?;
-    cpt::proposal::apply_widening(root, config, state, p, &by, now + i64::from(days) * 86_400, &|n| c.kind(n).is_some(), now)?;
+    (c.apply)(&by, now + i64::from(days) * 86_400, now)?;
     Ok(by)
 }
 
-/// Whether the keys' compartment is apart from the one whose label changes: it reads nothing of
+/// Whether the keys' compartment is apart from the one whose settings change: it reads nothing of
 /// it, its roles reach nothing, and it tells its LLMs nothing the other may not tell them.
 fn apart(root: &Path, checkers: &cpt::CompartmentId, keys: &[String], p: &cpt::proposal::Proposal) -> Result<(), CptError> {
     let all = cpt::intake::compartments(root)?;

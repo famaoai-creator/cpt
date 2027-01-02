@@ -138,11 +138,14 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             let v: serde_json::Value =
                 serde_json::from_str(&input).map_err(|e| format!("cpt autonomy propose reads {{\"rules\": \"[[rule]] ...\", \"why\": ...}}: {e}"))?;
             let (config, state) = (config_folder()?, state_folder()?);
-            // Shown under the person's own compartment, else the session's, else the first.
+            let rules = v["rules"].as_str().ok_or("rules")?;
+            // Of the compartment all its rules are for, whose frame they are held against; else
+            // shown under the person's own compartment, else the session's, else the first.
             let all = cpt::intake::compartments(&root)?;
             let under = all
                 .iter()
-                .find(|c| c.label.personal)
+                .find(|c| cpt::proposal::rules_scoped_to(rules, &c.id).is_ok())
+                .or_else(|| all.iter().find(|c| c.label.personal))
                 .or_else(|| all.iter().find(|c| env_session.is_some_and(|s| c.id.as_str() == s)))
                 .or(all.first())
                 .map(|c| c.id.clone())
@@ -152,7 +155,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
                 &config,
                 &state,
                 &under,
-                v["rules"].as_str().ok_or("rules")?,
+                rules,
                 v["why"].as_str().unwrap_or_default(),
                 &proposer(env_session),
                 cpt::clock::now_unix(),
@@ -280,6 +283,14 @@ pub(crate) fn autonomy_tick(root: &Path, accepted: &cpt::ext::Accepted) -> Resul
     let config = config_folder()?;
     let state = state_folder()?;
     let mut done = lent_tick(root, &state, cpt::clock::now_unix())?;
+    // Before the policy is read, for the rest to go by the one that stays. One that cannot be
+    // written decides nothing all the same.
+    match cpt::proposal::settle_rules(root, &config, &state, cpt::clock::now_unix()) {
+        Ok(over) => done.extend(over),
+        Err(e) => {
+            done.push(json!({ "decision": cpt::autonomy::RULE, "error": format!("a rule whose time is over is not put in the shadow yet: {}", e.message) }))
+        }
+    }
     let policy = cpt::autonomy::load(&config)?;
     let today = cpt::clock::today(root)?;
     // A full segment is sealed here too, as at a launch: a tree that only the tick and
@@ -423,6 +434,11 @@ pub(crate) fn autonomy_tick(root: &Path, accepted: &cpt::ext::Accepted) -> Resul
     match answer_by_rules_in(root, None, false, &flow_compartments) {
         Ok(answered) => done.extend(answered),
         Err(e) => done.push(json!({ "decision": "answer", "error": e.to_string() })),
+    }
+    // Last: it changes the policy.
+    match rules_tick(root, &config, &state) {
+        Ok(added) => done.extend(added),
+        Err(e) => done.push(json!({ "decision": cpt::autonomy::RULE, "error": e.to_string() })),
     }
     // The operator's own doubtful patterns (doubtful.toml), over the lines since the last tick.
     let doubtful = match cpt::doubtful::tick(root, &config, &state) {

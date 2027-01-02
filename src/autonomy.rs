@@ -120,10 +120,11 @@ pub const RECORD_ADHOC_MAX: u32 = 12 * 60;
 pub const PLANNED: &[&str] = &[];
 /// Decisions whose rule may need keys (agents of read-only roles that must say OK). For
 /// `answer`, the keys are the roles that answer a session's question from the compartment's files. (A `label` rule for
-/// [`FRAME_WIDEN`] has them too, of another compartment: `keys_in`.)
+/// [`FRAME_WIDEN`] and one about rules have them too, of another compartment: `keys_in`.)
 pub const KEYED: &[&str] = &["share", "handover", "release", "send", "act", "answer", "knowledge", "dispatch"];
 /// What a policy never delegates: the person answers for these. Writing and ratifying the
-/// rules themselves (`policy`, `ratify`), accepting what declares limits or grants of the
+/// rules themselves (`policy`, `ratify`; those inside the frame the person set for them are
+/// [`RULE`]'s, for a time), accepting what declares limits or grants of the
 /// operator's extensions (`ext`), and the OS's administration (`admin`); every other
 /// decision a rule may take (docs/development-policy.md §2).
 pub const NEVER: &[&str] = &["policy", "ratify", "admin", "ext"];
@@ -162,8 +163,9 @@ pub const CHOICE: &str = "choice";
 /// `answer`: an extension's question kept for the operator (`person_only`), of any kind. A
 /// rule that chooses does not also take these.
 pub const RESERVED: &str = "reserved";
-/// `rule`: what a rule would say of proposed rules that stay inside the frame the person set
-/// for them ([`crate::frame::rules`]). In the shadow only, for now: nothing applies its answer.
+/// `rule`: proposed rules that stay inside the frame the person set for them
+/// ([`crate::frame::rules`]). A live rule puts them in effect once its keys said OK, for a time
+/// ([`crate::proposal::apply_rules`]).
 pub const RULE: &str = "rule";
 pub const FRAME_ADD: &str = "frame-add";
 /// `external`: writing the shadow rules an external client proposes for its own compartment
@@ -176,7 +178,7 @@ pub const SAVE_SHADOW: &str = "save-shadow";
 /// ([`crate::proposal::apply_widening`]).
 pub const FRAME_NARROW: &str = "frame-narrow";
 pub const FRAME_WIDEN: &str = "frame-widen";
-/// `label`: the longest a rule may give a label something for (`until_max_days`).
+/// `label`, `rule`: the longest a rule may give something for (`until_max_days`).
 pub const WIDEN_DAYS_MAX: u32 = 90;
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).

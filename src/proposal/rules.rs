@@ -2,7 +2,7 @@
 //! answer remembered).
 
 use super::{policy_text, policy_with, proposal_lock, sha};
-use crate::autonomy::{Effective, Mode, Policy};
+use crate::autonomy::{Effective, Mode, Policy, Rule};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -62,17 +62,27 @@ pub fn write_rule(root: &Path, config: &Path, state: &Path, rule: &crate::autono
 /// held is not made live, since the new id would leave its hold behind (checked under the
 /// lock holds are written with, docs/formal/autonomy/rule_mode.py).
 pub fn set_rule_mode(root: &Path, config: &Path, state: &Path, id: &str, mode: Mode, by: &str) -> Result<Value, crate::CptError> {
-    change_rule(root, config, state, id, Some(mode), by)
+    found(id, change_rule(root, config, state, id, Some(mode), by)?)
 }
 
 /// Take rule `id` out of `autonomy.toml` (`cpt autonomy remove`, the person's). Not while it is
 /// held: a later rule could take its decisions at once, under no hold.
 pub fn remove_rule(root: &Path, config: &Path, state: &Path, id: &str, by: &str) -> Result<Value, crate::CptError> {
-    change_rule(root, config, state, id, None, by)
+    found(id, change_rule(root, config, state, id, None, by)?)
 }
 
-/// `mode`: the mode rule `id` gets; `None`: it goes.
-fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<Mode>, by: &str) -> Result<Value, crate::CptError> {
+fn found(id: &str, done: Value) -> Result<Value, crate::CptError> {
+    if done.is_null() {
+        return Err(crate::CptError::not_found(format!(
+            "no rule {id} in {} (cpt autonomy show names them; one written as rule = [{{...}}], of autonomy.cedar or built in is not changed here)",
+            crate::autonomy::POLICY_FILE
+        )));
+    }
+    Ok(done)
+}
+
+/// `mode`: the mode rule `id` gets; `None`: it goes. `Null`: there is no such rule.
+pub(super) fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<Mode>, by: &str) -> Result<Value, crate::CptError> {
     use crate::autonomy::{rule_id, POLICY_FILE};
     let word = mode.map(|m| if m == Mode::Live { "live" } else { "shadow" });
     // The proposals' lock: applying a proposed rule writes the same file.
@@ -96,10 +106,12 @@ fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<
                     rules.remove(at);
                     None
                 }
-                Some(m) if rule.mode == m => return Ok(json!({ "rule": id, "was": id, "mode": word, "changed": false })),
+                Some(m) if rule.mode == m && rule.until.is_none() => return Ok(json!({ "rule": id, "was": id, "mode": word, "changed": false })),
                 Some(m) => {
-                    rule.mode = m;
+                    // Its time goes with the mode it was for: on the person's word it is for good.
+                    (rule.mode, rule.until) = (m, None);
                     let t = rules.get_mut(at).ok_or("the rule is gone")?;
+                    t.remove("until");
                     match t.get_mut("mode").and_then(|m| m.as_value_mut()) {
                         // The comment beside it stays.
                         Some(v) => {
@@ -145,11 +157,6 @@ fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<
             Ok(answer)
         })
     })?;
-    if done.is_null() {
-        return Err(crate::CptError::not_found(format!(
-            "no rule {id} in {POLICY_FILE} (cpt autonomy show names them; one written as rule = [{{...}}], of autonomy.cedar or built in is not changed here)"
-        )));
-    }
     Ok(done)
 }
 
@@ -158,41 +165,62 @@ fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<
 pub(super) fn kept_in_shadow(p: &Policy, id: &str) -> Option<String> {
     let at = p.rules.iter().position(|r| r.id == id)?;
     let r = &p.rules[at];
-    r.shadowed_by.clone().or(r.shadow_agreed_min.map(|n| format!("{n} agreed shadow decisions in a row first"))).or_else(|| {
-        let first = before(p, at).find(|e| e.rule.mode == Mode::Shadow)?;
-        Some(format!("{0} comes first, in the shadow, and leaves to you what it covers: cpt autonomy remove {0}, or make it live", first.id))
+    r.shadowed_by
+        .clone()
+        .or(r.shadow_agreed_min.map(|n| format!("{n} agreed shadow decisions in a row first")))
+        .or_else(|| behind_shadow(before(&p.rules[..at], &r.rule, &r.decisions)))
+}
+
+/// Why a rule asked after the rules `first` does not decide yet, if one of them is in the shadow.
+fn behind_shadow<'a>(mut first: impl Iterator<Item = &'a Effective>) -> Option<String> {
+    let e = first.find(|e| e.rule.mode == Mode::Shadow)?;
+    Some(format!("{0} comes first, in the shadow, and leaves to you what it covers: cpt autonomy remove {0}, or make it live", e.id))
+}
+
+/// The rules of `first`, asked before the rule `r`, for what it takes: of its `decisions` and its
+/// compartment, and not only of other operations.
+fn before<'a>(first: &'a [Effective], r: &'a Rule, decisions: &'a [String]) -> impl Iterator<Item = &'a Effective> {
+    first.iter().filter(move |e| {
+        let apart = !e.rule.what.is_empty() && !r.what.is_empty() && !e.rule.what.iter().any(|w| r.what.contains(w));
+        decisions.iter().any(|d| e.covers(d)) && (e.rule.compartment == "*" || e.rule.compartment == r.compartment) && !apart
     })
 }
 
-/// The rules asked before the one at `at` for what it takes: of its decision and its
-/// compartment, and not only of other operations.
-fn before(p: &Policy, at: usize) -> impl Iterator<Item = &Effective> {
-    let r = &p.rules[at];
-    p.rules[..at].iter().filter(move |e| {
-        let apart = !e.rule.what.is_empty() && !r.rule.what.is_empty() && !e.rule.what.iter().any(|w| r.rule.what.contains(w));
-        r.decisions.iter().any(|d| e.covers(d)) && (e.rule.compartment == "*" || e.rule.compartment == r.rule.compartment) && !apart
-    })
+/// Why the live rule `r`, added at the end of `autonomy.toml`, would not decide yet: a rule in
+/// the shadow is asked before it there.
+pub(super) fn blocked(p: &Policy, r: &Rule) -> Option<String> {
+    if r.mode != Mode::Live {
+        return None;
+    }
+    let decisions = [r.decision.clone()];
+    let first = before(&p.rules, r, &decisions).filter(|e| e.written_in == crate::autonomy::POLICY_FILE);
+    behind_shadow(first)
 }
 
 /// What the person reads of the proposed rules `p` beside the frame they set for the rules of
 /// its compartment ([`crate::frame::rules`]); "" where there is none.
 pub(super) fn framed(config: &Path, state: &Path, p: &super::Proposal) -> String {
-    crate::frame::mark(&verdict(config, state, p).unwrap_or_else(crate::frame::Verdict::Unusable))
+    let mark = crate::frame::mark(&verdict(config, state, p).unwrap_or_else(crate::frame::Verdict::Unusable));
+    let waits = || -> Option<String> {
+        let (policy, proposed) = (crate::autonomy::load(config).ok()?, super::rules_of(&p.text).ok()?);
+        proposed.iter().find_map(|r| blocked(&policy, r))
+    };
+    mark + &waits().map(|why| format!(", and it would DECIDE NOTHING yet ({why})")).unwrap_or_default()
 }
 
-fn verdict(config: &Path, state: &Path, p: &super::Proposal) -> Result<crate::frame::Verdict, String> {
+pub(super) fn verdict(config: &Path, state: &Path, p: &super::Proposal) -> Result<crate::frame::Verdict, String> {
     let policy = crate::autonomy::load(config)?;
     let (written, proposed) = (super::rules_of(&policy_text(config)?)?, super::rules_of(&p.text)?);
     Ok(crate::frame::rules::judge(config, state, &p.compartment, &policy, &written, &proposed))
 }
 
-/// Ask the person's `rule` rule in the shadow about the proposed rules `p`, where they stay
-/// inside the frame, and keep what it says beside what the person answers ([`compared`]). It
+/// Ask the person's `rule` rule in the shadow about the proposed rules `p`, where a live one
+/// might put them in effect ([`super::granted::may`]), and keep what it says beside what the person answers ([`compared`]). It
 /// applies nothing. What cannot be kept is said and stops nothing: the proposal stands.
 pub(super) fn compare(root: &Path, config: &Path, state: &Path, p: &super::Proposal, at: i64) {
     use crate::autonomy::{consider, load, record, Ask, Considered, FRAME_ADD, RULE};
     let kept = || -> Result<(), String> {
-        if verdict(config, state, p)? != crate::frame::Verdict::Inside {
+        if super::granted::may(config, state, p)?.is_none() {
             return Ok(());
         }
         let policy = load(config)?;
@@ -208,7 +236,8 @@ pub(super) fn compare(root: &Path, config: &Path, state: &Path, p: &super::Propo
     }
 }
 
-fn compared_as(id: &str) -> String {
+/// The subject a rule's answer on proposal `id` is kept under.
+pub fn compared_as(id: &str) -> String {
     format!("{}:{id}", crate::autonomy::FRAME_ADD)
 }
 
@@ -238,10 +267,10 @@ fn not_in_shadow_alone(r: &crate::autonomy::Rule) -> Option<&'static str> {
     r.key_record.is_some().then_some("a rule with key_record runs its keys in the shadow too")
 }
 
-/// Whether the new shadow rule `id` leaves what is decided as it was (`was`: the policy
-/// without it). The first rule that takes a request answers for it, so a shadow rule before a
-/// live one would stop that one; and any rule for a decision takes the place of cpt's own.
-fn leaves_decisions(was: &Policy, p: &Policy, id: &str) -> Result<(), String> {
+/// Whether the new rule `id` leaves what is decided as it was (`was`: the policy
+/// without it). The first rule that takes a request answers for it, so one put before a live one
+/// would stop that one; and any rule for a decision takes the place of cpt's own.
+pub(super) fn leaves_decisions(was: &Policy, p: &Policy, id: &str) -> Result<(), String> {
     let at = p.rules.iter().position(|e| e.id == id).ok_or("a control pack drops this rule")?;
     let new = &p.rules[at];
     let c = &new.rule.compartment;
@@ -343,7 +372,12 @@ pub fn save_shadow(
     crate::frame::rules::taken::writing(state, &before_text)?;
     commit_rule(&config.join(POLICY_FILE), &before_text, &after, event, |event| crate::audit::append(root, event).map(|_| ()))?;
     crate::frame::rules::taken::wrote(state, &after);
-    let behind = |id: &String| with.rules.iter().position(|r| r.id == *id).and_then(|at| before(&with, at).next().map(|r| r.id.clone()));
+    let behind = |id: &String| {
+        with.rules
+            .iter()
+            .position(|r| r.id == *id)
+            .and_then(|at| before(&with.rules[..at], &with.rules[at].rule, &with.rules[at].decisions).next().map(|r| r.id.clone()))
+    };
     Ok(Ok(ids.iter().map(|id| Saved { id: id.clone(), behind: behind(id) }).collect()))
 }
 

@@ -146,13 +146,13 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("review_waiting", r.review_waiting, &["accept", "rework"][..]),
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
             ("source", r.source.is_some(), &["dispatch", "capture", "record", "answer"][..]),
-            ("keys", !r.keys.is_empty() && d != "label", KEYED),
-            ("keys_in", r.keys_in.is_some(), &["label"][..]),
+            ("keys", !r.keys.is_empty() && d != "label" && d != RULE, KEYED),
+            ("keys_in", r.keys_in.is_some(), &["label", RULE][..]),
             ("to", !r.to.is_empty(), &["share", "handover", "backup", "send", "act", "external"][..]),
             ("from", !r.from.is_empty(), &["release"][..]),
             ("keep_days", r.keep_days.is_some(), &["prune"][..]),
             ("delete_data", r.delete_data, &["close"][..]),
-            ("until_max_days", r.until_max_days.is_some(), &["new", "label"][..]),
+            ("until_max_days", r.until_max_days.is_some(), &["new", "label", RULE][..]),
             ("grace_max_days", r.grace_max_days.is_some(), &["new"][..]),
             ("tools", !r.tools.is_empty(), &["tools", "act"][..]),
             ("irreversible", r.irreversible, &["act"][..]),
@@ -255,12 +255,15 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 return Err(format!("{}: a rule's {key} is one line of at most {MAX_SAID} characters", path.display()));
             }
         }
-        if d == "label" {
-            widen_rule(&r).map_err(|e| format!("{}: {e}", path.display()))?;
+        if d == RULE && r.what != [FRAME_ADD] {
+            return Err(format!("{}: a rule about rules is for what = [\"{FRAME_ADD}\"] (proposed rules inside the frame you set)", path.display()));
         }
-        if d == RULE && (r.mode == Mode::Live || r.what != [FRAME_ADD]) {
+        if let Some(op) = [("label", FRAME_WIDEN), (RULE, FRAME_ADD)].iter().find_map(|(x, op)| (*x == d).then_some(*op)) {
+            for_a_time_rule(&r, op).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if r.until.as_deref().is_some_and(|u| r.compartment == "*" || crate::clock::parse(u).is_none()) {
             return Err(format!(
-                "{}: a rule about rules is for what = [\"{FRAME_ADD}\"] (proposed rules inside the frame you set) and stays in the shadow (mode = \"shadow\"): its answer is compared with yours and applies nothing",
+                "{}: a rule's until is a moment (until = \"2027-03-31T00:00:00Z\") from which it decides nothing, and is for a rule of one compartment",
                 path.display()
             ));
         }
@@ -378,6 +381,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 overrun_minutes: None,
                 rule_accepted: false,
                 adhoc_minutes: None,
+                until: None,
                 only: None,
                 files: Vec::new(),
                 what: Vec::new(),
@@ -628,32 +632,33 @@ fn fold(
     }
 }
 
-/// What a label rule needs to widen a label inside its frame, and what no other label rule has:
-/// one compartment, keys that are roles of another one, and how long what it adds stays. In the
-/// shadow they may still be missing; what is written is checked all the same.
-fn widen_rule(r: &Rule) -> Result<(), String> {
-    let only = r.what == [FRAME_WIDEN];
+/// What a rule needs to change the settings of a compartment inside its frame for a time (`op`:
+/// [`FRAME_WIDEN`] of a label rule, [`FRAME_ADD`] of a rule about rules): one compartment, keys
+/// that are roles of another one, and how long what it gives stays. No other label rule has these.
+/// In the shadow they may still be missing; what is written is checked all the same.
+fn for_a_time_rule(r: &Rule, op: &str) -> Result<(), String> {
+    let (d, only) = (&r.decision, r.what == [op]);
     if !only && (!r.keys.is_empty() || r.keys_in.is_some() || r.until_max_days.is_some()) {
-        return Err(format!("keys, keys_in and until_max_days of a label rule are for what = [\"{FRAME_WIDEN}\"] alone"));
+        return Err(format!("keys, keys_in and until_max_days of a {d} rule are for what = [\"{op}\"] alone"));
     }
     // A judge is no role of a label: which LLM it asks is not held to what the compartment allows.
     if r.keys.iter().any(|k| k.starts_with("judge:")) {
-        return Err("the keys of a label rule are roles, not judges".into());
+        return Err(format!("the keys of a {d} rule are roles, not judges"));
     }
     if let Some(c) = &r.keys_in {
         crate::label::CompartmentId::new(c).map_err(|e| format!("keys_in: {e}"))?;
         if *c == r.compartment {
-            return Err("keys_in names another compartment than the one whose label changes: who looks at the change does not work there".into());
+            return Err("keys_in names another compartment than the one whose settings change: who looks at the change does not work there".into());
         }
     }
     if r.until_max_days.is_some_and(|d| !(1..=WIDEN_DAYS_MAX).contains(&d)) {
-        return Err(format!("until_max_days of a label rule is 1 to {WIDEN_DAYS_MAX}"));
+        return Err(format!("until_max_days of a {d} rule is 1 to {WIDEN_DAYS_MAX}"));
     }
-    if r.mode == Mode::Live && r.what.iter().any(|w| w == FRAME_WIDEN) {
+    if r.mode == Mode::Live && r.what.iter().any(|w| w == op) {
         let whole = only && r.compartment != "*" && !r.keys.is_empty() && r.keys_in.is_some() && r.until_max_days.is_some();
         if !whole {
             return Err(format!(
-                "a live label rule for {FRAME_WIDEN} has that alone in what, one compartment, keys with keys_in (roles of another compartment that look at the \
+                "a live {d} rule for {op} has that alone in what, one compartment, keys with keys_in (roles of another compartment that look at the \
                  change first) and until_max_days (how long what it adds stays)"
             ));
         }
