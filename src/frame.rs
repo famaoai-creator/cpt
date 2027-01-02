@@ -10,6 +10,8 @@
 //! What the person took away since they set the frame is asked too, though the frame holds it
 //! ([`taken`]).
 //!
+//! What may come to be decided by rules has a frame of its own ([`rules`]).
+//!
 //! What a rule may be asked of a change is decided here too ([`asked`]).
 //!
 //! Nothing is applied on its verdict alone: it is a mark the person reads beside a proposal. Whatever
@@ -17,6 +19,7 @@
 //!
 //! Models: `docs/formal/boundaries/settings_frame.py`, `frame_taken_away.py`.
 pub mod lent;
+pub mod rules;
 pub mod taken;
 
 use crate::label::{widens, Label};
@@ -33,7 +36,21 @@ pub fn relative(id: &str) -> String {
 
 /// Whether `file` is where a frame is written, and of which compartment.
 pub fn compartment_of(file: &str) -> Option<&str> {
-    file.strip_prefix(DIR)?.strip_prefix('/')?.strip_suffix(".toml").filter(|n| !n.contains('/'))
+    named_in(DIR, file)
+}
+
+fn named_in<'a>(dir: &str, file: &'a str) -> Option<&'a str> {
+    file.strip_prefix(dir)?.strip_prefix('/')?.strip_suffix(".toml").filter(|n| !n.contains('/'))
+}
+
+/// `file` as a frame, of a label or of rules: what it has to be, for `text`. `None`: no frame.
+pub fn check_file(file: &str, text: &str) -> Option<Result<(), String>> {
+    compartment_of(file).map(|id| check(id, text)).or_else(|| rules::compartment_of(file).map(|id| rules::check(id, text)))
+}
+
+/// Whether `file` is where a frame is written, of a label or of rules.
+pub fn is_frame(file: &str) -> bool {
+    compartment_of(file).or_else(|| rules::compartment_of(file)).is_some()
 }
 
 /// `text` is a frame of compartment `id`: a label of it that cpt reads.
@@ -62,22 +79,28 @@ pub enum Frame {
     Unusable(String),
 }
 
+/// What `read` makes of the person's file `file` (a frame), only as they accepted it. `None`:
+/// there is none. One that is there and may not be used is the error, never none: a program may
+/// write the file, and would lift the frame by doing so.
+fn accepted<T>(config: &Path, state: &Path, file: &str, read: impl FnOnce(&str) -> Result<T, String>) -> Result<Option<T>, String> {
+    let Some(text) = crate::ext::config_get(config, file).map_err(|e| e.message)?["text"].as_str().map(str::to_owned) else {
+        // Taken away without the person: the frame they set is not lifted by that.
+        if crate::ext::knows_file(state, file) {
+            return Err("the file you accepted is gone (cpt ext accept, or set it again)".into());
+        }
+        return Ok(None);
+    };
+    crate::ext::require_accepted_file(state, file, &crate::audit::sha256_hex(text.as_bytes()))
+        .map_err(|_| "you have not accepted it as it is now (cpt ext accept)".to_owned())?;
+    read(&text).map(Some)
+}
+
 /// Compartment `id`'s frame. What cannot be read or was not accepted is not a frame.
 pub fn of(root: &Path, config: &Path, state: &Path, id: &str) -> Frame {
-    let text = match written(config, id) {
-        Ok(Some(t)) => t,
-        // Taken away without the person: the frame they set is not lifted by that.
-        Ok(None) if crate::ext::knows_file(state, &relative(id)) => {
-            return Frame::Unusable("the file you accepted is gone (cpt ext accept, or set it again)".into());
-        }
-        Ok(None) => return Frame::None,
-        Err(e) => return Frame::Unusable(e.message),
-    };
-    let accepted = crate::ext::require_accepted_file(state, &relative(id), &crate::audit::sha256_hex(text.as_bytes()));
-    let usable = accepted.map_err(|_| "you have not accepted it as it is now (cpt ext accept)".to_owned()).and_then(|()| check(id, &text));
-    match usable.and_then(|()| taken::of(root, id)) {
-        Ok(Some(taken)) => Frame::Set { text, taken },
-        Ok(None) => Frame::Unusable("cpt does not know what you took away since: set it with cpt label frame propose".into()),
+    match accepted(config, state, &relative(id), |text| check(id, text).and_then(|()| Ok((text.to_owned(), taken::of(root, id)?)))) {
+        Ok(None) => Frame::None,
+        Ok(Some((text, Some(taken)))) => Frame::Set { text, taken },
+        Ok(Some((_, None))) => Frame::Unusable("cpt does not know what you took away since: set it with cpt label frame propose".into()),
         Err(why) => Frame::Unusable(why),
     }
 }

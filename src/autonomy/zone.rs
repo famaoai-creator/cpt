@@ -77,6 +77,13 @@ pub(super) fn parse_hours(h: &str) -> Result<(u32, u32), String> {
     Ok((a, b))
 }
 
+/// Whether every minute of the window `inner` is one of `outer`.
+pub fn narrower_hours(outer: &str, inner: &str) -> Result<bool, String> {
+    parse_hours(outer)?;
+    parse_hours(inner)?;
+    Ok((0..24 * 60).all(|m| !in_window(inner, m) || in_window(outer, m)))
+}
+
 pub(super) fn in_window(h: &str, minute: u32) -> bool {
     match parse_hours(h) {
         Ok((a, b)) if a < b => minute >= a && minute < b,

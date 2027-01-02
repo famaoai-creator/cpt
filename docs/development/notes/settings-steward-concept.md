@@ -99,7 +99,7 @@ CPT を呼ぶプログラム（定期実行など）は役ではない。規則�
 | 申請 | ラベル、規則、拡張の許可、外部接続の案（[`src/proposal.rs`](../../../src/proposal.rs)）。自分のコンパートメントの分だけ出せる | 項目だけの申請の形は [cpt.settings-request/1](../../../kits/settings-steward/schemas/cpt.settings-request-1.schema.json)（ラベルだけ） |
 | 設定係 | 役割は、ラベルの許可を狭めて書き込み先や接続を絞れる | –（[別のコンパートメントで動かす](../decisions/steward-in-its-own-compartment.md)） |
 | 確認係 | 鍵（`keys`）。共有、送信などの規則で、別の AI に確かめさせる | ラベルは、`frame-widen` の規則だけが使える。ほかのコンパートメントの役割を鍵にする |
-| 枠 | ラベルの、変更後の全体に対する上限（[`src/frame.rs`](../../../src/frame.rs)）。統制パックと Cedar の forbid で、判断の禁止、件数や時間の上限を書ける | 委任の規則、金額と回数、期限の長さの枠 |
+| 枠 | ラベルの、変更後の全体に対する上限（[`src/frame.rs`](../../../src/frame.rs)）。統制パックと Cedar の forbid で、判断の禁止、件数や時間の上限を書ける | 規則の枠（[`src/frame/rules.rs`](../../../src/frame/rules.rs)）は印まで。枠の中での自動の適用 |
 | 期限で戻す | 仕事の期限、コンパートメントの期限 | `allow` と `devices` に足すものには、規則でも人でも付けられる（[`src/frame/lent.rs`](../../../src/frame/lent.rs)）。ほかの項目の期限 |
 | 記録と停止 | 監査ログ、hold、ブレーカー、抜き取り | – |
 

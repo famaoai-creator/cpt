@@ -25,6 +25,13 @@ pub(super) fn opt_in(a: &Ask) -> bool {
     a.decision == "filter" || a.decision == "update" || a.decision == "publish" || OPT_IN.contains(&(a.decision, a.what))
 }
 
+/// Whether a rule for `decision` whose `what` has the entry `entry` (`None`: names nothing)
+/// takes operation `what`, as [`matches`] has it.
+pub fn names_operation(decision: &str, entry: Option<&str>, what: &str) -> bool {
+    let a = Ask { decision, what, ..Default::default() };
+    entry.map_or_else(|| !opt_in(&a), |w| names_what(w, &a))
+}
+
 pub(super) fn matches(r: &Rule, a: &Ask) -> bool {
     r.decision == a.decision
         && (r.compartment == "*" || r.compartment == a.compartment)

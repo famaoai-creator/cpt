@@ -618,7 +618,7 @@ pub fn title(root: &Path, config: &Path, state: &Path, p: &Proposal) -> String {
                 None => format!("change {}'s label (narrows it){mark}", p.compartment),
             }
         }
-        What::Policy => format!("add to your policy ({})", config.join(crate::autonomy::POLICY_FILE).display()),
+        What::Policy => format!("add to your policy ({}){}", config.join(crate::autonomy::POLICY_FILE).display(), rules::framed(config, state, p)),
         What::Ext => format!(
             "{} the extension grant {} for {} and accept it (sha256 {}): yours alone, at the terminal",
             if before.as_deref().is_some_and(|b| !b.is_empty()) { "replace" } else { "write" },
