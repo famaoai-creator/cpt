@@ -13,6 +13,13 @@
     "schema": {
       "const": "cpt.guide/1"
     },
+    "lifecycle": {
+      "type":"object","required":["personal","until","today","phase"],
+      "properties":{
+        "personal":{"type":"boolean"},"until":{"type":["string","null"]},
+        "today":{"type":"string"},"phase":{"enum":["open","grace","ended","closing","closed"]}
+      }
+    },
     "stage": {
       "enum": [
         "root",

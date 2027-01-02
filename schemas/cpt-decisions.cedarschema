@@ -67,7 +67,7 @@ namespace Cpt {
     visited: Set<String>,
   };
 
-  action "accept", "rework", "dispatch", "share", "handover", "backup", "restore", "release", "dispose", "prune",
+  action "accept", "rework", "dispatch", "share", "agreement", "handover", "backup", "restore", "release", "dispose", "prune",
          "tools", "schedule", "new", "close", "secret-remove", "capture", "send", "act", "answer",
          "agenda", "knowledge", "label", "define", "record", "config", "unhold", "secret-set", "filter", "move",
          "decisions", "console", "external", "update", "publish", "memory", "rule"

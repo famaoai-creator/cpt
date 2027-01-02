@@ -447,3 +447,155 @@ fn compartment_request_rechecks_before_mutation_and_recovers_under_delegation() 
     assert_eq!(retry["works"], work["works"]);
     assert!(!t.root.join("accounting/inbox").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn steward_matches_requests_and_separates_link_and_monthly_authority() {
+    use serde_json::json;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let t = Tree::new();
+    let bin = planner();
+    t.labels(&[("common", ""), ("client-orchid", ""), ("accounting", "")]);
+    fs::create_dir_all(t.root.join("client-orchid/share")).unwrap();
+    tree::program(&t.base.join("bin/claude"), "#!/bin/sh\necho '2.1.0 (Claude Code)'\n");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("projects/workflow/schemas");
+    let mut request: Value = serde_json::from_str(include_str!("../projects/workflow/examples/steward.json")).unwrap();
+    let run = |r: &Value, args: &[&str], success: bool| {
+        schema::validate(&dir.join("cpt.compartment-steward-1.schema.json"), r);
+        let mut cmd = Command::new(&bin);
+        tree::without_cpt_env(&mut cmd);
+        let mut child = cmd
+            .current_dir(&t.root)
+            .env("HOME", &t.base)
+            .env("PATH", t.base.join("bin"))
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_STATE_DIR", &t.state)
+            .arg("--steward")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(r.to_string().as_bytes()).unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.success(), success, "{o:?}");
+        if o.stdout.is_empty() {
+            assert!(!success);
+            return Value::Null;
+        }
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        schema::validate(&dir.join("cpt.steward-plan-1.schema.json"), &v);
+        assert!(!v.to_string().contains("private-clause"));
+        v
+    };
+    for (text, reason) in [
+        ("C社の毎月の請求を停止してください", "review_schedule"),
+        ("Cancel monthly billing for C社", "review_schedule"),
+        ("C社の毎月の請求", "check_billing_file"),
+    ] {
+        let mut ambiguous = request.clone();
+        ambiguous["what"] = json!(text);
+        if reason == "check_billing_file" {
+            ambiguous["file"] = json!("contract.txt");
+        }
+        let result = run(&ambiguous, &[], true);
+        assert_eq!(result["actions"].as_array().unwrap().len(), 1);
+        assert_eq!(result["actions"][0]["next"], reason);
+        assert!(result["actions"][0].get("apply_sha256").is_none());
+    }
+    let mut fresh = request.clone();
+    fresh["clients"][0].as_object_mut().unwrap().remove("compartment");
+    let collision = run(&fresh, &[], true);
+    assert_eq!(collision["actions"][0]["next"], "confirm_compartment");
+    fresh["clients"][0]["boundary"]["owner"] = json!("new-client");
+    let create = run(&fresh, &[], true);
+    assert_eq!(create["actions"][2]["preview"]["action"], "create");
+    assert_eq!(create["actions"][2]["compartment"], "client-new-client");
+    assert!(!t.root.join("client-new-client").exists());
+    let mut reuse = request.clone();
+    reuse["clients"][0]["aliases"] = json!(["Project-Orchid"]);
+    reuse["clients"][0]["boundary"]["owner"] = json!("new-client");
+    fresh["clients"].as_array_mut().unwrap().push(reuse["clients"][0].clone());
+    assert_eq!(run(&fresh, &[], true)["actions"][0]["next"], "review_reuse");
+    let mut other = request.clone();
+    other["what"] = json!("ABC社との契約");
+    assert_eq!(run(&other, &[], true)["stage"], "need_client");
+    let mut second = request["clients"][0].clone();
+    second["compartment"] = json!("second");
+    other = request.clone();
+    other["clients"].as_array_mut().unwrap().push(second);
+    assert_eq!(run(&other, &[], true)["stage"], "choose_client");
+    let preview = run(&request, &[], true);
+    assert_eq!(preview["actions"][1]["preview"]["stage"], "input", "{preview}");
+    assert_eq!(preview["actions"][2]["preview"]["plan"]["task"]["task"], "solo-office");
+    t.write("contract.txt", "private-clause");
+    request["file"] = json!("contract.txt");
+    let preview = run(&request, &[], true);
+    assert_eq!(preview["actions"][1]["preview"]["plan"]["task"]["task"], "contract-review");
+    let link = &preview["actions"][3];
+    let apply = ["--apply", link["apply_sha256"].as_str().unwrap()];
+    assert!(run(&request, &apply, false).is_null());
+    let rule =
+        format!("owner='person:t'\n[[rule]]\ndecision='agreement'\ncompartment='client-orchid'\nwhat=[{}]\nmode='live'\n", link["preview"]["plan_sha256"]);
+    fs::write(t.config.join("autonomy.toml"), rule).unwrap();
+    let mut changed = request.clone();
+    changed["clients"][0]["reader"] = json!("second");
+    run(&changed, &apply, false);
+    assert!(!t.root.join(cpt::AGREEMENTS_FILE).exists());
+    assert_eq!(run(&request, &apply, true)["result"]["stage"], "linked");
+    run(&request, &apply, false);
+    assert!(!t.root.join("client-orchid/share/accounting").exists());
+    run(&request, &["--tick"], false);
+    request.as_object_mut().unwrap().remove("what");
+    request.as_object_mut().unwrap().remove("file");
+    run(&request, &["--tick"], false);
+    request["managed_root"] = json!(t.root);
+    let mut missing = request.clone();
+    missing["clients"][0]["compartment"] = json!("absent");
+    missing["clients"][0].as_object_mut().unwrap().remove("reader");
+    assert_eq!(run(&missing, &["--tick"], false)["stage"], "partial");
+    assert!(!t.root.join("absent").exists());
+    let route = t.root.join(cpt::AGREEMENTS_FILE);
+    let saved = fs::read_to_string(&route).unwrap();
+    fs::write(&route, saved.replace("backup = false", "backup = true")).unwrap();
+    assert_eq!(run(&request, &[], true)["actions"][2]["next"], "review_agreement");
+    fs::write(&route, saved).unwrap();
+    let partial = run(&request, &["--tick"], false);
+    assert_eq!(partial["stage"], "partial");
+    assert!(partial["actions"][1]["reason"].is_string());
+    let files: Value = serde_json::from_slice(&t.cpt("").args(["ext", "files"]).output().unwrap().stdout).unwrap();
+    let kit: Vec<_> = files["items"].as_array().unwrap().iter().filter_map(|i| i["file"].as_str()).filter(|n| n.starts_with("kits/solo-office/")).collect();
+    assert!(!kit.is_empty());
+    let grants = format!(
+        "owner='person:t'\n[[rule]]\ndecision='config'\nfiles={}\nmode='live'\n\
+        [[rule]]\ndecision='label'\ncompartment='client-orchid'\nwhat=['widen']\nmode='live'\n\
+        [[rule]]\ndecision='define'\ncompartment='client-orchid'\nmode='live'\n",
+        json!(kit)
+    );
+    // First client accepts the shared kit. The second must plan against that new state.
+    let grants = format!(
+        "{grants}[[rule]]\ndecision='label'\ncompartment='other'\nwhat=['widen']\nmode='live'\n\
+      [[rule]]\ndecision='define'\ncompartment='other'\nmode='live'\n"
+    );
+    fs::write(t.config.join("autonomy.toml"), grants).unwrap();
+    t.label("other", "other", "");
+    let mut roster = request.clone();
+    let mut profile = roster["clients"][0].clone();
+    profile["compartment"] = json!("other");
+    profile["boundary"]["owner"] = json!("other");
+    profile.as_object_mut().unwrap().remove("reader");
+    roster["clients"].as_array_mut().unwrap().push(profile);
+    for _ in 0..2 {
+        let tick = run(&roster, &["--tick"], true);
+        assert_eq!(tick["actions"][4]["result"]["compartment"], "other");
+        assert_eq!(tick["actions"][4]["result"]["works"][0]["work"], "w1");
+        assert_eq!(tick["actions"][2]["next"], "review_handoff");
+        assert_eq!(tick["actions"][1]["result"]["works"][0]["work"], "w1", "{tick}");
+    }
+    request["clients"][0]["until"] = json!("2020-01-01");
+    let expired = run(&request, &["--tick"], true);
+    assert_eq!(expired["actions"][0]["next"], "review_handover");
+    assert_eq!(expired["actions"].as_array().unwrap().len(), 1);
+}

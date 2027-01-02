@@ -41,6 +41,7 @@
             "type": "string"
           },
           "until": {},
+          "backup": {"type":["boolean","null"],"description":"Explicit owner consent or refusal. Null or absent is unspecified."},
           "in_force": {
             "type": "boolean"
           },

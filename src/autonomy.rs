@@ -74,6 +74,7 @@ pub const DELEGABLE: &[&str] = &[
     "rework",
     "dispatch",
     "share",
+    "agreement",
     "handover",
     "backup",
     "restore",
@@ -181,6 +182,7 @@ pub const WIDEN_DAYS_MAX: u32 = 90;
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
 pub const WITH_WHAT: &[&str] = &[
+    "agreement",
     "dispatch",
     "new",
     "unhold",

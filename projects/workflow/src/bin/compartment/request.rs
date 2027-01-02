@@ -76,10 +76,7 @@ fn resolve(r: &Request, existing: &[Value]) -> Result<String, Value> {
 }
 
 pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>) -> Result<Value, &'static str> {
-    cpt.require_operator("compartment request").map_err(|_| "run requests outside an agent session")?;
-    if ["CPT_EXTERNAL_GRANT", "CPT_EXTERNAL_GRANT_FILE", "CPT_EXTERNAL_GRANT_KEYRING"].iter().any(|key| std::env::var_os(key).is_some()) {
-        return Err("run requests outside a session or external grant");
-    }
+    operator(cpt)?;
     let mut r = decode(bytes)?;
     let base = read(cpt, &["guide"], "cpt.guide/1")?;
     let root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
@@ -157,7 +154,13 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>) -> Result<Va
         return Err("request or plan changed; preview again");
     }
     args.extend(["--apply", &core_pin]);
-    let result = cpt.call_bounded(&args, "cpt.do/1", 4 << 20).map_err(|_| "application failed; check autonomy and current Work before replanning")?;
+    // A live session owns its timeout. Bound non-interactive setup and intake.
+    let result = if r.run { cpt.call_bounded(&args, "cpt.do/1", 4 << 20) } else { cpt.call_within(&args, "cpt.do/1", 4 << 20, Duration::from_secs(90)) }
+        .map_err(|e| match e.kind.as_str() {
+            "timeout" => "application timed out; inspect setup and Work before retrying",
+            "people_only" => "not delegated; inspect autonomy rules and replan",
+            _ => "application failed; check autonomy and current Work before replanning",
+        })?;
     let v = result.value;
     if !result.held || v["stage"] != "started" || v["compartment"] != scope || v["works"].as_array().is_none_or(Vec::is_empty) {
         return Err("work start unconfirmed; inspect Work before retrying");
@@ -165,6 +168,13 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>) -> Result<Va
     Ok(json!({"schema":"cpt.compartment-decision/1","stage":"started","action":out["action"],"compartment":scope,"works":v["works"],"run":r.run}))
 }
 
+pub(super) fn operator(cpt: &Cpt) -> Result<(), &'static str> {
+    cpt.require_operator("compartment request").map_err(|_| "run requests outside an agent session")?;
+    if ["CPT_EXTERNAL_GRANT", "CPT_EXTERNAL_GRANT_FILE", "CPT_EXTERNAL_GRANT_KEYRING"].iter().any(|key| std::env::var_os(key).is_some()) {
+        return Err("run requests outside a session or external grant");
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

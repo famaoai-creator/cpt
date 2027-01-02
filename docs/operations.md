@@ -29,6 +29,8 @@ For stateful browser or GUI operations, check `scope_status.capabilities` and fo
 
 With a scoped external MCP connection, start with [`briefing`](changes/external-work-briefing.md) when listed. Use [search and compact views](changes/external-work-search-and-holds.md) to find a task by goal. When advertised, [all_terms](changes/work-search-improvement-loop.md) matches separated words. Check search_hint before choosing a row. A single visible result can be part of a larger set. The [attention order](changes/external-briefing-attention-order.md) puts delivered work awaiting review and stuck work before other active work. Follow `next_offset` with the same filters and order; use `order: "newest"` for the previous order. With a known id, go straight to `resume({"id":"w1","compact":true})` to check evidence and the next step. If an action returns `held`, stop and recheck after the hold is lifted. A delivered item still awaits independent review. For oversized responses, use the [recovery arguments](changes/external-work-detail-checks.md) to request a smaller page. Confirm the full goal before acting on a truncated preview. Use `scope_status` for connection diagnostics.
 
+For a trusted local client roster, see [client compartment management](../projects/workflow/README.md#顧客別の区画管理). The scheduled check opens monthly preparation Work only for enrolled, active compartments. Review [internal read routes](reference/autonomy.md#agreement-link) separately.
+
 ## Daily Checks
 
 | Question | First command | Reference |

@@ -23,6 +23,8 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+mod link;
+pub use link::Link;
 pub const AGREEMENTS_FILE: &str = ".cpt-agreements.toml";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -99,7 +101,11 @@ pub fn load(root: &Path) -> Result<Vec<Agreement>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
     };
-    let file: AgreementsFile = toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", p.display()))?;
+    parse(&text)
+}
+
+fn parse(text: &str) -> Result<Vec<Agreement>, String> {
+    let file: AgreementsFile = toml::from_str(text).map_err(|e| format!("invalid {AGREEMENTS_FILE}: {e}"))?;
     for a in &file.agreements {
         a.validate()?;
     }

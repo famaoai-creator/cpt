@@ -1,0 +1,14 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"cpt.agreement-link/1","x-owner":"core",
+  "type":"object","additionalProperties":false,
+  "required":["schema","stage","managed_root","id","owner","reader","until","path","backup","plan_sha256"],
+  "properties":{
+    "schema":{"const":"cpt.agreement-link/1"},
+    "stage":{"enum":["planned","linked"]},
+    "managed_root":{"type":"string"},
+    "id":{"type":"string"},"owner":{"type":"string"},"reader":{"type":"string"},
+    "until":{"type":"string","format":"date"},"path":{"type":"string","pattern":"^share/[a-z0-9_-]+$"},
+    "backup":{"const":false},"plan_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+  }
+}

@@ -315,6 +315,23 @@ sha256 = "…"                               # shasum -a 256 /opt/cpt/cpt-work-c
 
 要求は `after`（監査ログの行）だけです。答えは [cpt.work-corrections-read/1](schemas/cpt.work-corrections-read-1.schema.json) で、中身は `--corrections` と同じです。
 
+## 顧客別の区画管理
+
+[管理役の入力例](examples/steward.json) を管理ツリーの外の非公開ファイルにコピーし、実際の顧客別名、案件名、情報の分類、期限、読み手に置き換えます。下の構成診断と同じバイナリで実行します。
+
+```sh
+cpt-compartment-plan --steward < request.json
+cpt-compartment-plan --steward --apply <apply_sha256> < request.json
+cpt-compartment-plan --steward --tick < roster.json
+```
+
+- [入力](schemas/cpt.compartment-steward-1.schema.json) は 512 KiB、顧客は16件、各顧客の別名は16件までです。`clients` は運用者が管理する設定です。依頼文を入れるのは `what` だけです。引数に渡るので秘密は含めず、資料は運用者が確認した `file` に指定します。外部 MCP の Grant から管理操作はできません。
+- 顧客・案件の別名を文中で照合します。英字の大小は区別しません。候補なしは `need_client`、複数なら `choose_client` で止まります。名前を省いたときは `client-<owner>` を提案します。既存名と重なれば `confirm_compartment`、同じ分類の既存候補があれば `review_reuse` を確認し、設定に区画名を明記してください。
+- 「C社との契約確認と毎月の請求」では契約書の確認と当月の請求準備を別々に計画します。契約書が未指定なら `input` で資料を求めます。請求準備は `monthly: true` の場合だけです。停止・変更を示す語句があるときは `review_schedule` で止まり、設定は変更されません。添付資料を伴う月次請求だけの依頼は `check_billing_file` で止まります。資料の処理は別の依頼に分けてください。通常の仕事は CPT の仕事一覧から選びます。解釈は別名と語句によるため [結果](schemas/cpt.steward-plan-1.schema.json) の仕事・区画・送信先を確認してください。
+- `actions` の希望する行の `apply_sha256` で1件だけ適用します。入力や計画が変わると再確認が必要です。区画の新設後に再計画すると、既存の `reader` との[読み取り許可](../../docs/reference/autonomy.md#agreement-link)も検討できます。別の契約があるときは方向・期限・範囲を確認してください。ID が重複した契約や、バックアップの禁止を明示していない契約では `review_agreement` を返します。実際の共有には下の成果物引き渡しを使います。
+- 定期点検用の `roster.json` では `what` と `file` を取り除き、`managed_root` に `cpt guide` の同名の絶対パスを指定します。まず `--steward` だけで確認します。未完了数、未使用候補、統合候補、期限30日前からの見直し、期限後の引き継ぎ・終了候補を表示します。顧客期限はラベルの期限を延ばしません。終了・統合・削除は自動実行しません。
+- 定期実行には運用者のタイマーから管理ルートで上の `--tick` を呼びます。登録済みの有効な区画だけに、UTC の年月で同一内容となる `solo-office` の請求準備 Work を作ります。既存の委任判定を通り、同月内の再実行は同じ Work に戻ります。AI 起動、送信、決済、読み取り許可の追加は行いません。`partial` は終了コード1です。登録した区画が見つからない場合も `partial` を返します。月次処理の失敗時は `check_monthly` の `reason` を確認します。AI を起動しない依頼の適用は90秒で打ち切ります。既に適用された操作がある場合は、区画ごとの結果と現状を確認し、必要な設定を直して再実行します。定期処理を止めるには `monthly` を false にするかタイマーを止めます。
+
 ## 依頼から区画を選ぶ
 
 運用者または委任を受けたプログラムは、管理ツリーで [依頼例](examples/request.json) を使って計画できます。下の構成診断と同じバイナリを使います。通常の `cpt do` と外部 MCP の動作は変わりません。

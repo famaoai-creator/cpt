@@ -1,0 +1,14 @@
+{
+  "schema": "cpt.compartment-steward/1",
+  "what": "C社との契約確認と毎月の請求をお願い",
+  "clients": [
+    {
+      "aliases": ["C社", "Orchid案件"],
+      "boundary": {"owner":"orchid", "access":"team", "retention":"contract"},
+      "compartment": "client-orchid",
+      "until": "2099-12-31",
+      "reader": "accounting",
+      "monthly": true
+    }
+  ]
+}
