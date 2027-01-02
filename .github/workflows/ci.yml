@@ -131,6 +131,7 @@ jobs:
         run: |
           cargo build --locked -p cpt --bin cpt
           CPT_BIN="$PWD/target/debug/cpt" XDG_STATE_HOME="$RUNNER_TEMP/cpt-ai" python3 -B -m unittest discover -s projects/cpt-ai/tests
+          CPT_BIN="$PWD/target/debug/cpt" python3 -B -m unittest discover -s projects/attention/tests -v
 
       - name: Check shared queue and audit concurrency
         if: runner.os == 'Linux'

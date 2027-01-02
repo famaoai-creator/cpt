@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CPT external attention projection",
+  "type": "object",
+  "required": ["schema", "coverage", "checked_sources", "unavailable_sources", "truncated_sources", "more_cards", "cards", "note"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "cpt.attention/1"},
+    "coverage": {"enum": ["complete", "partial", "unavailable"]},
+    "checked_sources": {"type": "array", "maxItems": 16, "items": {
+      "type": "object", "required": ["source", "compartment", "cards_found"], "additionalProperties": false,
+      "properties": {
+        "source": {"type": "string"},
+        "compartment": {"type": "string"},
+        "cards_found": {"type": "integer", "minimum": 0}
+      }
+    }},
+    "unavailable_sources": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+    "truncated_sources": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+    "more_cards": {"type": "boolean"},
+    "cards": {"type": "array", "maxItems": 30, "items": {"$ref": "#/$defs/card"}},
+    "note": {"type": "string"}
+  },
+  "$defs": {
+    "ref": {
+      "type": "object",
+      "required": ["source", "compartment", "binding", "kind", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type": "string", "maxLength": 40},
+        "compartment": {"type": "string"},
+        "binding": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "kind": {"enum": ["work", "question", "loop"]},
+        "id": {"type": "string", "maxLength": 128}
+      }
+    },
+    "card": {
+      "type": "object",
+      "required": ["ref", "category", "reason", "held"],
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"$ref": "#/$defs/ref"},
+        "category": {"enum": ["decision", "stalled", "inspect", "blocked"]},
+        "reason": {"type": "string"},
+        "title": {"type": "string"},
+        "standing": {"enum": ["open", "due", "stuck", "delivered"]},
+        "held": {"type": "boolean"},
+        "blocked": {"type": "boolean"},
+        "next": {"const": "attention_resume"},
+        "question": {"$ref": "#/$defs/ref"},
+        "work": {"$ref": "#/$defs/ref"},
+        "since": {"type": ["integer", "null"]},
+        "text_withheld": {"const": true}
+      }
+    }
+  }
+}
