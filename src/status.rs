@@ -79,6 +79,28 @@ fn of_machine(config: Option<&Path>, state: Option<&Path>, now: i64, out: &mut V
         }
         Err(e) => unwell("extensions", e, "cpt ext status"),
     });
+    out.push(match crate::autonomy::accepted::preview(config, state) {
+        Ok(s) if !s.accepted => unwell(
+            "policy",
+            format!(
+                "the rules ({} or {}) were changed outside cpt: what the change allows is not in force",
+                crate::autonomy::POLICY_FILE,
+                crate::autonomy::CEDAR_FILE
+            ),
+            "cpt autonomy changes",
+        ),
+        Ok(s) => well(
+            "policy",
+            match (s.by.as_deref(), s.at) {
+                (Some(crate::autonomy::accepted::FIRST_USE), Some(at)) => {
+                    format!("the rules are as cpt first saw them ({at}); you have not accepted them yourself yet (cpt autonomy accept)")
+                }
+                (Some(_), _) => "the rules are as you accepted them".into(),
+                (None, _) => "nothing is recorded of the rules yet: they are taken as they are when cpt first uses them".into(),
+            },
+        ),
+        Err(e) => unwell("policy", e, "cpt autonomy changes"),
+    });
     match crate::loops::read(config) {
         Err(e) => out.push(unwell("loops", e, "cpt loop list")),
         Ok(loops) => {

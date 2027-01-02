@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.autonomy-changes/1",
+  "title": "cpt autonomy changes result",
+  "description": "What of the rules (autonomy.toml, autonomy.cedar) differs from the policy the person accepted. What it allows more than the accepted one is not in force.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "accepted",
+    "fingerprint",
+    "items",
+    "more",
+    "reordered",
+    "rules_added",
+    "rules_removed",
+    "cedar"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.autonomy-changes/1"
+    },
+    "accepted": {
+      "type": "boolean",
+      "description": "Whether the policy is as it was accepted: nothing differs."
+    },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Of autonomy.toml and autonomy.cedar as shown: cpt autonomy accept --shown takes it."
+    },
+    "next": {
+      "type": "string",
+      "description": "The command that accepts exactly what is shown."
+    },
+    "by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Who accepted the policy last: a person, a rule that wrote a shadow rule, or \"first use\" (taken as it was when cpt first recorded anything of it)."
+    },
+    "at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "description": "What differs in autonomy.toml, as cpt ext changes tells it: a rule that changed is one that went and one that came.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "path",
+          "was",
+          "now"
+        ],
+        "properties": {
+          "path": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "was": true,
+          "now": true
+        }
+      }
+    },
+    "more": {
+      "type": "integer",
+      "description": "Items not told."
+    },
+    "reordered": {
+      "type": "boolean",
+      "description": "The rules both have are in another order: the first rule that takes a request answers for it."
+    },
+    "rules_added": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The ids of rules only the policy as it is now has."
+    },
+    "rules_removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The ids of rules only the accepted policy has."
+    },
+    "cedar": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "autonomy.cedar as it was accepted and as it is now, where it differs; null where it does not.",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "was": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "now": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

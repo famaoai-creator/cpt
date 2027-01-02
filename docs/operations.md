@@ -51,6 +51,7 @@ With a scoped external MCP connection, start with [`briefing`](changes/external-
 |---|---|---|
 | `config`, `state` | cpt's two folders are known, and are folders if they exist | set `CPT_CONFIG_DIR` / `CPT_STATE_DIR` (or `HOME`) |
 | `extensions` | the operator's files are as the person accepted them | `cpt ext status`, `cpt ext changes` (what changed, item by item), then `cpt ext accept` |
+| `policy` | the rules (`autonomy.toml`, `autonomy.cedar`) are as the person accepted them; what a change made outside cpt allows is not in force | `cpt autonomy changes`, then `cpt autonomy accept` |
 | `loops` | no loop of `loops.toml` is stalled, and each loop's record reads | `cpt loop status` |
 | `loop-watch` | the watch that tells a stalled loop is installed and runs | `cpt loop watch schedule install` |
 | `tree` | the folder is in a managed tree (the items below need one) | `cd` into the tree |

@@ -114,6 +114,17 @@ pub fn changes(root: Option<&Path>, config: &Path, state: &Path) -> Result<Value
     Ok(json!({ "accepted": items.is_empty(), "fingerprint": digest(&now), "items": items }))
 }
 
+/// The differences between two texts of the operator's file `file` as `cpt ext changes` tells
+/// them, and how many more there are.
+pub(crate) fn between(file: &str, was: &str, now: &str) -> (Vec<Value>, usize) {
+    let of = |text: &str| parse(file, text).unwrap_or(Value::Null);
+    let mut found = Vec::new();
+    differences(&of(was), &of(now), &mut Vec::new(), &mut found);
+    let more = found.len().saturating_sub(MAX_ITEMS);
+    found.truncate(MAX_ITEMS);
+    (found, more)
+}
+
 fn parse(file: &str, text: &str) -> Option<Value> {
     if file.ends_with(".json") {
         return serde_json::from_str(text).ok();

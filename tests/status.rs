@@ -54,7 +54,7 @@ fn a_tree_that_is_well_says_so_and_asking_changes_nothing() {
     assert_eq!(v["ok"], true);
     assert_eq!(v["root"], json!(t.root));
     let names: Vec<&str> = v["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["config", "state", "extensions", "loops", "loop-watch", "tree", "labels", "audit", "index", "intake", "backups"]);
+    assert_eq!(names, ["config", "state", "extensions", "policy", "loops", "loop-watch", "tree", "labels", "audit", "index", "intake", "backups"]);
     assert!(v["items"].as_array().unwrap().iter().all(|i| i["ok"] == true && i["next"].is_null()), "{v}");
     assert_eq!(item(&v, "index")["reason"], "holds all 1 line(s) of the log");
     assert_eq!(snapshot(&t.base), before, "no file is made, written or touched");

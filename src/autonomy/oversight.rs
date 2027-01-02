@@ -30,7 +30,7 @@ pub fn check(root: &Path, state: &Path, p: &Policy, n: u64, agree: bool, note: &
     (d.agreed, d.checked_by, d.note) = (Some(agree), Some(by.into()), Some(note.chars().take(1000).collect()));
     let (rule, subject) = (d.rule.clone(), d.subject.clone());
     let wrong = l.iter().filter(|d| d.rule == rule && d.sampled && d.agreed == Some(false)).count() as u32;
-    let scope = (!agree && wrong >= p.breaker.disagreements()).then(|| format!("rule:{rule}"));
+    let scope = (!agree && wrong >= super::accepted::breaker(state, p)?.disagreements()).then(|| format!("rule:{rule}"));
     if let Some(scope) = &scope {
         hold_locked(root, state, scope, &format!("breaker: the person disagreed with sampled decision {n}"), "breaker")?;
     }
@@ -67,7 +67,7 @@ fn failures_in_a_row(root: &Path, state: &Path, p: &Policy, key: &str, kind: &st
     };
     let n = if ok { 0 } else { m.get(&key).copied().unwrap_or(0) + 1 };
     let mut set = None;
-    if n > 0 && n >= p.breaker.failures() {
+    if n > 0 && n >= super::accepted::breaker(state, p)?.failures() {
         let scope = if kind == "recipe" { format!("recipe:{key}") } else { key.clone() };
         if hold_locked(root, state, &scope, &format!("breaker: {n} {what} in a row"), "breaker")? {
             set = Some(scope);

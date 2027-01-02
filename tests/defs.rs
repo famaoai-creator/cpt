@@ -35,7 +35,7 @@ impl T {
         fs::write(p, text).unwrap();
     }
     fn policy(&self, rules: &str) {
-        self.w(&self.config.join("autonomy.toml"), &format!("owner = \"P\"\n{rules}"));
+        tree::policy(&self.config, &self.state, &format!("owner = \"P\"\n{rules}"));
     }
     /// A definition file the person or a program holds outside the tree.
     fn file(&self, name: &str, text: &str) -> String {

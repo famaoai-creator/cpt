@@ -2,7 +2,7 @@
 //! answer remembered).
 
 use super::{policy_text, policy_with, proposal_lock, sha};
-use crate::autonomy::{Effective, Mode, Policy};
+use crate::autonomy::{accepted, Effective, Mode, Policy};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -50,9 +50,11 @@ pub fn write_rule(root: &Path, config: &Path, state: &Path, rule: &crate::autono
     let record = json!({ "tool":"cpt autonomy", "access":"autonomy", "allowed":true,
             "before_sha256":sha(&before), "sha256":sha(&after), "rule":id, "mode": mode, "by":by });
     crate::frame::rules::taken::writing(state, &before)?;
+    let accepting = accepted::writing(Some(root), config, state, &before)?;
     commit_rule(&config.join(crate::autonomy::POLICY_FILE), &before, &after, record, |event| crate::audit::append(root, event).map(|_| ()))?;
     crate::frame::rules::taken::wrote(state, &after);
-    Ok(json!({ "rule": id, "mode": mode, "kept_in_shadow_by": if live { kept_in_shadow(&policy, &id) } else { None } }))
+    accepted::wrote(state, &accepting, &after, by);
+    Ok(json!({ "rule": id, "mode": mode, "kept_in_shadow_by": if live { accepting.waits().or_else(|| kept_in_shadow(&policy, &id)) } else { None } }))
 }
 
 /// Set the mode of rule `id` of `autonomy.toml` (`cpt autonomy mode`, the person's): the one
@@ -125,8 +127,10 @@ fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<
             }
             let path = config.join(POLICY_FILE);
             crate::frame::rules::taken::writing(state, &before)?;
+            let accepting = accepted::writing(Some(root), config, state, &before)?;
             cpt_client::files::replace(&path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
             crate::frame::rules::taken::wrote(state, &after);
+            accepted::wrote(state, &accepting, &after, by);
             let mut event = json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true, "before_sha256": sha(&before),
                                     "sha256": sha(&after), "rule": new.as_deref().unwrap_or(id), "was": id, "by": by });
             let answer = match &new {
@@ -137,7 +141,7 @@ fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<
                 Some(new) => {
                     event["mode"] = json!(word);
                     // Something may keep it from deciding still: say so, not that it decides now.
-                    let kept = if mode == Some(Mode::Live) { kept_in_shadow(&policy, new) } else { None };
+                    let kept = if mode == Some(Mode::Live) { accepting.waits().or_else(|| kept_in_shadow(&policy, new)) } else { None };
                     json!({ "rule": new, "was": id, "mode": word, "changed": true, "kept_in_shadow_by": kept })
                 }
             };
@@ -341,8 +345,10 @@ pub fn save_shadow(
     let event = json!({ "tool":"cpt autonomy", "access":"autonomy", "allowed":true, "before_sha256":sha(&before_text), "sha256":sha(&after),
         "rule":ids.join(", "), "mode":"shadow", "by":rule_by, "proposed_by":by });
     crate::frame::rules::taken::writing(state, &before_text)?;
+    let accepting = accepted::writing(Some(root), config, state, &before_text)?;
     commit_rule(&config.join(POLICY_FILE), &before_text, &after, event, |event| crate::audit::append(root, event).map(|_| ()))?;
     crate::frame::rules::taken::wrote(state, &after);
+    accepted::wrote(state, &accepting, &after, &rule_by);
     let behind = |id: &String| with.rules.iter().position(|r| r.id == *id).and_then(|at| before(&with, at).next().map(|r| r.id.clone()));
     Ok(Ok(ids.iter().map(|id| Saved { id: id.clone(), behind: behind(id) }).collect()))
 }

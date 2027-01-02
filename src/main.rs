@@ -384,6 +384,10 @@ Outside sessions (sessions cannot grant themselves authority):
                                            breaker, which holds the rule)
   cpt autonomy mode <rule> live|shadow     let a rule decide (after its shadow agreed with you), or put it
                                            back to only recording; its id changes, its record starts anew
+  cpt autonomy changes                     what of the rules was changed outside cpt since you accepted them
+  cpt autonomy accept [--shown <fingerprint>]
+                                           take the rules as they are now: what a change made outside cpt
+                                           allows is in force only then  [person]
   cpt autonomy remove <rule>               take a rule out of autonomy.toml
   cpt agreement dispose <id>               delete what an ended agreement left (files, memory, records)
   cpt audit prune --before <date> [<dir>]  remove sealed segments of the audit log older than the date
@@ -1831,6 +1835,13 @@ fn files_accepted(root: Option<&Path>, config: &Path, state: &Path, env_session:
                 "the operator's files changed since you accepted them ({}): nothing runs on its own until you run cpt ext accept",
                 what.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ")
             ),
+        );
+    }
+    // The rules stand apart: a change of them stops nothing, and gives nothing either.
+    if !cpt::autonomy::accepted::standing(root, config, state)?.accepted {
+        cpt::diag::warn(
+            "policy.changed",
+            "the rules (autonomy.toml, autonomy.cedar) were changed outside cpt: what the change allows is not in force until you look (cpt autonomy changes) and run cpt autonomy accept",
         );
     }
     Ok(accepted)

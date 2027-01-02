@@ -104,7 +104,7 @@ impl Agent for Fake {
 
 impl T {
     fn policy(&self, text: &str) -> Policy {
-        fs::write(self.config.join(autonomy::POLICY_FILE), text).unwrap();
+        tree::policy(&self.config, &self.state, text);
         autonomy::load(&self.config).unwrap()
     }
     fn drop_doc(&self, name: &str) {

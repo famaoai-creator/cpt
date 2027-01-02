@@ -194,7 +194,9 @@ pub enum Considered {
 /// Whether a rule decides `a` now (holds, hours, counts, shadow), recording nothing: the
 /// facts [`gather`] reads, decided by [`kernel::decide`](super::kernel::decide).
 pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considered, String> {
-    super::kernel::decide(p, a, &gather(state)?, now)
+    let facts = gather(state)?;
+    let given = super::kernel::decide(p, a, &facts, now)?;
+    Ok(super::accepted::limit(state, p, a, &facts, now, given))
 }
 
 /// Read what a decision depends on, in the order `consider` always read it: the ledger
@@ -217,6 +219,10 @@ pub fn still_stands(state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i64) -> R
 
 /// Record a rule's decision on `a` (after its keys, if it has any, said OK).
 pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i64) -> Result<Outcome, String> {
+    // From the first decision recorded on, a change of the policy made outside cpt shows.
+    if let Some(config) = &p.config_dir {
+        super::accepted::standing(Some(root), config, state)?;
+    }
     let _l = lock(state)?;
     let mut l = ledger(state)?;
     let mut mode = r.mode;
@@ -336,6 +342,9 @@ pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<S
     }
     if e.rule.mode != Mode::Live || e.shadowed_by.is_some() {
         return Ok(Some(format!("rule {rule} is no longer live")));
+    }
+    if let Some(why) = super::accepted::gone(state, p, rule)? {
+        return Ok(Some(why));
     }
     if let Some(why) = not_after_rule_accept(e, a) {
         return Ok(Some(why));

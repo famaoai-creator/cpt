@@ -431,7 +431,7 @@ enable_dialog = true
 [cpt]
 scopes = ["operator"]
 
-# 2) <config>/autonomy.toml に追記する Outer Loop 向け委任ルール
+# 2) <config>/autonomy.toml に追記する Outer Loop 向け委任ルール（追記後に端末で `cpt autonomy accept`）
 [[rule]]
 decision = "schedule"
 compartment = "*"

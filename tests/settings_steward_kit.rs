@@ -302,7 +302,7 @@ fn a_narrowing_the_persons_rule_takes_is_made_at_once_and_counted_apart_from_the
     assert_eq!(t.run_with(&["--frame"]).0, Some(0));
     assert!(t.cpt("", &["queue", "answer", t.queue()[0]["id"].as_str().unwrap(), "apply"]).0);
     let rule = "owner = \"t\"\n[[rule]]\ndecision = \"label\"\ncompartment = \"company-a\"\nwhat = [\"frame-narrow\"]\nmode = \"live\"\n";
-    fs::write(t.t.config.join("autonomy.toml"), rule).unwrap();
+    tree::policy(&t.t.config, &t.t.state, rule);
 
     let less = json!({ "schema": "cpt.settings-request/1", "item": "allow", "op": "remove", "value": ["claude"], "why": "not used" });
     let (less, more) = (t.request("less", &less), t.request("more", &add(&["codex"])));

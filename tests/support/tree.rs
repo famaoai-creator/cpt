@@ -126,6 +126,13 @@ pub fn w(p: &Path, text: &str) {
     fs::write(p, text).unwrap();
 }
 
+/// The policy `text`, as the person wrote and accepted it (`cpt autonomy accept`): a change to
+/// `autonomy.toml` made any other way gives nothing. One that does not load is only written.
+pub fn policy(config: &Path, state: &Path, text: &str) {
+    write(config, cpt::autonomy::POLICY_FILE, text);
+    let _ = cpt::autonomy::accepted::accept(None, config, state, None, "person:test");
+}
+
 /// A program at `p` (a script: `#!/bin/sh` and the rest), runnable: a stand-in for a tool.
 /// Written the way cpt writes a program it runs next (`cpt_client::pinned::write_program`),
 /// so that a test started on another thread cannot leave it busy; one written before at `p`

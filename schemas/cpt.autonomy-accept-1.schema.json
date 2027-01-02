@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.autonomy-accept/1",
+  "title": "cpt autonomy accept result",
+  "description": "The person took the rules as they are now.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "accepted",
+    "sha256",
+    "by",
+    "was"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.autonomy-accept/1"
+    },
+    "accepted": {
+      "type": "boolean"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Of the policy accepted."
+    },
+    "by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Who accepted the policy last: a person, a rule that wrote a shadow rule, or \"first use\" (taken as it was when cpt first recorded anything of it)."
+    },
+    "at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "was": {
+      "type": "object",
+      "description": "What differed before, as cpt.autonomy-changes/1 tells it."
+    }
+  }
+}

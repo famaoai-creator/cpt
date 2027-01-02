@@ -19,7 +19,7 @@ checked: 2027-01-01
 | キットの fetch と install を規則の判断に乗せるか | どちらも任せる判断を通らず、セッションの外のプログラムなら動かせる（フィルタの印が付いたものの fetch は人だけ）。どこまで任せるかを決める | [記録](notes/kit-sharing-concept.md) の6 |
 | バックアップの世代の場所を節約する | 構想にあるハードリンクは未実装で、世代ごとにすべて写す。要るかどうかを決める | [記録](notes/compartment-backup-restore-concept.md) の1 |
 | 6-3（C4）合意の読み取りの、確認と読み取りの隙間 | フックが許可してからツールが読むまでに内容が変わり得る（5手の反例）。検査したバイトを直接渡す方式と、管理外の読み取りを防ぐ統合を検討する。 | [handoff](notes/formal-handoff.md)、[boundaries](../formal/boundaries/README.md) |
-| 8-2（A3）起動元との関係を失ったプロセス | 変数を消し、親プロセスの鎖からも外れて端末を持つプロセスは、人と区別できない。OS ごとの隔離と実行権限の分離を検討する。 | [handoff](notes/formal-handoff.md)、[autonomy](../formal/autonomy/README.md) |
+| 8-2（A3）起動元との関係を失ったプロセス | 変数を消し、親プロセスの鎖からも外れて端末を持つプロセスは、人と区別できない。同じ理由で、[規則の受け入れの記録](decisions/policy-in-force-as-accepted.md)を書き換えるプロセスも止められない。OS ごとの隔離と実行権限の分離を検討する。 | [handoff](notes/formal-handoff.md)、[autonomy](../formal/autonomy/README.md) |
 | 秘密の保管庫とツリーの結び付け | 囲いの外で、自分で書いた監査ログの別ツリーを cpt に読ませるプロセスは、起動を名乗れる。保管庫に cpt 自身の秘密を置くかを決める。 | [connections](../reference/connections.md)、[変更記録](../changes/bridge-caller-proof.md) |
 | URL から取った内容を外の engine に渡すか | 今は組み込みの engine だけで読む。渡してよいかを決める。 | [document](notes/document-media-port-plan.md) |
 
