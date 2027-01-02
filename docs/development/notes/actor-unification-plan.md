@@ -5,7 +5,7 @@ checked: 2027-01-02
 ---
 # 「人だけ」をなくし、アクターの権限で決める
 
-> 計画の記録です。仕様ではありません。段階 0 と 1（判定者の名前の読み書きを一つの型にまとめる）と、段階 4 のうち、確認と選択の質問と、本人指定の質問まで実装済みで、ほかの項目と規則はまだありません。今の仕様は [判断の委任と統制](../../reference/autonomy.md) と [コアモデル](../../core-model.md#委任の境界) にあります。
+> 計画の記録です。仕様ではありません。段階 0 と 1（判定者の名前の読み書きを一つの型にまとめる）と、段階 4（名指しした規則に任せる）まで実装済みで、ほかの段階はまだありません。今の仕様は [判断の委任と統制](../../reference/autonomy.md) と [コアモデル](../../core-model.md#委任の境界) にあります。
 
 ## 結論
 
@@ -179,11 +179,11 @@ checked: 2027-01-02
 | `needs = "operator"`（今の `person_only`）の質問（実装済み） | `answer` で `what = ["reserved"]`。拡張と区画の名指しと、質問した側とは別に起動した鍵が必須。他の区画の情報を含む質問と `decides` の質問は対象外のまま。`solo-office` は、端末からの答えだけを振込の承認とみなす（[仕様](../../reference/queue.md#reserved)） |
 | Scout の `reserved` の案（今の `person_only`、実装済み） | `dispatch` で `what = ["scout:reserved"]`。区画の名指しと、案を出した役割とは別の鍵が必須。鍵は案の文と記録を読む（[仕様](../../reference/work.md#scout-reserved)） |
 | フィルタの印が付いたもの（実装済み） | `filter` で `what = ["flag:<種類>"]`。秘密の種類は書けない。尋ねた後に新しく見つかったものがあれば通さない（[仕様](../../reference/records.md#filter-flag)） |
-| `from = "operator"` の事実 | 新しい操作として足す。記録は `operator` と区別し、終わりの状態へ向かう辺だけに使える。「主張だけでは進めない」という[決定](../decisions/matter-facts-declare-their-source.md)は変えない |
-| `rule_accepted` | 予定を受け入れたアクターの権限で書く。今の意味は変えない |
+| `from = "operator"` の事実（今の `person`、実装済み） | `move` で `what = ["fact:<工程>/<事実>"]`。区画の名指しが必須。記録は `delegated` として人の記録と区別し、終わりの状態へ向かう辺だけに使える（[仕様](../../reference/process.md#fact-by-rule)）。「主張だけでは進めない」という[決定](../decisions/matter-facts-declare-their-source.md)は変えない |
+| `rule_accepted`（変更なし） | 予定を受け入れたアクターの権限で決める。段階 1 で `cpt_core::actor` を通すようになり、意味は変えないので、足すものは無い |
 
 - `answer` の `what` は `choice` と `reserved` だけを受け付ける。`dispatch` の規則の `what` は `scout:reserved` だけを受け付ける。判断の側の `what` には行き先の区画名が入り、`reserved` は区画名にもなるので、区画名に使えない `:` を入れて分けた。
-- **確認**：確認、選択、本人指定は A15 のモデルに足した（`decides` 付きの質問は今も規則の対象外なので、`answer_decides` は変えていない）。Scout は `scout_take_once` に足し、「名指しの無い規則では採れない」「案を出した役割は自分の案を認められない」「断った鍵に聞き直さない」を検査する。フィルタの印は `filter_rule_pass` で、規則が通すものはすべて名指しされていることを検査する。
+- **確認**：確認、選択、本人指定は A15 のモデルに足した（`decides` 付きの質問は今も規則の対象外なので、`answer_decides` は変えていない）。Scout は `scout_take_once` に足し、「名指しの無い規則では採れない」「案を出した役割は自分の案を認められない」「断った鍵に聞き直さない」を検査する。フィルタの印は `filter_rule_pass` で、規則が通すものはすべて名指しされていることを検査する。人の事実は `delegated_fact` で、案件を途中の状態へ動かさないことを検査する。
 
 ### 段階 5　「人の判断が正解」をやめる
 

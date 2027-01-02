@@ -13,7 +13,8 @@
 //! * each `[[require]]` holds: every path from `start` to its state passes the states it
 //!   names;
 //! * a fact anyone may record (`from = "any"`, asserted) leads only to a final state: it
-//!   can stop a matter, never move it towards an effect.
+//!   can stop a matter, never move it towards an effect. So is a person's fact that a rule
+//!   let a program record (see [`crate::matter::takes`]).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -236,7 +237,7 @@ impl ActEnd {
 #[serde(deny_unknown_fields)]
 pub struct FactDecl {
     /// `source:<id>` (a pinned program cpt runs: observed or computed), `person` (a person
-    /// at a terminal), or `any` (asserted: any program outside sessions).
+    /// at a terminal, or a program a `move` rule names it for, which may only end a matter), or `any` (asserted: any program outside sessions).
     pub from: String,
 }
 

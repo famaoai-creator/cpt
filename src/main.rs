@@ -162,7 +162,8 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            was (its matter goes on; --values: what the answer would have
                                            carried)  [person, or a live act rule with what = [\"made\"|\"not-made\"]]
   cpt fact record <c>/<id> --name <fact> --value <json>
-                                           a fact declared from = person (at a terminal) or any
+                                           a fact declared from = any, or from = person  [person, or a live
+                                           move rule with what = [\"fact:<process>/<fact>\"]]
 
 Knowledge (each compartment's knowledge/ folder; common/knowledge/ is read by every compartment):
   cpt knowledge [list] | promote <compartment> <note|skills/<name>> [--as <name>]

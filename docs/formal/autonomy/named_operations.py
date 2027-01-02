@@ -40,6 +40,8 @@ NAMED = [
     ("answer", "reserved"),  # an answer kept for the operator
     ("dispatch", "scout:reserved"),  # work about rights, rules or checks
 ]
+# A kind of operation, of any number: one for each person's fact (src/matter/facts.rs).
+KINDS = [("move", "fact:fix-issue/approved")]
 # Decisions whose every operation must be named: the whole of it is such.
 WHOLE = [("update", "cpt"), ("publish", "company"), ("filter", "pii")]
 ORDINARY = "ordinary"
@@ -55,7 +57,7 @@ def takes(listed, entry, op):
 def rows(unlisted=()):
     """(decision, entry, operation, taken)"""
     out = []
-    for decision, op in NAMED + WHOLE:
+    for decision, op in NAMED + KINDS + WHOLE:
         whole = (decision, op) in WHOLE
         for entry in (None, "*", op[:1] + "*", op[:-1] + "*", op + "*", op, ORDINARY):
             listed = (decision, op) not in unlisted
@@ -78,6 +80,6 @@ if __name__ == "__main__":
         sys.exit(0)
     assert len(set(NAMED)) == len(NAMED)
     assert broken(table) is None, broken(table)
-    for one in NAMED:
+    for one in NAMED + KINDS:
         assert broken(rows([one])), one
     print(f"{len(NAMED)} named operations, {len(table)} cases; each one left out of the list is found")

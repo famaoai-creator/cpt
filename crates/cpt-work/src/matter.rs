@@ -14,6 +14,11 @@ pub enum Status {
     Abandoned,
 }
 
+/// A fact any program may record ([`crate::process::From::Any`]).
+pub const ASSERTED: &str = "asserted";
+/// A person's fact that a program recorded because a rule names it.
+pub const DELEGATED: &str = "delegated";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FactRec {
     pub id: String,
@@ -296,6 +301,13 @@ pub fn matches(m: &Matter, is: &BTreeMap<String, Value>, value: &Map<String, Val
     })
 }
 
+/// Whether the fact passes the edge: its name and values, and, when nobody but the program that
+/// recorded it stands for it ([`ASSERTED`], [`DELEGATED`]), only an edge that ends the matter.
+pub fn takes(p: &Process, m: &Matter, e: &Edge, f: &FactRec) -> bool {
+    let claimed = f.level == ASSERTED || f.level == DELEGATED;
+    e.cause.fact.as_deref() == Some(f.name.as_str()) && matches(m, &e.cause.is, &f.value) && (!claimed || p.is_final(&e.to))
+}
+
 /// An edge (its index and itself), the key of the cause that passes it, and the fact's
 /// value when the cause is a fact.
 pub type Passing<'a> = (usize, &'a Edge, String, Option<Map<String, Value>>);
@@ -350,10 +362,9 @@ pub fn cause_for<'a, C>(
                 }
             }
             Kind::Fact => {
-                let name = e.cause.fact.as_deref()?;
-                for f in m.facts.iter().filter(|f| f.seq > m.entered_seq && f.name == name) {
+                for f in m.facts.iter().filter(|f| f.seq > m.entered_seq && takes(p, m, e, f)) {
                     let key = format!("fact:{}", f.id);
-                    if !m.used.contains(&key) && matches(m, &e.cause.is, &f.value) {
+                    if !m.used.contains(&key) {
                         return Some((i, e, key, Some(f.value.clone())));
                     }
                 }
@@ -380,9 +391,7 @@ pub fn would_pass(p: &Process, m: &Matter, from: &str, to: &str, cause: &str, mu
                 let end = rest.rsplit(':').next()?;
                 e.cause.work.is_some_and(|w| format!("{w:?}").eq_ignore_ascii_case(end))
             }
-            "fact" => {
-                m.facts.iter().find(|f| f.id == rest).is_some_and(|f| e.cause.fact.as_deref() == Some(f.name.as_str()) && matches(m, &e.cause.is, &f.value))
-            }
+            "fact" => m.facts.iter().find(|f| f.id == rest).is_some_and(|f| takes(p, m, e, f)),
             "act" => m
                 .acts
                 .iter()
@@ -580,6 +589,25 @@ cause = { person = true }
         assert_eq!((i, key.as_str(), value.unwrap()["status"].clone()), (1, "fact:f2", json!("success")));
         m.used.insert("fact:f2".into());
         assert!(cause_for(&p, &m, &BTreeMap::<String, Work<&str>>::new(), none).is_none(), "used once");
+    }
+
+    #[test]
+    fn a_fact_only_its_recorder_stands_for_ends_a_matter_and_moves_none() {
+        let text = P.replace("cause = { work = \"accepted\" }", "cause = { fact = \"seen\" }");
+        let p = Process::parse(&text).unwrap();
+        let never = |_: &Edge, _: &str, _: &str| -> Option<Option<String>> { panic!("no decision edge leaves a") };
+        for level in ["person", "observed", "computed", ASSERTED, DELEGATED] {
+            let claimed = level == ASSERTED || level == DELEGATED;
+            for (name, to, value) in [("seen", "b", json!({})), ("ci", "done", json!({"status":"success","run":7}))] {
+                let open = line("open", 1, json!({"state":"a","vars":{"want":"success"}}));
+                let fact = line("fact", 2, json!({"fact":"f1","name":name,"level":level,"value":value}));
+                let mut m = fold(&[open, fact]).remove("m1").unwrap();
+                m.vars.insert("want".into(), "success".into());
+                let want = (to == "done" || !claimed).then(|| to.to_owned());
+                assert_eq!(cause_for(&p, &m, &BTreeMap::<String, Work<&str>>::new(), never).map(|(_, e, ..)| e.to.clone()), want, "{level} {name}");
+                assert_eq!(would_pass(&p, &m, "a", to, "fact:f1", |_, _, _| false), want, "{level} {name}, by a candidate");
+            }
+        }
     }
 
     #[test]

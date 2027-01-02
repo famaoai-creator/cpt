@@ -8,8 +8,9 @@
 //! * a work the matter opened reached `accepted` or `rejected` (by a person or a rule);
 //! * a fact, recorded only by whom the declaration names: a pinned source program cpt runs
 //!   in its box (`observed` when it reaches hosts through cpt's door, `computed` when it
-//!   reaches nothing), a person at a terminal (`person`), or any program outside sessions
-//!   (`asserted`, which may only end a matter);
+//!   reaches nothing), a person at a terminal (`person`) or a program a `move` rule that
+//!   names a person's fact lets record it (`delegated`), or any program outside sessions
+//!   (`asserted`); what a program says so may only end a matter;
 //! * a person or a move rule, along an edge declared for a person.
 //!
 //! What cpt does on entering a state touches its own things only: it opens the state's
@@ -37,6 +38,7 @@ pub use cpt_work::matter::{ended_why, fold, left_behind, ActRec, FactRec, Matter
 use cpt_work::matter::{full, key_of, Passing, Waiter};
 /// The operator's source programs: `<config>/sources.toml`.
 pub const SOURCES_FILE: &str = "sources.toml";
+pub mod facts;
 const MOVES_PER_TICK: usize = 16;
 
 pub fn load(root: &Path, c: &CompartmentId) -> Result<BTreeMap<String, Matter>, String> {
@@ -337,12 +339,15 @@ fn record_fact(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorder {
     Person,
+    /// A program a live rule lets record a person's fact ([`facts::to_delegate`]).
+    Rule,
     Program,
 }
 
 /// Record a fact a person or a program gives (`cpt fact record`): a person only facts
-/// declared `person` or `any`, a program only `any` (asserted). A source's facts come only
-/// from cpt running the source.
+/// declared `person` or `any`, a program only `any` (asserted), or a person's that a rule
+/// lets it record (delegated) and that ends the matter now. A source's facts come only from
+/// cpt running the source.
 #[allow(clippy::too_many_arguments)]
 pub fn give_fact(
     root: &Path,
@@ -356,22 +361,21 @@ pub fn give_fact(
     by: &str,
 ) -> Result<String, crate::CptError> {
     let _l = lock(state, &c.id)?;
-    let ms = load(root, &c.id)?;
-    let m = ms.get(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {}", c.id)))?;
-    if m.status != Status::Active {
-        return Err(format!("matter {matter} is {:?}", m.status).to_lowercase().into());
-    }
-    let (p, _) = declaration(config, c, &m.process)?;
-    let decl = p.fact.get(name).ok_or_else(|| format!("process '{}' declares no fact {name:?}", p.name))?;
-    let level = match (decl.origin()?, who) {
+    let (m, p, origin) = facts::declared(root, config, c, matter, name)?;
+    let level = match (origin, who) {
         (From::Person, Recorder::Person) => "person",
         (From::Any, Recorder::Person) => "person",
-        (From::Any, Recorder::Program) => "asserted",
+        (From::Any, Recorder::Program | Recorder::Rule) => cpt_work::matter::ASSERTED,
+        // Again under the lock: the matter may have moved, or been held, since the rule was asked.
+        (From::Person, Recorder::Rule) => {
+            facts::ends(state, c, &m, &p, name, value)?;
+            cpt_work::matter::DELEGATED
+        }
         (From::Person, Recorder::Program) => return Err(format!("fact {name:?} is a person's: given at a terminal").into()),
         (From::Source(s), _) => return Err(format!("fact {name:?} comes from source '{s}' only: cpt runs it (cpt matter tick)").into()),
     };
     let value = check_value(value)?;
-    Ok(record_fact(root, &c.id, m, name, level, by, value, json!({}))?)
+    Ok(record_fact(root, &c.id, &m, name, level, by, value, json!({}))?)
 }
 
 /// The pulled-at times: `<state>/matter/<c>/pulled.json` ("<matter>/<source>" -> unix).
