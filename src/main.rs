@@ -19,7 +19,8 @@ First time? cpt guide                inspect setup and see the next step (no age
 
 What waits on you, and answering it:
   cpt queue                          everything that waits on you, in one list
-  cpt queue answer <q> <word> [--remember once|task|connection|always] [note]
+  cpt queue answer <q> <word> [--remember once|task|connection|always] [--days <n>] [note]
+                                           --days: what a proposed label adds is taken back after n days
                                      answer one (deliver | withdraw | pass | keep | accept | send ...);
                                      --remember writes a live rule that decides like this from now on
   cpt autonomy digest                what rules decided for you, and what they would have
@@ -75,7 +76,8 @@ Start here:
                                            on stdin), checked, recorded  [person or label rule]
   cpt label edit <compartment> [--in file] change one by parts: merge a TOML fragment in and take keys away
                                            (JSON merge, remove [{path, entry?}], was on stdin); add-only,
-                                           conflicts reported, never overwritten  [person or label rule]
+                                           conflicts reported, never overwritten; days (1-366): what it
+                                           adds is taken back then  [person or label rule]
   cpt label check <compartment>            read only: would the label on stdin hold, and what it widens;
                                            the text whole ({\"text\"}) or by parts ({\"merge\", \"remove\"}:
                                            merged text and conflicts answered), and how it stands to the frame

@@ -1,6 +1,7 @@
 //! A live `frame-widen` rule: a proposed change that adds entries to a label, inside the frame
 //! the person set, is applied at the tick once the rule's keys (roles of another compartment)
-//! said OK, for the rule's days, and is taken back when they are over.
+//! said OK, for the rule's days, and is taken back when they are over. So is what the person
+//! gives for some days themselves.
 use serde_json::{json, Value};
 use std::fs;
 use std::process::Stdio;
@@ -304,4 +305,82 @@ fn a_live_rule_names_one_compartment_its_keys_elsewhere_and_its_days() {
         tree::w(&t.t.config.join("autonomy.toml"), &text.replace(from, to));
         assert!(cpt::autonomy::load(&t.t.config).is_err(), "{to}");
     }
+}
+
+#[test]
+fn what_the_person_gives_for_days_is_taken_back_then_and_may_be_given_again() {
+    // By an edit, and by the whole text; no frame and no rule is needed.
+    for (command, change) in [("edit", codex()), ("set", json!({ "text": WIDER }))] {
+        let t = T::new();
+        fs::remove_file(t.t.config.join("autonomy.toml")).unwrap();
+        let mut change = change;
+        change["days"] = json!(14);
+        let (ok, _, all) = t.cpt(true, &["label", command, "company-a"], Some(change.clone()));
+        assert!(ok && t.label() == WIDER, "{all}");
+        let now = cpt::clock::now_unix();
+        let lent = t.lent();
+        assert!(lent.len() == 1 && lent[0].by.starts_with("person:") && (lent[0].until - now - 14 * 86_400).abs() < 60, "{lent:?}");
+        let shown = t.cpt(true, &["label", "show"], None).1["items"].as_array().unwrap().iter().find(|i| i["compartment"] == "company-a").unwrap().clone();
+        assert_eq!(shown["for_a_time"][0]["what"], "allow \"codex\"", "{shown}");
+        // What is there already is not given for days beside it.
+        let (ok, _, all) = t.cpt(true, &["label", command, "company-a"], Some(change.clone()));
+        assert!(!ok && all.contains("taken out first"), "{all}");
+        t.over();
+        assert!(t.tick()[0]["by"].as_str().unwrap().starts_with("person:"));
+        assert_eq!(t.label(), LABEL);
+        assert!(t.queue().iter().any(|q| q["title"].as_str().unwrap().contains("no longer has allow \"codex\"")));
+        assert!(t.cpt(true, &["label", command, "company-a"], Some(change)).0 && t.label() == WIDER);
+    }
+}
+
+#[test]
+fn the_person_applies_a_proposal_for_days() {
+    let t = T::new();
+    let (ok, _, all) = t.cpt(false, &["label", "propose", "company-a"], Some(json!({ "merge": "allow = [\"web\"]", "why": "over the frame" })));
+    assert!(ok, "{all}");
+    let q = t.queue()[0]["id"].as_str().unwrap().to_owned();
+    for bad in [&["apply", "--days", "0"][..], &["apply", "--days", "367"], &["apply", "--days"], &["apply", "--days", "x"], &["reject", "--days", "3"]] {
+        let args: Vec<&str> = ["queue", "answer", &q].into_iter().chain(bad.iter().copied()).collect();
+        assert!(!t.cpt(true, &args, None).0, "{bad:?}");
+    }
+    assert!(t.label() == LABEL && t.lent().is_empty());
+    let (ok, _, all) = t.cpt(true, &["queue", "answer", &q, "apply", "--days", "3"], None);
+    assert!(ok && t.label().contains("web") && t.lent().len() == 1, "{all}");
+    t.over();
+    assert_eq!((t.tick().len(), t.label().as_str()), (1, LABEL));
+    // Not with a question that gives nothing.
+    let told = t.queue().into_iter().find(|q| q["kind"] == "inform").unwrap();
+    let (ok, _, all) = t.cpt(true, &["queue", "answer", told["id"].as_str().unwrap(), "seen", "--days", "3"], None);
+    assert!(!ok && all.contains("days is for a proposed change of a label"), "{all}");
+}
+
+#[test]
+fn days_are_for_what_only_adds_entries() {
+    let t = T::new();
+    for change in [
+        json!({ "merge": "allow = [\"codex\"]\n[talk]\nmessages = 1\n", "days": 3 }),
+        json!({ "remove": [{ "path": ["allow"], "entry": "claude" }], "days": 3 }),
+        json!({ "merge": "allow = [\"codex\"]", "days": "3" }),
+        json!({ "merge": "allow = [\"codex\"]", "days": 0 }),
+        json!({ "merge": "allow = [\"codex\"]", "days": 1.5 }),
+    ] {
+        assert!(!t.cpt(true, &["label", "edit", "company-a"], Some(change.clone())).0, "{change}");
+        assert!(t.label() == LABEL && t.lent().is_empty(), "{change}");
+    }
+    // Nor does it let a program widen what only the person may.
+    let mut change = codex();
+    change["days"] = json!(1);
+    assert!(!t.cpt(false, &["label", "edit", "company-a"], Some(change)).0 && t.label() == LABEL);
+}
+
+#[test]
+fn an_entry_whose_write_never_came_is_for_good_once_it_is_added_for_good() {
+    let t = T::new();
+    let given = cpt::frame::lent::entries(LABEL, WIDER).unwrap();
+    let by = format!("person:{}", cpt_client::env::operator_name());
+    let stale = vec![cpt::frame::lent::Lent { proposal: "edit-1".into(), by, until: 1, given }];
+    let file = t.t.root.join(cpt::audit::AUDIT_DIR).join("label/company-a.lent.json");
+    fs::write(file, serde_json::to_string(&stale).unwrap()).unwrap();
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(codex())).0);
+    assert!(t.lent().is_empty() && t.tick().is_empty() && t.label() == WIDER);
 }

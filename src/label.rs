@@ -1,5 +1,6 @@
 //! The label a compartment folder carries in `.label.toml`.
 
+use crate::frame::lent::Term;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -491,7 +492,8 @@ pub fn show(root: &std::path::Path, blocked: &dyn Fn(&Label) -> Option<String>) 
             Err(_) => serde_json::Value::Null,
         };
         out.push(serde_json::json!({ "compartment": id, "folder": dir, "file": file, "text": text,
-            "sha256": crate::audit::sha256_hex(text.as_bytes()), "label": summary, "blocked": l.as_ref().ok().and_then(blocked), "error": l.err() }));
+            "sha256": crate::audit::sha256_hex(text.as_bytes()), "label": summary, "blocked": l.as_ref().ok().and_then(blocked), "error": l.err(),
+            "for_a_time": crate::frame::lent::show(root, id.as_str()) }));
     }
     Ok(out)
 }
@@ -724,6 +726,7 @@ pub fn lock(root: &std::path::Path, id: &str) -> Result<crate::platform::Locked,
 /// it only narrows: checked here against the label as it is read for the write, under a
 /// lock that cpt's other writes of the label wait for, so a change made since the caller's
 /// own check is not widened back.
+#[allow(clippy::too_many_arguments)] // what, against which text, by whom, and until when
 pub fn set(
     root: &std::path::Path,
     id: &str,
@@ -732,6 +735,7 @@ pub fn set(
     known: &dyn Fn(&str) -> bool,
     by: &str,
     may_widen: bool,
+    term: Option<Term>,
 ) -> Result<serde_json::Value, crate::CptError> {
     let (cid, dir) = compartment(root, id)?;
     let _lock = lock(root, id)?;
@@ -741,7 +745,7 @@ pub fn set(
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()).into());
     }
-    let (changed, after_sha) = commit(root, id, &cid, &file, &before, text, known, by, may_widen)?;
+    let (changed, after_sha) = commit(root, id, &cid, &file, &before, text, known, by, may_widen, term)?;
     Ok(match changed {
         true => serde_json::json!({ "compartment": id, "changed": true, "sha256": after_sha, "before_sha256": before_sha }),
         false => serde_json::json!({ "compartment": id, "changed": false, "sha256": after_sha }),
@@ -755,7 +759,8 @@ fn compartment(root: &std::path::Path, id: &str) -> Result<(CompartmentId, std::
 
 /// The write every change of a label through cpt shares: the widening decided outside the
 /// lock is decided again against `before` as read under it, the text must hold, and the
-/// change is recorded in the audit log. `(changed, sha256 of the text)`.
+/// change is recorded in the audit log. With `term`, what it adds is given for that time only
+/// (see [`crate::frame::lent`]). `(changed, sha256 of the text)`.
 #[allow(clippy::too_many_arguments)]
 fn commit(
     root: &std::path::Path,
@@ -767,6 +772,7 @@ fn commit(
     known: &dyn Fn(&str) -> bool,
     by: &str,
     may_widen: bool,
+    term: Option<Term>,
 ) -> Result<(bool, String), crate::CptError> {
     if !may_widen {
         if let Some(w) = widens(before, text) {
@@ -780,6 +786,8 @@ fn commit(
     let l = holds(cid, before, text, known).map_err(|e| format!("{}: {e}", file.display()))?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());
     let after_sha = crate::audit::sha256_hex(text.as_bytes());
+    // What it adds and until when comes first: nothing given for a time is without its end.
+    let lent = term.map(|t| crate::frame::lent::add(root, id, before, text, by, t)).transpose()?;
     if after_sha == before_sha {
         return Ok((false, after_sha));
     }
@@ -790,7 +798,7 @@ fn commit(
         "before_sha256": before_sha, "sha256": after_sha, "allow": l.allow, "by": by }),
     )?;
     crate::frame::taken::wrote(root, id, before, text)?;
-    crate::frame::lent::wrote(root, id, before, text, by)?;
+    crate::frame::lent::wrote(root, id, before, text, lent.as_ref())?;
     Ok((true, after_sha))
 }
 
@@ -826,6 +834,7 @@ pub fn edit(
     known: &dyn Fn(&str) -> bool,
     by: &str,
     may_widen: bool,
+    term: Option<Term>,
 ) -> Result<serde_json::Value, crate::CptError> {
     let (cid, dir) = compartment(root, id)?;
     let _lock = lock(root, id)?;
@@ -836,7 +845,7 @@ pub fn edit(
         return Err(format!("{} changed since it was read: read it again", file.display()).into());
     }
     let outcome = crate::merge::edit(&before, fragment, removals)?;
-    let (changed, after_sha) = commit(root, id, &cid, &file, &before, &outcome.text, known, by, may_widen)?;
+    let (changed, after_sha) = commit(root, id, &cid, &file, &before, &outcome.text, known, by, may_widen, term)?;
     Ok(serde_json::json!({
         "compartment": id,
         "changed": changed,
@@ -848,32 +857,7 @@ pub fn edit(
     }))
 }
 
-/// Write compartment `id`'s label as `text` in the name of the rule that gives what it adds for a
-/// time. What it gives and until when is written first, under the same lock: nothing a rule
-/// gives is ever without its last moment.
-pub(crate) fn lend(
-    root: &std::path::Path,
-    id: &str,
-    text: &str,
-    was: &str,
-    known: &dyn Fn(&str) -> bool,
-    lent: crate::frame::lent::Lent,
-) -> Result<serde_json::Value, crate::CptError> {
-    let (cid, dir) = compartment(root, id)?;
-    let _lock = lock(root, id)?;
-    let file = dir.join(LABEL_FILE);
-    let before = read_text(&dir).map_err(unread(&dir))?;
-    if crate::audit::sha256_hex(before.as_bytes()) != was || crate::frame::lent::entries(&before, text).as_ref() != Some(&lent.given) {
-        return Err(format!("{} changed since it was read: read it again", file.display()).into());
-    }
-    holds(&cid, &before, text, known).map_err(|e| format!("{}: {e}", file.display()))?;
-    let by = lent.by.clone();
-    crate::frame::lent::add(root, id, lent)?;
-    let (changed, after_sha) = commit(root, id, &cid, &file, &before, text, known, &by, true)?;
-    Ok(serde_json::json!({ "compartment": id, "changed": changed, "sha256": after_sha }))
-}
-
-/// Take `removals` out of compartment `id`'s label as it is: what a rule gave for a time
+/// Take `removals` out of compartment `id`'s label as it is: what was given for a time
 /// ([`crate::frame::lent`]). The caller holds the label's lock. What is not there is no error;
 /// a label that would still have it is.
 pub(crate) fn take_back(root: &std::path::Path, id: &str, removals: &[crate::merge::Removal], by: &str) -> Result<(), crate::CptError> {
@@ -881,7 +865,7 @@ pub(crate) fn take_back(root: &std::path::Path, id: &str, removals: &[crate::mer
     let before = read_text(&dir).map_err(unread(&dir))?;
     let after = crate::merge::edit(&before, None, removals)?.text;
     // The names it keeps were allowed before; whether each is still defined is not asked here.
-    commit(root, id, &cid, &dir.join(LABEL_FILE), &before, &after, &|_| true, by, false)?;
+    commit(root, id, &cid, &dir.join(LABEL_FILE), &before, &after, &|_| true, by, false, None)?;
     Ok(())
 }
 
@@ -936,12 +920,12 @@ mod narrowing {
         // The rule checked against ["claude", "web"]; the person has narrowed it to ["claude"] since.
         std::fs::write(&file, text("\"claude\"")).unwrap();
         let rule = "policy:narrow (owner person:me)";
-        let e = set(&root, "company-b", &text("\"web\""), None, &|_| true, rule, false).unwrap_err();
+        let e = set(&root, "company-b", &text("\"web\""), None, &|_| true, rule, false, None).unwrap_err();
         assert!(e.message.contains("only narrows it"), "{e}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text("\"claude\""));
         // What still narrows the label as it is now, the rule writes; the person widens.
-        set(&root, "company-b", &text(""), None, &|_| true, rule, false).unwrap();
-        set(&root, "company-b", &text("\"web\""), None, &|_| true, "person:me", true).unwrap();
+        set(&root, "company-b", &text(""), None, &|_| true, rule, false, None).unwrap();
+        set(&root, "company-b", &text("\"web\""), None, &|_| true, "person:me", true, None).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text("\"web\""));
     }
 
@@ -958,12 +942,12 @@ mod narrowing {
         // A rule decided to drop claude while web was allowed; the person dropped web since.
         let rule_text = "compartment = \"b\"\nallow = [\"web\"]\n";
         assert_eq!(narrows(&root, "b", rule_text).unwrap(), None, "a narrowing when it was decided");
-        set(&root, "b", "compartment = \"b\"\nallow = [\"claude\"]\n", None, &known, "person:p", true).unwrap();
-        let e = set(&root, "b", rule_text, None, &known, "policy:r-1", false).unwrap_err();
+        set(&root, "b", "compartment = \"b\"\nallow = [\"claude\"]\n", None, &known, "person:p", true, None).unwrap();
+        let e = set(&root, "b", rule_text, None, &known, "policy:r-1", false, None).unwrap_err();
         assert!(e.message.contains("widen"), "{e}");
         assert!(std::fs::read_to_string(&file).unwrap().contains("[\"claude\"]"), "the person's narrowing stands");
         // A narrowing of the label as it is now is written.
-        set(&root, "b", "compartment = \"b\"\nallow = []\n", None, &known, "policy:r-1", false).unwrap();
+        set(&root, "b", "compartment = \"b\"\nallow = []\n", None, &known, "policy:r-1", false, None).unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

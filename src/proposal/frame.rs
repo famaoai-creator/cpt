@@ -188,12 +188,6 @@ pub(super) fn may_by_rule(root: &Path, config: &Path, state: &Path, p: &Proposal
     Err(format!("{} is the person's to apply: a label rule applies only a change inside the frame that can be taken back", p.id))
 }
 
-/// Write the proposed label `p` in the name of `by`, for a time.
-pub(super) fn lend(root: &Path, p: &Proposal, by: &str, until: i64, known: &dyn Fn(&str) -> bool) -> Result<serde_json::Value, crate::CptError> {
-    let given = given(root, p)?;
-    crate::label::lend(root, &p.compartment, &p.text, &p.base_sha256, known, frame::lent::Lent { proposal: p.id.clone(), by: by.into(), until, given })
-}
-
 /// What `p` adds to the label as it is, where that can be given for a time.
 fn given(root: &Path, p: &Proposal) -> Result<Vec<crate::label::Given>, crate::CptError> {
     let before = crate::label::text_of(root, &p.compartment)?;

@@ -27,7 +27,7 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                     let fragment = toml::to_string(&json!({"allow":plan.add})).map_err(|e| format!("LLM adoption: {e}"))?;
                     let preview = cpt::merge::edit(&before.text, Some(&fragment), &[])?;
                     let (by, widen) = label_authority(&root, id, &preview.text, env_session)?;
-                    let r = cpt::label::edit(&root, id, Some(&fragment), &[], Some(&was), &|n| connections.kind(n).is_some(), &by, widen)?;
+                    let r = cpt::label::edit(&root, id, Some(&fragment), &[], Some(&was), &|n| connections.kind(n).is_some(), &by, widen, None)?;
                     changed = r["changed"] == true;
                 }
             }

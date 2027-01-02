@@ -107,10 +107,10 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 }
                 pass_env.push((cpt::mail::PEER_OF_ENV.to_owned(), p.to_owned()));
             }
-            // What a rule gave the label for a time and is over goes before the label is read.
+            // What the label was given for a time and is over goes before the label is read.
             if let Some((root, c)) = locate(&cwd, &cwd).ok().and_then(|l| Some((l.location.root()?.to_path_buf(), l.location.compartment()?.clone()))) {
                 cpt::frame::lent::settle(&root, &state_folder()?, c.as_str(), cpt::clock::now_unix())
-                    .map_err(|e| format!("what a rule gave {c}'s label for a time is over and could not be taken back, so nothing starts: {}", e.message))?;
+                    .map_err(|e| format!("what {c}'s label was given for a time is over and could not be taken back, so nothing starts: {}", e.message))?;
             }
             let plan = cpt::run::plan(&cpt::run::Input {
                 role,
