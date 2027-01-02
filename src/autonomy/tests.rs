@@ -120,6 +120,36 @@ fn a_rule_for_a_scouts_reserved_proposals_names_only_them_their_source_and_keys(
     assert!(!took(&load(&d).unwrap(), crate::scout::RESERVED, "company-b/scout"));
 }
 
+/// A move rule that lets a program record a person's fact names the fact whole and one compartment.
+#[test]
+fn a_rule_for_a_persons_fact_names_it_whole_and_one_compartment() {
+    let (state, d) = (tmp("fact-rule-state"), tmp("fact-rule"));
+    let rule = |rest: &str| write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"move\"\n{rest}"));
+    for bad in ["fact:", "fact:*", "fact:fix-issue", "fact:fix-issue/*", "fact:fix-issue/Approved", "fact:a/b/c"] {
+        rule(&format!("compartment = \"company-b\"\nwhat = [\"done\", \"{bad}\"]\n"));
+        assert!(load(&d).unwrap_err().contains("fact:<process>/<fact>"), "{bad}");
+    }
+    rule("what = [\"fact:fix-issue/approved\"]\n");
+    assert!(load(&d).unwrap_err().contains("names one compartment"));
+    let took = |what: &str| {
+        let a = Ask { decision: "move", compartment: "company-b", subject: "s", what, ..Default::default() };
+        matches!(consider(&state, &load(&d).unwrap(), &a, 1_765_368_000).unwrap(), Considered::Rule(_))
+    };
+    let good = "compartment = \"company-b\"\nwhat = [\"fact:fix-issue/approved\"]\n";
+    rule(good);
+    assert!(took("fact:fix-issue/approved") && !took("fact:fix-issue/paid") && !took("done"));
+    for older in ["", "what = [\"*\"]\n", "what = [\"f*\"]\n"] {
+        rule(older);
+        assert!(took("finished") && !took("fact:fix-issue/approved"), "{older}");
+    }
+    write(&d, CEDAR_FILE, "permit(principal, action == Cpt::Action::\"move\", resource);\n");
+    rule("compartment = \"company-c\"\n");
+    assert!(took("done") && !took("fact:fix-issue/approved"), "nor a Cedar rule");
+    write(&d, "controls/least.toml", "forbid = [\"move:fact:fix-issue/approved\"]\n");
+    write(&d, POLICY_FILE, &format!("owner = \"P\"\npacks = [\"least\"]\n[[rule]]\ndecision = \"move\"\n{good}"));
+    assert!(!took("fact:fix-issue/approved"), "a pack forbids it by its name");
+}
+
 /// `what` and an act rule's `tools` take the one wildcard of permissions
 /// (`cpt_core::pattern`). A `*<end>` in `what` named only itself before, so it is refused
 /// rather than widened, and so is a `*` that matched by a literal `*`.

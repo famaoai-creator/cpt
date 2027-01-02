@@ -1107,3 +1107,111 @@ fn the_reviewer_is_asked_only_after_cpts_own_runs_passed_and_is_given_them() {
         cpt::queue::all(&t.state).unwrap().into_iter().filter_map(|q| q.title.own().map(str::to_owned)).filter(|t| t.contains("rounds")).collect();
     assert!(told.len() == 1 && told[0].contains("a run cpt made before its review still fails"), "{told:?}");
 }
+
+/// docs/formal/work/delegated_fact.py: who may record which fact, and what it does to the
+/// matter, as the model says, done with the cpt command (a person's with cpt's own function,
+/// as at a terminal).
+#[test]
+fn a_persons_fact_is_recorded_by_a_rule_exactly_when_the_model_says() {
+    type Row = (String, String, String, bool, bool, String);
+    let out = std::process::Command::new("python3").args(["-B", "docs/formal/work/delegated_fact.py", "--vectors"]).output().unwrap();
+    let rows: Vec<Row> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows.len(), 144);
+    std::thread::scope(|s| {
+        for rows in rows.chunks(48) {
+            s.spawn(move || rows.chunk_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1)).for_each(facts_by));
+        }
+    });
+    /// The rows of one origin and one giver: a tree, and a matter for each row.
+    fn facts_by(rows: &[Row]) {
+        let (from, who) = (&rows[0].0, rows[0].1.as_str());
+        let on = "[[edge]]\nfrom = \"wait\"\nto = \"next\"\ncause = { fact = \"approved\", is = { v = \"on\" } }\n\
+                  [[edge]]\nfrom = \"next\"\nto = \"done\"\ncause = { person = true }\n";
+        let process = format!(
+            "schema = \"cpt.process/1\"\nname = \"fix-issue\"\nversion = 1\nstart = \"wait\"\nfinal = [\"done\"]\nopen_on = {{ inbox = \"issues\" }}\n\
+             [fact.approved]\nfrom = \"{from}\"\n[[edge]]\nfrom = \"wait\"\nto = \"done\"\ncause = {{ fact = \"approved\", is = {{ v = \"end\" }} }}\n{}",
+            if from == "person" { on } else { "" }
+        );
+        let t = T::new();
+        fs::write(t.config.join("processes/fix-issue.toml"), &process).unwrap();
+        t.label(&cpt::audit::sha256_hex(process.as_bytes()));
+        let rule = |what: &str, mode: &str| {
+            let text = format!("owner = \"P\"\n[[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\n{what}mode = \"{mode}\"\n");
+            fs::write(t.config.join("autonomy.toml"), text).unwrap();
+        };
+        match who {
+            "person" | "none" => {}
+            "any-move" => rule("", "live"),
+            "star" => rule("what = [\"*\"]\n", "live"),
+            "other-fact" => rule("what = [\"fact:fix-issue/paid\"]\n", "live"),
+            "other-process" => rule("what = [\"fact:other/approved\"]\n", "live"),
+            "shadow" => rule("what = [\"fact:fix-issue/approved\"]\n", "shadow"),
+            "named" => rule("what = [\"fact:fix-issue/approved\"]\n", "live"),
+            other => panic!("{other}: a giver this test does not know"),
+        }
+        (1..=rows.len()).for_each(|n| t.issue(&n.to_string()));
+        t.tick();
+        for (i, row) in rows.iter().enumerate() {
+            let (_, _, v, held, recorded, state) = row;
+            let (id, value) = (format!("m{}", i + 1), format!("{{\"v\":\"{v}\"}}"));
+            if *held {
+                cpt::autonomy::hold(&t.root, &t.state, &format!("matter:company-b/{id}"), "wait", "person:test").unwrap();
+            }
+            let (did, said) = if who == "person" {
+                let c = cpt::intake::compartments(&t.root).unwrap().remove(0);
+                let value = serde_json::from_str(&value).unwrap();
+                let fact = cpt::matter::give_fact(&t.root, &t.config, &t.state, &c, &id, "approved", &value, cpt::matter::Recorder::Person, "person:test");
+                t.tick();
+                (fact.is_ok(), format!("{fact:?}"))
+            } else {
+                let (ok, _, all) = t.cpt(&["fact", "record", &format!("company-b/{id}"), "--name", "approved", "--value", &value], None);
+                (ok, all)
+            };
+            let m = t.matter(&id);
+            assert_eq!((did, m["state"].as_str()), (*recorded, Some(state.as_str())), "{row:?}: {said}");
+            assert_eq!(m["facts"].as_array().unwrap().len(), usize::from(*recorded), "{row:?}");
+            if *recorded && who == "named" && from == "person" {
+                let f = &m["facts"][0];
+                assert_eq!(f["level"], "delegated");
+                assert!(f["by"].as_str().unwrap().starts_with("policy:r-"), "{f}");
+            }
+        }
+    }
+}
+
+/// What a rule in the shadow would have let be recorded agrees with the person only where the
+/// person gives the same value.
+#[test]
+fn a_rule_in_the_shadow_for_a_persons_fact_is_compared_by_value() {
+    let t = T::new();
+    let process = PROCESS.replace("[fact.duplicate]\nfrom = \"any\"", "[fact.duplicate]\nfrom = \"person\"");
+    fs::write(t.config.join("processes/fix-issue.toml"), &process).unwrap();
+    t.label(&cpt::audit::sha256_hex(process.as_bytes()));
+    fs::write(
+        t.config.join("autonomy.toml"),
+        "owner = \"P\"\n[[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\nwhat = [\"fact:fix-issue/duplicate\"]\n",
+    )
+    .unwrap();
+    ["1", "2"].iter().for_each(|n| t.issue(n));
+    t.tick();
+    for id in ["m1", "m2"] {
+        t.accept(id);
+    }
+    t.tick();
+    let decided = |id: &str| {
+        let text = fs::read_to_string(t.state.join("autonomy/decided.json")).unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+        rows.into_iter().filter(|d| d["subject"] == format!("company-b:{id}/duplicate")).collect::<Vec<_>>()
+    };
+    for (id, same) in [("m1", true), ("m2", false)] {
+        let (ok, _, all) = t.cpt(&["fact", "record", &format!("company-b/{id}"), "--name", "duplicate", "--value", "{\"of\":\"#1\",\"by\":1}"], None);
+        assert!(!ok && all.contains("shadow"), "{all}");
+        let rows = decided(id);
+        assert_eq!((rows.len(), rows[0]["agreed"].is_null()), (1, true));
+        let value: Value = serde_json::from_str(if same { "{\"by\":1,\"of\":\"#1\"}" } else { "{\"of\":\"#2\",\"by\":1}" }).unwrap();
+        // As `cpt fact record` at a terminal does (src/cli/decide.rs `fact_by`).
+        let c = cpt::intake::compartments(&t.root).unwrap().remove(0);
+        cpt::matter::facts::by_person(&t.root, &t.config, &t.state, &c, id, "duplicate", &value, "person:test").unwrap();
+        assert_eq!(decided(id)[0]["agreed"], same, "{id}");
+    }
+}

@@ -122,7 +122,27 @@ cause = { decision = "release/I-0001", by = "member:sales/tanaka", confirmed = t
 |---|---|---|
 | `source:<id>` | cpt が `<config>/sources.toml` の源を、箱の中で実行して得たもの。`hosts` があれば出口（egress door）を通して読む | `observed`（hosts あり）、`computed`（ネットワークなし） |
 | `person` | 端末の人（`cpt fact record`） | `person` |
+| `person` | 名指しした `move` の規則が許した、セッションの外のプログラム（[下](#fact-by-rule)） | `delegated`。終わりの状態へ向かう辺にしか使えない |
 | `any` | セッションの外のプログラムか人 | `asserted`。終わりの状態へ向かう辺にしか使えない |
+
+<a id="fact-by-rule"></a>
+#### 人の事実を規則に任せる（`fact:<工程>/<事実>`）
+
+`from = "person"` の事実は、次のような規則を書いたときだけ、セッションの外のプログラムも `cpt fact record` で記録できます。
+
+```toml
+# <config>/autonomy.toml
+[[rule]]
+decision = "move"
+compartment = "company-b"              # 必須（1つ）
+what = ["fact:fix-issue/duplicate"]    # fact:<工程>/<事実>。* は使えない
+mode = "shadow"                        # まず影モードで、本人の記録と比べる
+```
+
+- **できるのは案件を終わらせることだけです。** 記録の度合いは `delegated` で、途中の状態へ向かう辺は動かしません。いまの状態と渡された値で案件が終わらないときは、規則に尋ねる前に断ります。案件、工程、コンパートメントが保留中のときも断ります。
+- **中身が正しいかは、cpt も規則も確かめません。** 渡すプログラムを信頼できる事実だけに使ってください。確かめたいときは `from = "source:<id>"` にします。
+- 影モードでは記録せず、本人が同じ事実を記録したときに値を比べます。値が違えば不一致です（項目の順番は問いません）。
+- ほかの `move` の規則（`what` の無いもの、`*`、行き先の状態を書いたもの）と Cedar の規則は、人の事実を記録しません。統制パックで止めるときは `forbid = ["move:fact:<工程>/<事実>"]` か `forbid = ["move"]` と書きます。
 
 LLM の発言、エンジン自身の主張、セッションは原因になりません。セッションからは `cpt matter` も `cpt fact` も断ります。
 

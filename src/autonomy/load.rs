@@ -218,6 +218,12 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 path.display()
             ));
         }
+        if let Some(w) = r.what.iter().find(|w| matching::names_fact(d, w) && (r.compartment == "*" || !crate::matter::facts::named(w))) {
+            return Err(format!(
+                "{}: what has {w:?}: a move rule lets a program record a person's fact by its whole name, \"fact:<process>/<fact>\" without a wildcard, and names one compartment",
+                path.display()
+            ));
+        }
         if d == "answer" && r.keys.is_empty() {
             return Err(format!("{}: an answer rule names keys: the read-only roles that answer from the compartment's files", path.display()));
         }

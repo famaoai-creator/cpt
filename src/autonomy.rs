@@ -154,6 +154,8 @@ pub const OPT_IN: &[(&str, &str)] = &[
     ("answer", RESERVED),
     ("dispatch", crate::scout::RESERVED),
 ];
+// `move` has such operations too, one for each person's fact: `fact:<process>/<fact>`
+// (`crate::matter::facts`).
 /// `answer`: an extension's question answered with one of its options (`confirm`, `choose`).
 /// A rule that answers free text does not also choose.
 pub const CHOICE: &str = "choice";

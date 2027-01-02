@@ -19,10 +19,15 @@ pub fn scope_compartment(scope: &str) -> &str {
     }
 }
 
+/// `move`: a person's fact a program would record, not a state a matter would go to.
+pub(super) fn names_fact(decision: &str, what: &str) -> bool {
+    decision == "move" && what.starts_with(crate::matter::facts::FACT)
+}
+
 /// Whether `a` is an operation only a rule naming it in `what` takes. `update`: the update's
 /// name (`crate::update`), so no rule written for every decision installs a build.
 pub(super) fn opt_in(a: &Ask) -> bool {
-    a.decision == "filter" || a.decision == "update" || a.decision == "publish" || OPT_IN.contains(&(a.decision, a.what))
+    a.decision == "filter" || a.decision == "update" || a.decision == "publish" || names_fact(a.decision, a.what) || OPT_IN.contains(&(a.decision, a.what))
 }
 
 /// Whether a rule for `decision` whose `what` has the entry `entry` (`None`: names nothing)

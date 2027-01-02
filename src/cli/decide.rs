@@ -40,6 +40,35 @@ pub(crate) fn person_or_rule(
     by_rule(what, &a, root, keys).map(|by| (by, true))
 }
 
+/// Record fact `name` of `matter` in the name of who gives it: the person; a program; or, for
+/// a person's fact, a live `move` rule that names it (see `cpt::matter::facts`). What a rule in
+/// the shadow would have let be recorded is compared with the value the person gives.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fact_by(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &cpt::intake::Compartment,
+    matter: &str,
+    name: &str,
+    value: &serde_json::Value,
+    env_session: Option<&str>,
+) -> Result<(String, String), CptError> {
+    use cpt::matter::Recorder;
+    let give = |who, by: &str| cpt::matter::give_fact(root, config, state, c, matter, name, value, who, by);
+    if person(env_session) {
+        let by = cpt::work::actor(true, None);
+        return Ok((cpt::matter::facts::by_person(root, config, state, c, matter, name, value, &by)?, by));
+    }
+    let Some(what) = cpt::matter::facts::to_delegate(root, config, state, c, matter, name, value)? else {
+        return Ok((give(Recorder::Program, "program")?, "program".to_owned()));
+    };
+    let (subject, said) = cpt::matter::facts::subject(c, matter, name, value)?;
+    let a = cpt::autonomy::Ask { decision: "move", compartment: c.id.as_str(), subject: &subject, what: &what, chose: Some(&said), ..Default::default() };
+    let (by, _) = person_or_rule("cpt fact record of a person's fact", &a, env_session, root, None)?;
+    Ok((give(Recorder::Rule, &by)?, by))
+}
+
 /// Who starts recording an event its calendar put on the agenda (`cpt capture-audio capture`
 /// with no grant for the event): the person, or a live `record` rule of that compartment
 /// and calendar, only in its start window. Once a rule started it, the later segments go on

@@ -869,12 +869,7 @@ pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let (c, id) = matter_ref(r, &root)?;
     // Before the fact is recorded: the tick below asks sources and makes writes.
     let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
-    let (who, by) = if person(env_session) {
-        (cpt::matter::Recorder::Person, cpt::work::actor(true, None))
-    } else {
-        (cpt::matter::Recorder::Program, "program".to_owned())
-    };
-    let fact = cpt::matter::give_fact(&root, &config, &state, &c, &id, name, &value, who, &by)?;
+    let (fact, by) = fact_by(&root, &config, &state, &c, &id, name, &value, env_session)?;
     // What it lets pass, at once.
     let tick = cpt::matter::tick(&root, &config, &state, cpt::clock::now_unix(), &accepted)?;
     print_json("cpt.fact/1", &json!({ "matter": r, "fact": fact, "by": by, "tick": tick }));
