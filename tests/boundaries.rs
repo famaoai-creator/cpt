@@ -464,8 +464,8 @@ fn who_acted_is_read_and_written_by_one_implementation() {
     let forms = ["person:", "person via ", "policy:", "agent:", "external:", "program:"];
     let found: Vec<String> = code
         .iter()
-        // A line of the desk's own conversation names its speaker so; it is no `by` of cpt's.
-        .filter(|(f, _, _)| f != "projects/desk/src/panel.rs")
+        // The desk names the speakers of its own conversations so; they are no `by` of cpt's.
+        .filter(|(f, _, _)| !f.starts_with("projects/desk/src/"))
         // A matter's cause is `<kind>:<who>:<time>`, and a delegated session's `--ref` its client.
         .filter(|(_, _, l)| !l.contains("person:{by}:{}") && !l.contains("ext_ref = format!"))
         .filter(|(_, _, l)| forms.iter().any(|x| ["starts_with", "strip_prefix", "format!"].iter().any(|c| l.contains(&format!("{c}(\"{x}")))))
