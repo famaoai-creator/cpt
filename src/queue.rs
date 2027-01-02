@@ -615,6 +615,24 @@ pub(crate) fn of_run(tree: &str, state: &Path, compartment: &CompartmentId, run:
 /// say who answered and where; the caller has checked that they may.
 #[allow(clippy::too_many_arguments)]
 pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, note: &str, by: &str, via: &str, now: i64) -> Result<Value, crate::CptError> {
+    answer_until(root, state, config, id, word, note, by, via, now, None)
+}
+
+/// [`answer`]; `until`: what an applied change of a label adds is given until that unix second
+/// only ([`crate::frame::lent`]). Any other question or word takes none.
+#[allow(clippy::too_many_arguments)]
+pub fn answer_until(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    id: &str,
+    word: &str,
+    note: &str,
+    by: &str,
+    via: &str,
+    now: i64,
+    until: Option<i64>,
+) -> Result<Value, crate::CptError> {
     let tree = crate::store::tree_identity(root)?;
     // The person's (or a rule's) own words as given here; kept as carried when the question is.
     let mut given = (String::new(), String::new());
@@ -627,6 +645,9 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
             .find(|q| q.id == id && q.in_tree(&tree))
             .ok_or_else(|| crate::CptError::not_found(format!("no question {id} in this tree; refresh cpt queue")))?;
         given = answer_gate(q, word, note, via)?;
+        if until.is_some() && !(q.kind == Kind::Decide && q.subject.starts_with("proposal:")) {
+            return Err(crate::CptError::usage("days is for a proposed change of a label"));
+        }
         q.state = State::Answered;
         q.answer = Some(Answer { word: given.0.clone(), note: Said::new(given.1.clone(), q.carries), by: by.into(), via: via.into(), at: now });
         Ok(q.clone())
@@ -635,7 +656,7 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
     let done = match q.kind {
         Kind::Inform => Ok(json!({ "seen": true })),
         Kind::Answer => Ok(json!({ "answer": if word.is_empty() { note } else { format!("{word} {note}").trim().to_owned() } })),
-        Kind::Decide => decide(root, state, config, &q, &word, &note, by, now),
+        Kind::Decide => decide(root, state, config, &q, &word, &note, by, now, until),
     };
     let mut done = match done {
         Ok(d) => d,
@@ -697,7 +718,17 @@ fn answer_gate(q: &Question, word: &str, note: &str, via: &str) -> Result<(Strin
 }
 
 #[allow(clippy::too_many_arguments)]
-fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, note: &str, by: &str, now: i64) -> Result<Value, crate::CptError> {
+fn decide(
+    root: &Path,
+    state: &Path,
+    config: &Path,
+    q: &Question,
+    word: &str,
+    note: &str,
+    by: &str,
+    now: i64,
+    until: Option<i64>,
+) -> Result<Value, crate::CptError> {
     let mut parts = q.subject.splitn(3, ':');
     let (kind, rest) = (parts.next().unwrap_or_default(), q.subject.split_once(':').map(|x| x.1).unwrap_or_default());
     let scan = crate::run::CompartmentScan::scan(root)?;
@@ -795,7 +826,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
         }
         "proposal" => {
             let c = crate::connect::Connections::load(config)?;
-            Ok(crate::proposal::decide(root, state, config, rest, word, by, &|n| c.kind(n).is_some())?)
+            Ok(crate::proposal::decide_until(root, state, config, rest, word, by, &|n| c.kind(n).is_some(), until)?)
         }
         "dispatch" => {
             let d = if word == "keep" { crate::classify::Decide::Keep } else { crate::classify::Decide::To(CompartmentId::new(word)?) };

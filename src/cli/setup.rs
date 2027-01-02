@@ -421,7 +421,8 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             };
             let config = config_folder()?;
             let c = cpt::connect::Connections::load(&config)?;
-            let r = cpt::label::set(&root, id, text, v["was"].as_str(), &|n| c.kind(n).is_some(), &by, may_widen)?;
+            let term = cpt::frame::lent::Term::of_edit(&v["days"], cpt::clock::now_unix())?;
+            let r = cpt::label::set(&root, id, text, v["was"].as_str(), &|n| c.kind(n).is_some(), &by, may_widen, term)?;
             print_json("cpt.label-set/1", &r);
             Ok(ExitCode::SUCCESS)
         }
@@ -453,7 +454,8 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let (by, may_widen) = label_authority(&root, id, &preview, env_session.as_deref())?;
             let config = config_folder()?;
             let c = cpt::connect::Connections::load(&config)?;
-            let r = cpt::label::edit(&root, id, fragment, &removals, v["was"].as_str(), &|n| c.kind(n).is_some(), &by, may_widen)?;
+            let term = cpt::frame::lent::Term::of_edit(&v["days"], cpt::clock::now_unix())?;
+            let r = cpt::label::edit(&root, id, fragment, &removals, v["was"].as_str(), &|n| c.kind(n).is_some(), &by, may_widen, term)?;
             print_json("cpt.label-edit/1", &r);
             Ok(ExitCode::SUCCESS)
         }

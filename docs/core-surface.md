@@ -58,7 +58,7 @@ which          work
 
 `cpt autonomy allow <decision> [flags]` は規則一つを `autonomy.toml` に書きます（[cpt.autonomy-allow/1](../schemas/cpt.autonomy-allow-1.schema.json)）。`--live` がなければ shadow で書き、抜き取り (`sample`) は既定 0.05 です。人の操作で、許可のある console からも呼べます。
 
-`cpt queue answer <q> <word> --remember once|task|connection|always` は、答えた判断と同じ種類の判断をこれからは規則に任せる `[[rule]]` を派生して書き、答えの出力に `remember` として返します（[cpt.queue-answer/1](../schemas/cpt.queue-answer-1.schema.json) の任意の項目）。`task` はいちばん狭い絞り込み（work はレシピ、act は接続先と道具、dispatch は取り込み元と宛先）、`connection` はその経路なら、`always` はその種類ならいつでも、です。不可逆の書き込みなど派生できない判断では、答える前に断ります。
+`cpt queue answer <q> <word> --remember once|task|connection|always` は、答えた判断と同じ種類の判断をこれからは規則に任せる `[[rule]]` を派生して書き、答えの出力に `remember` として返します（[cpt.queue-answer/1](../schemas/cpt.queue-answer-1.schema.json) の任意の項目）。`task` はいちばん狭い絞り込み（work はレシピ、act は接続先と道具、dispatch は取り込み元と宛先）、`connection` はその経路なら、`always` はその種類ならいつでも、です。不可逆の書き込みなど派生できない判断では、答える前に断ります。`--days <n>`（1〜366）は、ラベルの案に `apply` と答えるときだけ使え、足したものを n 日後に取り除きます（[期限を付けて広げる](reference/autonomy.md#for-days)）。
 
 `cpt audit show --compartment <compartment> -n N` は対象のコンパートメントに絞ってから直近 N 件を `cpt.audit-show/1` の JSON Lines で返します。
 
@@ -70,7 +70,7 @@ which          work
 
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
-`cpt label edit <compartment> [--in <file>]` はラベルの変更を部分で書きます。標準入力または `--in` のファイル（最大 1 MiB）に `{"merge": TOML 断片, "remove": [{"path": [key, ...], "entry": ...}], "was": sha256}`（merge と remove の少なくとも一方）。マージは add-only・冪等で、すでにある値を上書きしません。断片が求めるのにラベルが違うことを言っている箇所は [cpt.label-edit/1](../schemas/cpt.label-edit-1.schema.json) の `conflicts` に返し、その分は人が解決します。書き込みはラベルのロックの内側でマージを計算するため、読んでからの変更を失いません。拡大の検査と監査は `label set` と同じです。
+`cpt label edit <compartment> [--in <file>]` はラベルの変更を部分で書きます。標準入力または `--in` のファイル（最大 1 MiB）に `{"merge": TOML 断片, "remove": [{"path": [key, ...], "entry": ...}], "was": sha256}`（merge と remove の少なくとも一方）。マージは add-only・冪等で、すでにある値を上書きしません。断片が求めるのにラベルが違うことを言っている箇所は [cpt.label-edit/1](../schemas/cpt.label-edit-1.schema.json) の `conflicts` に返し、その分は人が解決します。書き込みはラベルのロックの内側でマージを計算するため、読んでからの変更を失いません。拡大の検査と監査は `label set` と同じです。`"days": 1〜366` を足すと、`allow` か `devices` に足すだけの変更を期限付きにします（`label set` も同じ。[期限を付けて広げる](reference/autonomy.md#for-days)）。いま期限付きのものは `cpt label show` の `for_a_time` に出ます。
 
 `cpt label frame show <compartment>` は、人が決めたラベルの[枠](reference/autonomy.md#frame)を [cpt.label-frame/1](../schemas/cpt.label-frame-1.schema.json) で返します。`set` が false なら枠は働いていません。`asked` は、枠の中でも人に尋ねるもの（人が外したもの）です。`cpt label propose` の答え（`cpt.proposal/1`）は、live の `frame-narrow` の規則が適用したとき `state` が `applied` になります。live の `frame-widen` の規則は、その場ではなく `cpt autonomy tick` で適用します。`cpt label frame propose <compartment>` は枠の案を [cpt.proposal/1](../schemas/cpt.proposal-1.schema.json)（`what` は `frame`）で人の列に出します。どちらもセッションの外から呼びます。`cpt label check` は、変更後のラベルが枠に収まるかを `frame.verdict` で返します。これは印で、適用してよいという意味ではありません。
 
@@ -110,7 +110,7 @@ matter         --reason
 memory         --about --file
 mcp            --client --destination --dry-run --force --hours --inline-token --install-skill --minutes --mode --profile --propose --role --server-name --token-file --token-storage --why
 new            --personal
-queue          --all --remember
+queue          --all --remember --days
 read           --into --json --local
 run            --print --role --llm
 secret         --lang --window

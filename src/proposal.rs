@@ -772,9 +772,9 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
     decide_until(root, state, config, id, word, by, known, None)
 }
 
-/// [`decide`]; `until`: a rule gives what a label's change adds until that unix second only.
+/// [`decide`]; `until`: what a label's change adds is given until that unix second only.
 #[allow(clippy::too_many_arguments)] // as decide, and until when
-fn decide_until(
+pub(crate) fn decide_until(
     root: &Path,
     state: &Path,
     config: &Path,
@@ -801,6 +801,9 @@ fn decide_until(
         }
         if rule && (!matches!(p.what, What::Def | What::Label) || word != "apply") {
             return Err(format!("{id} is the person's to {word}: a rule applies only a proposed definition, or a label inside its frame"));
+        }
+        if until.is_some() && (p.what != What::Label || word != "apply") {
+            return Err(format!("{id}: only a proposed label that is applied is given for days"));
         }
         let widens = rule && p.what == What::Label && frame::may_by_rule(root, config, state, &p, &crate::label::text_of(root, &p.compartment)?, until)?;
         if word == "apply" && !audited(root, &p)? {
@@ -837,10 +840,9 @@ fn decide_until(
             "reject" => json!({ "proposal": id, "rejected": true }),
             "apply" => match p.what {
                 What::Label => {
-                    let v = match until.filter(|_| widens) {
-                        Some(until) => frame::lend(root, &p, by, until, known)?,
-                        None => crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, by.starts_with("person:"))?,
-                    };
+                    let may_widen = widens || by.starts_with("person:");
+                    let term = until.map(|until| crate::frame::lent::Term { source: p.id.clone(), until });
+                    let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, may_widen, term)?;
                     json!({ "proposal": id, "label": v })
                 }
                 What::Policy => {

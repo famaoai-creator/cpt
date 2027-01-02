@@ -1,4 +1,4 @@
-//! What `cpt autonomy tick` does with labels: takes back what a rule gave for a time and is
+//! What `cpt autonomy tick` does with labels: takes back what was given for a time and is
 //! over, and asks the rules (and their keys) of the widenings that wait.
 use crate::*;
 
@@ -10,7 +10,7 @@ pub(crate) fn lent_tick(root: &Path, state: &Path, now: i64) -> Result<Vec<serde
         match cpt::frame::lent::settle(root, state, id.as_str(), now) {
             Ok(done) => out.extend(done),
             Err(e) => {
-                let why = format!("what a rule gave {id}'s label for a time is over and could not be taken back: {}", e.message);
+                let why = format!("what {id}'s label was given for a time is over and could not be taken back: {}", e.message);
                 let day = cpt::clock::date(now);
                 let _ = cpt::queue::inform_once(root, state, &id, &format!("label-over:{id}:{day}"), &why, now);
                 out.push(json!({ "decision": "label", "compartment": id, "error": why }));
