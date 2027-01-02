@@ -3569,7 +3569,9 @@ fn waiting_shows_this_compartments_questions_and_stalled_loops_and_withholds_und
     let s = server(&t, &token);
     assert_eq!(
         work_reply(&s, "waiting", json!({})),
-        json!({ "compartment": "dev", "open_count": 0, "questions": [], "next_offset": null, "stalled_loops": [] })
+        json!({ "compartment": "dev", "open_count": 0, "questions": [], "next_offset": null, "stalled_loops": [],
+            "delivery_health": { "pending_count": 0, "sending_count": 0, "oldest_sending_age_seconds": null,
+                "stuck_count": 0, "last_error_class": null } })
     );
 
     // Work delivered for review, and an envelope whose words nobody let out yet.
@@ -3612,6 +3614,9 @@ fn waiting_shows_this_compartments_questions_and_stalled_loops_and_withholds_und
     assert_eq!((answers[0]["text"].as_str(), answers[0]["since"].as_i64()), (Some("which format?"), Some(5)), "the oldest first");
     assert!(answers[1]["text_withheld"].as_str().unwrap().contains("another compartment"), "{v}");
     assert_eq!(v["stalled_loops"], json!([{ "name": "digest", "reason": "failures", "last_success_or_install": 7, "every_seconds": 300 }]));
+    // The draft envelope waits to be posted; nothing is sending yet.
+    assert_eq!(v["delivery_health"]["pending_count"], 1, "{v}");
+    assert_eq!(v["delivery_health"]["sending_count"], 0, "{v}");
 
     // Pages, and arguments out of range.
     let page = work_reply(&s, "waiting", json!({ "limit": 3 }));
@@ -3624,6 +3629,27 @@ fn waiting_shows_this_compartments_questions_and_stalled_loops_and_withholds_und
 
     // Reading it answers nothing, and an unreadable queue names no path.
     assert_eq!(work_reply(&s, "waiting", json!({}))["open_count"], 5);
+
+    // A bell whose post failed long ago and will not be posted again on its own: counts,
+    // age and the failure's class are told, its words and destination are not.
+    let now = cpt::clock::now_unix();
+    let fates = json!({
+        "e-stuck": { "status": "sending", "at": now - 7_200, "by": "run:r-1",
+            "error_class": "channel_program_failed" },
+        "e-retrying": { "status": "sending", "at": now - 60, "by": "run:r-1",
+            "resend": { "tries": 1, "first": now - 3_600, "next": now + 600 },
+            "error_class": "channel_timeout" },
+        "e-sent": { "status": "sent", "at": now - 10, "posted": "p-1" },
+    });
+    fs::create_dir_all(t.state.join("send")).unwrap();
+    fs::write(t.state.join("send/dev.json"), fates.to_string()).unwrap();
+    let health = work_reply(&s, "waiting", json!({}))["delivery_health"].clone();
+    assert_eq!(health["pending_count"], 0, "{health}");
+    assert_eq!(health["sending_count"], 2, "{health}");
+    assert_eq!(health["stuck_count"], 1, "{health}");
+    assert!((7_200..7_260).contains(&health["oldest_sending_age_seconds"].as_i64().unwrap()), "{health}");
+    assert_eq!(health["last_error_class"], "channel_timeout", "the most recent failure: {health}");
+
     fs::write(t.state.join("queue/queue.json"), "{ broken").unwrap();
     let (ok, text) = call(&s, "waiting", json!({}));
     assert!(!ok && text.contains("cpt queue") && !text.contains(t.state.to_str().unwrap()), "{text}");

@@ -291,7 +291,7 @@ impl ExternalServer {
             ]);
             out.push(tool(
                 "waiting",
-                "What waits on the person in this compartment, oldest first: open questions of cpt queue (kind, decision, since when, and the text where it may be shown) and loops that stalled. Check it when a cpt-notify bell arrives. Nothing here can be answered through this bridge. Gated as egress to this grant's destination.",
+                "What waits on the person in this compartment, oldest first: open questions of cpt queue (kind, decision, since when, and the text where it may be shown), loops that stalled, and delivery_health (envelopes pending or sending, the oldest sending age, how many will not be posted again on their own, and the class of the last post failure; never an envelope's words). Check it when a cpt-notify bell arrives, and to notice a bell that never arrived. Nothing here can be answered through this bridge. Gated as egress to this grant's destination.",
                 waiting::fields(),
                 &[],
                 read_only_ann(),

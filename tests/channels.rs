@@ -1474,3 +1474,17 @@ fn the_webhook_program_refuses_what_it_should_not_carry_and_takes_a_2xx_as_recei
     refused(HOOK_SECRET, json!({ "schema": "cpt.channel/1", "op": "read", "from": url }), "only sends");
     assert_eq!(got.lock().unwrap().len(), 4);
 }
+
+/// A post failure is kept beside its envelope as a fixed class word, never its text, so
+/// delivery health can be told outside without quoting a path or a program's words.
+#[test]
+fn post_failures_classify_into_fixed_words() {
+    let class = cpt::channel::error_class;
+    assert_eq!(class("no channel program cpt-channel-webhook beside cpt: install it there"), "channel_program_missing");
+    assert_eq!(class("cannot start /private/path/prog: No such file"), "channel_program_unusable");
+    assert_eq!(class("the channel backend prog did not answer within 30 s and was stopped"), "channel_timeout");
+    assert_eq!(class("http send: HTTP 500"), "http_status");
+    assert_eq!(class("http send: connection refused"), "http_unreachable");
+    assert_eq!(class("cpt-channel-webhook failed: the signing secret must be at least 32 characters"), "channel_program_failed");
+    assert_eq!(class("something else entirely"), "transport_failed");
+}
