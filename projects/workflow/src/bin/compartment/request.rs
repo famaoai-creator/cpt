@@ -154,7 +154,13 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>) -> Result<Va
         return Err("request or plan changed; preview again");
     }
     args.extend(["--apply", &core_pin]);
-    let result = cpt.call_bounded(&args, "cpt.do/1", 4 << 20).map_err(|_| "application failed; check autonomy and current Work before replanning")?;
+    // A live session owns its timeout. Bound non-interactive setup and intake.
+    let result = if r.run { cpt.call_bounded(&args, "cpt.do/1", 4 << 20) } else { cpt.call_within(&args, "cpt.do/1", 4 << 20, Duration::from_secs(90)) }
+        .map_err(|e| match e.kind.as_str() {
+            "timeout" => "application timed out; inspect setup and Work before retrying",
+            "people_only" => "not delegated; inspect autonomy rules and replan",
+            _ => "application failed; check autonomy and current Work before replanning",
+        })?;
     let v = result.value;
     if !result.held || v["stage"] != "started" || v["compartment"] != scope || v["works"].as_array().is_none_or(Vec::is_empty) {
         return Err("work start unconfirmed; inspect Work before retrying");

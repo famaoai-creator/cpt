@@ -490,6 +490,21 @@ fn steward_matches_requests_and_separates_link_and_monthly_authority() {
         assert!(!v.to_string().contains("private-clause"));
         v
     };
+    for (text, reason) in [
+        ("C社の毎月の請求を停止してください", "review_schedule"),
+        ("Cancel monthly billing for C社", "review_schedule"),
+        ("C社の毎月の請求", "check_billing_file"),
+    ] {
+        let mut ambiguous = request.clone();
+        ambiguous["what"] = json!(text);
+        if reason == "check_billing_file" {
+            ambiguous["file"] = json!("contract.txt");
+        }
+        let result = run(&ambiguous, &[], true);
+        assert_eq!(result["actions"].as_array().unwrap().len(), 1);
+        assert_eq!(result["actions"][0]["next"], reason);
+        assert!(result["actions"][0].get("apply_sha256").is_none());
+    }
     let mut fresh = request.clone();
     fresh["clients"][0].as_object_mut().unwrap().remove("compartment");
     let collision = run(&fresh, &[], true);
@@ -537,8 +552,19 @@ fn steward_matches_requests_and_separates_link_and_monthly_authority() {
     request.as_object_mut().unwrap().remove("file");
     run(&request, &["--tick"], false);
     request["managed_root"] = json!(t.root);
+    let mut missing = request.clone();
+    missing["clients"][0]["compartment"] = json!("absent");
+    missing["clients"][0].as_object_mut().unwrap().remove("reader");
+    assert_eq!(run(&missing, &["--tick"], false)["stage"], "partial");
+    assert!(!t.root.join("absent").exists());
+    let route = t.root.join(cpt::AGREEMENTS_FILE);
+    let saved = fs::read_to_string(&route).unwrap();
+    fs::write(&route, saved.replace("backup = false", "backup = true")).unwrap();
+    assert_eq!(run(&request, &[], true)["actions"][2]["next"], "review_agreement");
+    fs::write(&route, saved).unwrap();
     let partial = run(&request, &["--tick"], false);
     assert_eq!(partial["stage"], "partial");
+    assert!(partial["actions"][1]["reason"].is_string());
     let files: Value = serde_json::from_slice(&t.cpt("").args(["ext", "files"]).output().unwrap().stdout).unwrap();
     let kit: Vec<_> = files["items"].as_array().unwrap().iter().filter_map(|i| i["file"].as_str()).filter(|n| n.starts_with("kits/solo-office/")).collect();
     assert!(!kit.is_empty());
@@ -548,9 +574,24 @@ fn steward_matches_requests_and_separates_link_and_monthly_authority() {
         [[rule]]\ndecision='define'\ncompartment='client-orchid'\nmode='live'\n",
         json!(kit)
     );
+    // First client accepts the shared kit. The second must plan against that new state.
+    let grants = format!(
+        "{grants}[[rule]]\ndecision='label'\ncompartment='other'\nwhat=['widen']\nmode='live'\n\
+      [[rule]]\ndecision='define'\ncompartment='other'\nmode='live'\n"
+    );
     fs::write(t.config.join("autonomy.toml"), grants).unwrap();
+    t.label("other", "other", "");
+    let mut roster = request.clone();
+    let mut profile = roster["clients"][0].clone();
+    profile["compartment"] = json!("other");
+    profile["boundary"]["owner"] = json!("other");
+    profile.as_object_mut().unwrap().remove("reader");
+    roster["clients"].as_array_mut().unwrap().push(profile);
     for _ in 0..2 {
-        let tick = run(&request, &["--tick"], true);
+        let tick = run(&roster, &["--tick"], true);
+        assert_eq!(tick["actions"][4]["result"]["compartment"], "other");
+        assert_eq!(tick["actions"][4]["result"]["works"][0]["work"], "w1");
+        assert_eq!(tick["actions"][2]["next"], "review_handoff");
         assert_eq!(tick["actions"][1]["result"]["works"][0]["work"], "w1", "{tick}");
     }
     request["clients"][0]["until"] = json!("2020-01-01");

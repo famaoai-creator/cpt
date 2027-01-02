@@ -343,7 +343,7 @@ pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                 .iter()
                 .map(|x| {
                     let folder = dirs.iter().find(|(c, _)| c == &x.owner).map(|(_, d)| d.join(&x.path));
-                    json!({ "id": x.id, "owner": x.owner, "reader": x.reader, "path": x.path, "until": x.until,
+                    json!({ "id": x.id, "owner": x.owner, "reader": x.reader, "path": x.path, "until": x.until, "backup":x.backup,
                             "in_force": x.in_force(&today), "folder": folder, "folder_exists": folder.as_ref().is_some_and(|f| f.is_dir()) })
                 })
                 .collect();

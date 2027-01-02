@@ -456,7 +456,7 @@ fn encode_template(template: &Value) -> Result<String, &'static str> {
 }
 
 fn main() {
-    const HELP: &str = "cpt-compartment-plan [--init] < template.json   Read-only checks for compartments, kits, agreements and tracked Work (--init prints a starter template).\ncpt-compartment-plan --request [--apply <sha256>] < request.json   Route and plan a request. Only --apply starts work.\ncpt-compartment-plan --steward [--apply <sha256> | --tick] < steward.json   Match a client or review active clients. Apply one action.";
+    const HELP: &str = "cpt-compartment-plan [--init] < template.json   Read-only checks for compartments, kits, agreements and tracked Work (--init prints a starter template).\ncpt-compartment-plan --request [--apply <sha256>] < request.json   Route and plan a request. Only --apply starts work.\ncpt-compartment-plan --steward [--apply <sha256> | --tick] < steward.json   Preview clients. --apply takes one action. --tick opens enrolled monthly Work in the named root, never creates agreements.";
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
         println!("{HELP}");

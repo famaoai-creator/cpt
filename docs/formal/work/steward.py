@@ -5,6 +5,7 @@ Code: projects/workflow/src/bin/compartment/steward.rs execute, src/agreement/li
 Property: A monthly tick never links or creates a compartment. A route needs
   exact authority, fresh metadata and an unused path. Rechecking under the
   writer lock prevents two contenders from committing the same plan.
+  A prior kit installation cannot invalidate later monthly plans.
 Result: All input combinations and both writer orders pass. Dropping the
   final check or admitting a general rule yields a counterexample.
 
@@ -34,7 +35,20 @@ def writers(order, recheck):
     return commits
 
 
+def monthly_batch(installed, replan):
+    snapshot = installed
+    results = []
+    for _ in range(2):
+        planned = installed if replan else snapshot
+        results.append(planned == installed)
+        installed = True
+    return results
+
+
 if __name__ == "__main__":
+    for initial in (True, False):
+        assert all(monthly_batch(initial, True))
+    assert monthly_batch(False, False) == [True, False]
     mutant = False
     for facts in product((False, True), repeat=10):
         tick, link, root, monthly, active, known, fresh, exact, general, free = facts

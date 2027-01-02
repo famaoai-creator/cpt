@@ -75,8 +75,13 @@ fn mentions(text: &str, alias: &str) -> bool {
 }
 
 fn monthly(text: &str) -> bool {
-    (text.contains("毎月") || text.contains("月次") || text.contains("monthly"))
-        && (text.contains("請求") || text.contains("invoic") || text.contains("billing"))
+    (text.contains("毎月") || text.contains("月次") || mentions(text, "monthly"))
+        && (text.contains("請求") || text.contains("invoic") || mentions(text, "billing"))
+}
+
+fn change_schedule(text: &str) -> bool {
+    ["停止", "中止", "止め", "やめ", "解約", "解除", "取り消", "取消", "不要", "しない", "変更", "休止", "キャンセル"].iter().any(|w| text.contains(w))
+        || ["stop", "cancel", "pause", "disable", "change", "skip", "no", "not", "don't"].iter().any(|w| mentions(text, w))
 }
 
 enum Operation {
@@ -162,6 +167,23 @@ impl Plan<'_> {
     }
 }
 
+fn run_monthly(op: &Operation, cpt: &Cpt, root: &str, id: &str, date: &str) -> Result<Value, &'static str> {
+    let preview = op.call(cpt, None)?;
+    if preview["compartment"] != id
+        || preview["plan"]["managed_root"] != root
+        || preview["plan"]["task"]["task"] != "solo-office"
+        || preview["run"] != false
+        || !matches!(preview["action"].as_str(), Some("update" | "reuse"))
+    {
+        return Err("check the existing compartment and preview solo-office setup");
+    }
+    let pin = preview["plan_sha256"].as_str().ok_or("monthly plan is not ready")?;
+    if !cpt_client::rfc3339_unix(cpt_client::now_unix()).starts_with(date) {
+        return Err("UTC date changed; repeat the check");
+    }
+    op.call(cpt, Some(pin))
+}
+
 pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>, tick: bool) -> Result<Value, &'static str> {
     request::operator(cpt)?;
     let r = decode(bytes)?;
@@ -180,18 +202,31 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>, tick: bool) 
         out["candidates"] = json!(selected.iter().map(|c| &c.compartment).collect::<Vec<_>>());
         return Ok(out);
     }
+    let recurring = monthly(&text);
+    let contract = text.contains("契約") || mentions(&text, "contract") || mentions(&text, "nda");
+    // Never turn a cancellation or a dropped billing attachment into a fresh invoice task.
+    if recurring && (change_schedule(&text) || (!contract && !r.file.is_empty())) {
+        if apply.is_some() {
+            return Err("clarify the monthly request before applying");
+        }
+        out["boundary_review"] = json!([]);
+        let next = if change_schedule(&text) { "review_schedule" } else { "check_billing_file" };
+        out["actions"] = json!([{"kind":"monthly","compartment":selected[0].compartment,"next":next,"monthly_enabled":selected[0].monthly}]);
+        return Ok(out);
+    }
     let base = read(cpt, &["guide"], "cpt.guide/1")?;
     let root = base["managed_root"].as_str().ok_or("run inside a managed tree")?;
     if !r.managed_root.is_empty() && root != r.managed_root {
         return Err("managed_root mismatch");
     }
     let existing = base["compartments"].as_array().ok_or("missing compartment list")?;
-    let agreements = read(cpt, &["agreement", "list"], "cpt.agreements/1")?;
+    let agreements = if selected.iter().any(|c| !c.reader.is_empty()) { read(cpt, &["agreement", "list"], "cpt.agreements/1")? } else { json!({"items":[]}) };
     let items = agreements["items"].as_array().ok_or("missing agreements")?;
     let now = cpt_client::rfc3339_unix(cpt_client::now_unix());
     let today = days_of(&now[..10]).ok_or("invalid UTC date")?;
     let mut plan = Plan { root, cpt, input: sha256_hex(bytes), rows: vec![], ready: vec![] };
     let mut scopes = Vec::new();
+    let mut scheduled = Vec::new();
     for c in selected {
         let id = &c.compartment;
         let active = existing.iter().any(|n| n == id);
@@ -257,8 +292,7 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>, tick: bool) 
         if days < 0 {
             continue;
         }
-        let contract = text.contains("契約") || text.contains("contract") || mentions(&text, "nda");
-        let recurring = monthly(&text);
+
         if !review && (!recurring || contract) {
             // Keep single-task routing on the CPT shelf (including contract offboarding).
             plan.offer(c, "work", work(&r, c, None, recurring && contract))?;
@@ -266,7 +300,10 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>, tick: bool) 
         if recurring && !c.monthly {
             plan.rows.push(json!({"kind":"monthly","compartment":id,"next":"confirm_monthly"}));
         }
-        if c.monthly && (recurring || review && active) {
+        if tick && c.monthly && active {
+            scheduled.push((c, plan.rows.len()));
+            plan.rows.push(json!({"kind":"monthly","compartment":id,"next":"check_monthly"}));
+        } else if c.monthly && (recurring || review && active) {
             plan.offer(c, "monthly", work(&r, c, Some(&now[..7]), false))?;
         }
         if !c.reader.is_empty() {
@@ -277,7 +314,12 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>, tick: bool) 
             } else if routes.is_empty() {
                 plan.offer(c, "agreement", Operation::Link(vec!["agreement".into(), "link".into(), id.clone(), c.reader.clone(), key, c.until.clone()]))?;
                 continue;
-            } else if routes.len() == 1 && routes[0]["in_force"] == true && routes[0]["path"] == format!("share/{}", c.reader) && routes[0]["until"] == c.until
+            } else if routes.len() == 1
+                && routes[0]["backup"] == false
+                && items.iter().filter(|a| a["id"] == routes[0]["id"]).count() == 1
+                && routes[0]["in_force"] == true
+                && routes[0]["path"] == format!("share/{}", c.reader)
+                && routes[0]["until"] == c.until
             {
                 "review_handoff"
             } else {
@@ -295,17 +337,23 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>, tick: bool) 
         }
     }
     if tick {
-        let mut partial = plan.rows.iter().any(|row| row["next"] == "check_clock" || row["next"] == "confirm_compartment" || row["next"] == "check_setup");
-        for row in plan.rows.iter_mut().filter(|row| row["kind"] == "monthly") {
-            let step = plan.ready.iter().find(|(pin, _, _)| row["apply_sha256"] == *pin);
-            if let Some((_, op, inner)) = step.filter(|_| matches!(row["preview"]["action"].as_str(), Some("update" | "reuse"))) {
-                if let Ok(result) = op.call(cpt, Some(inner)) {
-                    *row = json!({"kind":"monthly","compartment":row["compartment"],"result":result});
-                    continue;
+        // Installing the kit for one scope changes the plan for later scopes.
+        // Finish all roster checks first, then plan each monthly item just before use.
+        let mut partial = plan.rows.iter().any(|row| {
+            matches!(
+                row["next"].as_str(),
+                Some("check_clock" | "confirm_compartment" | "check_setup" | "check_or_create" | "check_compartments" | "review_reuse")
+            )
+        });
+        for (client, index) in scheduled {
+            let op = work(&r, client, Some(&now[..7]), false);
+            match run_monthly(&op, cpt, root, &client.compartment, &now[..10]) {
+                Ok(result) => plan.rows[index] = json!({"kind":"monthly","compartment":client.compartment,"result":result}),
+                Err(reason) => {
+                    plan.rows[index]["reason"] = json!(reason);
+                    partial = true;
                 }
             }
-            row["next"] = json!("check_monthly");
-            partial = true;
         }
         out["stage"] = json!(if partial { "partial" } else { "checked" });
     }
