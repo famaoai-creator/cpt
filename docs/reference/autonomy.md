@@ -9,6 +9,7 @@
   - [ラベルの枠（任せてよい設定の上限）](#frame)
     - [規則の枠](#rule-frame)
   - [Cedar で書く（統制パックと gate）](#cedar)
+- [期限付きの区画間読み取り許可](#agreement-link)
 
 <a id="policy"></a>
 
