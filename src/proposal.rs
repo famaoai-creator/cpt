@@ -47,6 +47,7 @@ mod mcp_setup;
 mod rules;
 
 use crate::label::{CompartmentId, Label, LABEL_FILE};
+use cpt_core::actor::Actor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -617,7 +618,7 @@ pub fn title(root: &Path, config: &Path, state: &Path, p: &Proposal) -> String {
                 None => format!("change {}'s label (narrows it){mark}", p.compartment),
             }
         }
-        What::Policy => format!("add to your policy ({})", config.join(crate::autonomy::POLICY_FILE).display()),
+        What::Policy => format!("add to your policy ({}){}", config.join(crate::autonomy::POLICY_FILE).display(), rules::framed(config, state, p)),
         What::Ext => format!(
             "{} the extension grant {} for {} and accept it (sha256 {}): yours alone, at the terminal",
             if before.as_deref().is_some_and(|b| !b.is_empty()) { "replace" } else { "write" },
@@ -761,12 +762,6 @@ pub fn bare_programs(config: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Whether `by` is a person answering on a channel (`person:<user>@<compartment>/<channel>`),
-/// rather than a local terminal or console person whose account name itself contains `@`.
-pub(crate) fn channel_person(by: &str) -> bool {
-    by.strip_prefix("person:").is_some_and(|rest| rest.rsplit_once('@').is_some_and(|(_, via)| via.contains('/')))
-}
-
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.
 pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by: &str, known: &dyn Fn(&str) -> bool) -> Result<Value, String> {
     decide_until(root, state, config, id, word, by, known, None)
@@ -786,8 +781,10 @@ pub(crate) fn decide_until(
 ) -> Result<Value, String> {
     // A rule's name (`policy:…`) comes only from the host, which asked the rule (`cpt def
     // apply`, `cpt label propose`); it applies a definition, or a label inside its frame.
-    let rule = by.starts_with("policy:");
-    if !by.starts_with("person:") && !rule {
+    let actor = Actor::parse(by);
+    let rule = matches!(actor, Actor::Rule(_));
+    let operator = actor.speaks_for_operator();
+    if !operator && !rule {
         return Err(format!("a proposal is the person's to apply or reject, not {by}'s"));
     }
     // One step under the proposals' lock: checked, applied and marked, so two answers at
@@ -811,7 +808,7 @@ pub(crate) fn decide_until(
         }
         // An answer on a channel is `person:<user>@<compartment>/<channel>`: whoever can write there. A rule of
         // the policy, or a label that widens, is applied only at the terminal or the console.
-        if word == "apply" && channel_person(by) {
+        if word == "apply" && matches!(actor, Actor::Channel { .. }) {
             let widens = match p.what {
                 What::Policy => Some("a rule of the policy".to_owned()),
                 What::Ext => Some("an extension grant".to_owned()),
@@ -840,7 +837,7 @@ pub(crate) fn decide_until(
             "reject" => json!({ "proposal": id, "rejected": true }),
             "apply" => match p.what {
                 What::Label => {
-                    let may_widen = widens || by.starts_with("person:");
+                    let may_widen = widens || operator;
                     let term = until.map(|until| crate::frame::lent::Term { source: p.id.clone(), until });
                     let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, may_widen, term)?;
                     json!({ "proposal": id, "label": v })
@@ -893,12 +890,12 @@ pub(crate) fn decide_until(
             _ => return Err("apply or reject".into()),
         };
         // What a `save-shadow` rule in the shadow would have done is compared with this.
-        if p.what == What::Policy && by.starts_with("person:") {
+        if p.what == What::Policy && operator {
             let said = if word == "apply" { crate::autonomy::SAVE_SHADOW } else { "reject" };
             // The change is made: a record that cannot be written does not undo it.
             let _ = crate::autonomy::person_decided(state, &["external"], &rules::shadow_subject(&p.text), said, by);
         }
-        if p.what == What::Label && by.starts_with("person:") {
+        if p.what == What::Label && operator {
             frame::compared(state, id, word == "apply", by);
         }
         if let Some(x) = s.items.iter_mut().find(|x| x.id == id) {

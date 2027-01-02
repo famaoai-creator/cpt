@@ -195,7 +195,7 @@ pub use holds::{check_scope, held, hold, holds, unhold, unhold_by_rule, unhold_e
 pub use kernel::Facts;
 pub use load::load;
 pub const DEFAULT_TZ: &str = "+00:00";
-pub use matching::{scope_compartment, scopes_of};
+pub use matching::{names_operation, scope_compartment, scopes_of};
 pub use oversight::{check, digest, handoff_outcome, rule_outcome, samples};
 pub use policy::{builtin_rules, decided_by, rule_id, rule_of, unmatched, Breaker, Effective, KeyRecord, Mode, Pack, Policy, Remind, Rule, Via};
-pub use zone::{parse_tz, Zone};
+pub use zone::{narrower_hours, parse_tz, Zone};

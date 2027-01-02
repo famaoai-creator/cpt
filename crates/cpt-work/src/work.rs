@@ -1,5 +1,6 @@
 //! Restore work from a compartment's verified audit rows. The identity type is
 //! supplied by the host so the service never needs access to the label store.
+use cpt_core::actor::Actor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -411,7 +412,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                     w.notes.push(format!("{ev} by {by}: {n}"));
                     // Only what the person decided: cpt records the evidence and delivery it
                     // settles after an agent's turn under the name of who handed the work on.
-                    if by.starts_with("person:") && matches!(ev, "verdict" | "rounds" | "retract") {
+                    if Actor::parse(&by).speaks_for_operator() && matches!(ev, "verdict" | "rounds" | "retract") {
                         let at = l["time"].as_str().unwrap_or_default().to_owned();
                         w.said.push(Said { event: ev.to_owned(), by: by.clone(), at, note: n.to_owned() });
                     }
@@ -527,7 +528,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                     "verdict" => {
                         w.verdict_note = l["note"].as_str().filter(|n| !n.trim().is_empty()).map(|n| cpt_client::clip(n, 320));
                         w.decided_at = l["time"].as_str().and_then(cpt_core::clock::parse);
-                        if by.starts_with("person:") && w.advice.as_ref().is_some_and(|a| a["verdict"] == "ok") {
+                        if Actor::parse(&by).speaks_for_operator() && w.advice.as_ref().is_some_and(|a| a["verdict"] == "ok") {
                             w.human_reviews += 1;
                             w.human_accepts += u32::from(l["verdict"] == "accept");
                         }

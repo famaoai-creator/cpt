@@ -128,6 +128,7 @@ pub fn finish<E: Into<Box<dyn std::error::Error>>>(program: &str, result: Result
     std::process::ExitCode::from(e.exit_code())
 }
 
+pub use cpt_core::actor;
 pub use cpt_core::endpoint;
 
 pub mod connector;

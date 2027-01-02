@@ -11,6 +11,7 @@ extern crate std;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 
+pub mod actor;
 pub mod carried;
 pub mod clock;
 pub mod endpoint;

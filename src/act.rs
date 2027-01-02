@@ -31,6 +31,7 @@
 use crate::audit;
 use crate::label::CompartmentId;
 use crate::origin::Origin;
+use cpt_core::actor::Actor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -1285,7 +1286,7 @@ fn refuse_impl(
         fate.status = Status::Refused;
         fate.outcome = Some(REFUSED.into());
         fate.at = Some(now);
-        fate.by = Some(format!("policy:{}", no.rule));
+        fate.by = Some(Actor::Rule(&no.rule).to_string());
         fate.refused = Some(no.clone());
         Ok(())
     })?;
@@ -1293,7 +1294,7 @@ fn refuse_impl(
         root,
         &e,
         "refused",
-        json!({ "by": format!("policy:{}", no.rule), "key": no.key, "words_sha256": audit::sha256_hex(no.text.as_bytes()), "words_chars": no.text.chars().count() }),
+        json!({ "by": Actor::Rule(&no.rule).to_string(), "key": no.key, "words_sha256": audit::sha256_hex(no.text.as_bytes()), "words_chars": no.text.chars().count() }),
     )?;
     crate::matter::record_act(root, c, m, id, &e.action(), REFUSED, &Value::Null, e.matter_state.as_deref())?;
     Ok(())

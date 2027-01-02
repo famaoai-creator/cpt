@@ -142,7 +142,7 @@ pub fn answer(root: &Path, state: &Path, config: &Path, reg: &Registered, id: &s
     if !shown_to(reg, &q) || !in_tree(&tree_identity(root)?, &q) || q.kind == Kind::Inform {
         return Err(crate::CptError::refused(format!("{id} is not a question surface '{}' may answer (cpt's decisions are answered where they are; a surface answers extensions' questions of its scopes)", reg.name)));
     }
-    queue::answer(root, state, config, id, word, note, &format!("person via {}", reg.name), &from_of(&reg.name), now)?;
+    queue::answer(root, state, config, id, word, note, &cpt_core::actor::Actor::Surface(&reg.name).to_string(), &from_of(&reg.name), now)?;
     Ok(view(&queue::get(state, id)?))
 }
 

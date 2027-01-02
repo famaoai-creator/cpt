@@ -37,6 +37,7 @@ use crate::audit;
 use crate::handoff::Agent;
 use crate::intake::{compartments, Compartment};
 use crate::label::{CompartmentId, Label};
+use cpt_core::actor::Actor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -502,7 +503,7 @@ pub fn decide(root: &Path, state: &Path, c: &CompartmentId, id: &str, d: Decide,
             Decide::Drop => None,
             Decide::Take => {
                 apply_reservation(p, &s);
-                if let (Some(why), false) = (&p.person, by.starts_with("person:")) {
+                if let (Some(why), false) = (&p.person, Actor::parse(by).speaks_for_operator()) {
                     return Err(format!("{c}/{id} is the person's to take ({why}), not {by}'s"));
                 }
                 Some(crate::intake::put(root, state, c, &s.into, &p.item_name(), &p.text(c), by)?)
@@ -519,7 +520,7 @@ pub fn decide(root: &Path, state: &Path, c: &CompartmentId, id: &str, d: Decide,
         &json!({ "tool": "cpt intake", "access": "intake", "event": format!("scout-{}", if d == Decide::Take { "taken" } else { "dropped" }),
                  "allowed": true, "compartment": c, "proposal": id, "sha256": audit::sha256_hex(p.text(c).as_bytes()), "into": s.into, "by": by }),
     )?;
-    if by.starts_with("person:") {
+    if Actor::parse(by).speaks_for_operator() {
         crate::autonomy::person_decided(state, &["dispatch"], &subject(c, id).0, word, by)?;
     }
     Ok(json!({ "compartment": c, "proposal": id, "state": p.state, "item": put.map(|v| v["path"].clone()) }))

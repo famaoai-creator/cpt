@@ -7,6 +7,7 @@
   - [会社や役割ごとに統制のひな形を追加する](#external-templates)
   - [規則の書き方](#rules)
   - [ラベルの枠（任せてよい設定の上限）](#frame)
+    - [規則の枠](#rule-frame)
   - [Cedar で書く（統制パックと gate）](#cedar)
 
 <a id="policy"></a>
@@ -312,6 +313,28 @@ cpt queue answer <q> apply      # 人の一語で適用（reject で見送り）
 - だれが狭めたかは区別しません。規則やプログラムが狭めたものも、戻すときは人に聞きます。
 - ラベルのファイルを手で直した場合は、cpt が最後に見たラベルと比べて分かります。cpt が一度も見ないうちに、手で足して手で外したものは分かりません。
 - 枠を決め直すと、そこから覚え直します。同じ枠を出し直してもかまいません。いま対象のものは `cpt label frame show` の `asked` に出ます。
+
+<a id="rule-frame"></a>
+
+#### 規則の枠
+
+AI が出す規則の案（`cpt autonomy propose` など）にも、任せてよい上限を決められます。`<config>/controls/rule-frames/<compartment>.toml` に、`autonomy.toml` と同じ `[[rule]]` の形で、「ここまで広い規則なら任せてよい」ものを並べます。
+
+```toml
+[[rule]]
+decision = "dispatch"
+compartment = "company-b"   # ファイル名と同じコンパートメントだけ
+mode = "live"               # 書かなければ、影モードの規則だけが枠に収まる
+daily = 10                  # 規則を何本足しても、合わせて1日10件まで
+```
+
+枠を決めても、規則は自動では有効になりません。案の見出しに `INSIDE the frame you set`、`OVER the frame you set (<超えるもの>)`、`its frame is not used: <理由>` の印が付き、人が今までどおり決めます。
+
+- **比べるのは、案を足した後の全体です。** 同じ判断を行う live の規則を、人が書いたものと `compartment = "*"` のものも含めて見ます。`daily` と、`spend` の `day`・`month` は合計で比べます。人の規則がすでに枠を超えていれば、同じ判断の案は枠に収まりません。
+- **すべての項目が枠の規則以下のときだけ収まります。** 枠に書いた制限（`to`、`hours`、`keys`、`sample` など）が案に無ければ超えています。`source` と `files`、`answer` の `keys` は同じ値のときだけ収まります。名前を書いた規則だけが行う操作（`what` の `reconcile` など）は、枠にもその名前が要ります。
+- 同じ判断を行う live の Cedar の規則があると、項目ごとに比べられないので、枠に収まらないとします。木の全体だけに書ける規則（`config`、`prune`、`update`）も、コンパートメントの枠には収まりません。
+- 受け入れるのは人だけです。プログラムは `cpt config put controls/rule-frames/<compartment>.toml` で下書きを置けますが、人が `cpt ext accept` で受け入れるまで使いません。受け入れた後に変わったり消えたりした枠も使いません。
+- 人が一度外した規則を戻す案は、まだ区別しません。ラベルの `taken` にあたる印はありません。
 
 #### 枠の中の案への答えを、影モードで比べる
 

@@ -170,6 +170,17 @@ fn before(p: &Policy, at: usize) -> impl Iterator<Item = &Effective> {
     })
 }
 
+/// What the person reads of the proposed rules `p` beside the frame they set for the rules of
+/// its compartment ([`crate::frame::rules`]); "" where there is none.
+pub(super) fn framed(config: &Path, state: &Path, p: &super::Proposal) -> String {
+    let verdict = || -> Result<crate::frame::Verdict, String> {
+        let policy = crate::autonomy::load(config)?;
+        let (written, proposed) = (super::rules_of(&policy_text(config)?)?, super::rules_of(&p.text)?);
+        Ok(crate::frame::rules::judge(config, state, &p.compartment, &policy, &written, &proposed))
+    };
+    crate::frame::mark(&verdict().unwrap_or_else(crate::frame::Verdict::Unusable))
+}
+
 /// Most rules one proposal saves at once, and most shadow rules a compartment has when one
 /// is added so: beyond them the person looks first.
 pub const MAX_SAVED: usize = 5;

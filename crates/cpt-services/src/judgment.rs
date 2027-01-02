@@ -35,7 +35,7 @@ impl Stat {
 /// The person's decision a line records, on which subject: true (yes) or false (no).
 fn person_outcome(l: &Value) -> Option<(String, bool)> {
     let by = l["by"].as_str()?;
-    if !by.starts_with("person:") {
+    if !cpt_core::actor::Actor::parse(by).speaks_for_operator() {
         return None;
     }
     let c = l["compartment"].as_str()?;

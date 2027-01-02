@@ -135,7 +135,8 @@ fn entries(w: &Work, qs: &[Question]) -> Vec<String> {
 /// The person's moves of matter `m` of `c` that gave a reason.
 fn moves(root: &Path, c: &CompartmentId, m: &str) -> Result<Vec<String>, String> {
     let rows = crate::index::load(root)?.matters(c.as_str())?;
-    let by_person = |l: &&Value| l["matter"] == m && l["event"] == "move" && l["by"].as_str().is_some_and(|b| b.starts_with("person:"));
+    let by_person =
+        |l: &&Value| l["matter"] == m && l["event"] == "move" && l["by"].as_str().is_some_and(|b| cpt_core::actor::Actor::parse(b).speaks_for_operator());
     Ok(rows
         .iter()
         .filter(by_person)

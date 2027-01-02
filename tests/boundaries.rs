@@ -443,6 +443,37 @@ fn core_code() -> Vec<(String, usize, String)> {
     out
 }
 
+/// Who a recorded `by` names, and so what it may decide, is read and written by
+/// `cpt_core::actor` alone: a second reading of the text would be a second answer.
+#[test]
+fn who_acted_is_read_and_written_by_one_implementation() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut code = core_code();
+    for dir in ["crates", "projects"] {
+        let mut files = Vec::new();
+        sources(&repo.join(dir), &mut files);
+        for f in files {
+            let rel = f.strip_prefix(repo).unwrap().display().to_string().replace('\\', "/");
+            if rel.contains("/tests/") || rel == "crates/cpt-core/src/actor.rs" {
+                continue;
+            }
+            let text = blank(&fs::read_to_string(&f).unwrap(), true);
+            code.extend(text.lines().enumerate().map(|(i, l)| (rel.clone(), i + 1, l.to_owned())));
+        }
+    }
+    let forms = ["person:", "person via ", "policy:", "agent:", "external:", "program:"];
+    let found: Vec<String> = code
+        .iter()
+        // The desk names the speakers of its own conversations so; they are no `by` of cpt's.
+        .filter(|(f, _, _)| !f.starts_with("projects/desk/src/"))
+        // A matter's cause is `<kind>:<who>:<time>`, and a delegated session's `--ref` its client.
+        .filter(|(_, _, l)| !l.contains("person:{by}:{}") && !l.contains("ext_ref = format!"))
+        .filter(|(_, _, l)| forms.iter().any(|x| ["starts_with", "strip_prefix", "format!"].iter().any(|c| l.contains(&format!("{c}(\"{x}")))))
+        .map(|(f, n, l)| format!("{f}:{n}: {}", l.trim()))
+        .collect();
+    assert!(found.is_empty(), "read or write who acted with cpt_core::actor::Actor (cpt_client::actor outside cpt):\n{}", found.join("\n"));
+}
+
 /// Text that carries another compartment's information (`cpt_core::carried`) cannot be
 /// formatted or serialized (the doc tests there and in `cpt_services::queue::Said` show it does
 /// not compile); it comes out only through named functions, each called only where it may be:
@@ -1209,7 +1240,7 @@ fn work_refusals(code: &str, allowed: &[&str]) -> Vec<String> {
 
 /// The modules cpt-work may reach in `std`, `cpt_client` and `cpt_core`: none reads a file,
 /// the environment, a process or the clock.
-const WORK_MODULES: [&str; 12] = [
+const WORK_MODULES: [&str; 13] = [
     "std::fmt",
     "std::collections",
     "std::path",
@@ -1220,6 +1251,7 @@ const WORK_MODULES: [&str; 12] = [
     "cpt_client::sha256_hex",
     "cpt_client::clip",
     "cpt_client::duration",
+    "cpt_core::actor",
     "cpt_core::pattern",
     "cpt_core::clock",
 ];
