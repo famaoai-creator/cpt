@@ -76,10 +76,7 @@ fn resolve(r: &Request, existing: &[Value]) -> Result<String, Value> {
 }
 
 pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>) -> Result<Value, &'static str> {
-    cpt.require_operator("compartment request").map_err(|_| "run requests outside an agent session")?;
-    if ["CPT_EXTERNAL_GRANT", "CPT_EXTERNAL_GRANT_FILE", "CPT_EXTERNAL_GRANT_KEYRING"].iter().any(|key| std::env::var_os(key).is_some()) {
-        return Err("run requests outside a session or external grant");
-    }
+    operator(cpt)?;
     let mut r = decode(bytes)?;
     let base = read(cpt, &["guide"], "cpt.guide/1")?;
     let root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
@@ -165,6 +162,13 @@ pub(super) fn execute(bytes: &[u8], cpt: &Cpt, apply: Option<&str>) -> Result<Va
     Ok(json!({"schema":"cpt.compartment-decision/1","stage":"started","action":out["action"],"compartment":scope,"works":v["works"],"run":r.run}))
 }
 
+pub(super) fn operator(cpt: &Cpt) -> Result<(), &'static str> {
+    cpt.require_operator("compartment request").map_err(|_| "run requests outside an agent session")?;
+    if ["CPT_EXTERNAL_GRANT", "CPT_EXTERNAL_GRANT_FILE", "CPT_EXTERNAL_GRANT_KEYRING"].iter().any(|key| std::env::var_os(key).is_some()) {
+        return Err("run requests outside a session or external grant");
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

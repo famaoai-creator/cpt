@@ -1,0 +1,22 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"cpt.steward-plan/1","x-owner":"projects/workflow",
+  "type":"object","additionalProperties":false,"required":["schema","stage"],
+  "properties":{
+    "schema":{"const":"cpt.steward-plan/1"},
+    "stage":{"enum":["need_client","choose_client","preview","applied","checked","partial"]},
+    "candidates":{"type":"array","maxItems":16,"items":{"type":"string"}},
+    "actions":{"type":"array","maxItems":64,"items":{
+      "type":"object","required":["kind","compartment"],
+      "properties":{"kind":{"enum":["work","review","agreement","monthly"]},"compartment":{"type":"string"},
+        "next":{"type":"string"},"preview":{"type":"object"},"apply_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}
+    }},
+    "boundary_review":{"type":"array"},
+    "result":{"type":"object","required":["stage"],"properties":{"stage":{"enum":["started","linked"]}}}
+  },
+  "oneOf":[
+    {"required":["candidates"],"properties":{"stage":{"enum":["need_client","choose_client"]}}},
+    {"required":["actions","boundary_review"],"properties":{"stage":{"enum":["preview","checked","partial"]}}},
+    {"required":["result"],"properties":{"stage":{"const":"applied"}}}
+  ]
+}

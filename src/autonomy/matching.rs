@@ -27,7 +27,12 @@ pub(super) fn names_fact(decision: &str, what: &str) -> bool {
 /// Whether `a` is an operation only a rule naming it in `what` takes. `update`: the update's
 /// name (`crate::update`), so no rule written for every decision installs a build.
 pub(super) fn opt_in(a: &Ask) -> bool {
-    a.decision == "filter" || a.decision == "update" || a.decision == "publish" || names_fact(a.decision, a.what) || OPT_IN.contains(&(a.decision, a.what))
+    a.decision == "agreement"
+        || a.decision == "filter"
+        || a.decision == "update"
+        || a.decision == "publish"
+        || names_fact(a.decision, a.what)
+        || OPT_IN.contains(&(a.decision, a.what))
 }
 
 /// Whether a rule for `decision` whose `what` has the entry `entry` (`None`: names nothing)

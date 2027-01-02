@@ -1,0 +1,23 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"cpt.compartment-steward/1","x-owner":"projects/workflow",
+  "type":"object","additionalProperties":false,"required":["schema","clients"],
+  "properties":{
+    "schema":{"const":"cpt.compartment-steward/1"},
+    "managed_root":{"type":"string","maxLength":4096},
+    "what":{"type":"string","maxLength":2048},
+    "file":{"type":"string","maxLength":4096},
+    "llm":{"$ref":"#/$defs/name"},
+    "clients":{"type":"array","minItems":1,"maxItems":16,"items":{
+      "type":"object","required":["aliases","boundary","until"],"additionalProperties":false,
+      "properties":{
+        "aliases":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"string","minLength":1,"maxLength":80}},
+        "boundary":{"type":"object","required":["owner","access","retention"],"additionalProperties":false,
+          "properties":{"owner":{"$ref":"#/$defs/name"},"access":{"$ref":"#/$defs/name"},"retention":{"$ref":"#/$defs/name"}}},
+        "compartment":{"$ref":"#/$defs/name"},"reader":{"$ref":"#/$defs/name"},
+        "until":{"type":"string","format":"date"},"monthly":{"type":"boolean","default":false}
+      }
+    }}
+  },
+  "$defs":{"name":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,62}$"}}
+}

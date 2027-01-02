@@ -184,6 +184,7 @@ spend = { currency = "JPY", each = 50000, day = 50000, month = 200000, payees = 
   | decision | コマンド | 規則に書ける条件 |
   |---|---|---|
   | accept / rework | 作業の引き渡し時、`cpt work review <id> --auto` | `recipe`、`advice`。再判定には `review_delivered = true` が必要。tick にも再判定させるときは `review_waiting = true` も |
+  | agreement | `cpt agreement link` | 送信元の `compartment` と `what` に[個別計画のハッシュ](#agreement-link) |
   | share | `cpt share` | `to`（送り先）、`keys` |
   | dispatch | `cpt intake dispatch`、`cpt intake poll`/`watch`（振り分け役の案） | `source`（`<c>/<源>`）、`keys`（項目が来たコンパートメントの役割が、送る前に項目を読む） |
   | handover | `cpt handover pack`、`cpt handover ack`、`cpt autonomy tick`（`end = "handover"`） | `to`（ラベルの `[handover.<名前>]`）、`keys`（束に入るファイルを全部読み、全員が OK のときだけ置く） |
@@ -547,3 +548,13 @@ permit (principal, action == Cpt::Action::"share", resource) when { context.keys
   プロセスは標準入力から対話式 SMT-LIB 2 を読み、判定とモデルを標準出力に返します。`cvc5` と `z3` の名前には組み込みの起動設定が使われます。
 - **前提：** cpt が組み立てる依頼の性質（minute は 0〜1439、件数は 0 以上、context の decision は action と同じ、など）を前提として置きます。前提がないと、cpt が決して作らない依頼が反例として返ってきます。
 - **証明の外：** 停止（hold）、ブレーカー、鍵が実際に何と答えるか、といった実行時の状態は含みません。証明は「方針がどこまで許すか」についてのもので、実行時の統制はその内側でさらに止めます。
+
+<a id="agreement-link"></a>
+
+## 期限付きの区画間読み取り許可
+
+管理ルートで `cpt agreement link client-a accounting billing-a 2027-03-31` を実行して計画を確認します。同じ引数に `--apply <plan_sha256>` を足すと、本人または委任規則の判定を通して適用します。この許可は内部の読み取り範囲を決めます。外部との契約締結、ファイルの転送、外部 AI への Grant 発行は含みません。
+
+- 本人用・common を除く有効な別々の区画に限定します。`share/accounting` のように送信元の `share/<reader>` 以下に今後置く情報を、UTC の指定日を含む期限まで読めるようにします。`backup = false` です。既存のフォルダー、重なる許可、使用済み ID、区画期限を超える許可は拒否します。
+- `autonomy.toml` で委任するには `decision = "agreement"`、`compartment = "client-a"`、`what = ["確認した計画の64桁のハッシュ"]` を指定します。管理役では `preview.plan_sha256` を使います。実行には `mode = "live"` が必要です。一般の share 規則やワイルドカードでの許可はできません。
+- 既存の契約ファイルと両端のラベルを計画に固定します。契約ファイルは更新後も512 KiB以内の通常ファイルに限ります。適用はロックして再検査します。手編集と並行させず、結果が不明なら `cpt agreement list` を確認してください。規則を外しても既に設定した許可は残ります。期限前に取り消す場合は管理ルートの契約ファイルも見直してください。

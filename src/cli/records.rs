@@ -317,6 +317,24 @@ pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
             print_json("cpt.disposed/1", &serde_json::to_value(&d).map_err(|e| e.to_string())?);
             Ok(if d.kept.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
+        ["agreement", "link", owner, reader, id, until, rest @ ..] => {
+            if env_session.is_some() || under_a_session() || cpt::external::has_env() {
+                return Err(CptError::refused("agreement link requires an operator process"));
+            }
+            let root = root_of(None, &cwd)?;
+            let shown = match rest {
+                [] => None,
+                ["--apply", pin] if cpt_client::is_sha256(pin) => Some(*pin),
+                _ => return Err(usage_of(&a)),
+            };
+            let link = cpt::agreement::Link::new(owner, reader, id, until)?;
+            let answer = link.run(&root, shown, |pin| {
+                let ask = cpt::autonomy::Ask { decision: "agreement", compartment: owner, subject: id, what: pin, to: Some(reader), ..Default::default() };
+                person_or_rule("cpt agreement link", &ask, env_session.as_deref(), &root, None).map(|(by, _)| by)
+            })?;
+            print_json("cpt.agreement-link/1", &answer);
+            Ok(ExitCode::SUCCESS)
+        }
         ["agreement", "list"] => {
             let root = root_of(None, &cwd)?;
             let today = cpt::clock::today(&root)?;

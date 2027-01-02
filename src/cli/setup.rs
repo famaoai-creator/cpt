@@ -894,6 +894,8 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     let state = state_folder()?;
     let accepted = cpt::ext::preview(&config, &state)?.accepted;
     let exe = std::env::current_exe().ok();
+    let today = cpt::clock::today(&root)?;
+    out["lifecycle"] = json!({"personal":c.label.personal,"until":c.label.until,"today":today,"phase":c.label.phase(&today).as_str()});
     let mut stage = "allow";
     let preview = format!("cpt do --compartment {} --what '<goal>' --json (preview the task and which AI would receive your input before allowing it)", c.id);
     let mut next = preview.as_str();

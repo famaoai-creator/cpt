@@ -96,6 +96,7 @@ Start here:
   cpt def list [<compartment>] [--type <cpt.type/N>] | show <compartment> <cpt.type/N> <name>
                                            the definitions (a session: its own compartment's and common's)
   cpt agreement list | holdings <id> | dispose <id>
+  cpt agreement link <owner> <reader> <id> <YYYY-MM-DD> [--apply <sha256>]
                                            the agreements of this tree and whether each is in force
                                            (holdings, dispose: below)
   cpt queue                                what waits on you, in one queue (below)

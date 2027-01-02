@@ -40,6 +40,8 @@ which          work
 
 セッション外の [cpt.work-list/2](../schemas/cpt.work-list-2.schema.json) と [cpt.work/1](../schemas/cpt.work-1.schema.json) の `work show` には、任意項目 `input_state`（現在）、`input_history`（段階ごとの記録）、`artifact_conflict`（成果物の保存先の競合）があります。[入力資料の照合](reference/work.md#input-observations)は参考情報です。欠落を一致や実行許可とみなさないでください。
 
+`cpt agreement link <owner> <reader> <id> <YYYY-MM-DD> [--apply <sha256>]` は [cpt.agreement-link/1](../schemas/cpt.agreement-link-1.schema.json) を返します。`planned` は未適用、`linked` は期限付きの区画間読み取り許可を追加した状態です。[許可する範囲と委任](reference/autonomy.md#agreement-link)を確認してください。`cpt guide --compartment <c>` の `lifecycle` は区画の状態、本人用かどうか、期限、管理ツリーの日付を返します。
+
 `cpt work handoff <work>:<criterion> <reader> <agreement> [--kit <kit> --format <format>] [--apply <plan_sha256>]` は送信元区画の運用者向けです。[cpt.work-handoff/1](../schemas/cpt.work-handoff-1.schema.json) の `planned` は引き渡し候補、`linked` は受け手の Work が存在する状態です。実行時には既存の share 判断を通ります。[運用手順](reference/work.md#handoff)を参照してください。
 
 `cpt llms --compartment <c> [--apply <plan_sha256>]` は区画の LLM 追加計画と適用結果を [cpt.llm-adoption/1](../schemas/cpt.llm-adoption-1.schema.json) で返します。
@@ -86,6 +88,7 @@ which          work
 ```text
 act            --args --ext --reason --tool
 agenda         --all --at --compartment --from --here --kind --ref --title --to
+agreement      --apply
 ask            --carries --events --llm --ref --role
 audit          --compartment --from --since --until-now --until-stdin-closes
 autonomy       --advice --compartment --daily --hours --irreversible --key --live --owner --recipe --sample --since --source --template --to --tool --tz --what

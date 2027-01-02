@@ -2,6 +2,8 @@
 //! Operator diagnostics and request routing. CPT decides every mutation.
 #[path = "compartment/request.rs"]
 mod request;
+#[path = "compartment/steward.rs"]
+mod steward;
 use cpt_client::{files, name, Cpt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,7 +14,7 @@ use std::time::Duration;
 // Include the final newline emitted by --init in the wire limit.
 const TEMPLATE_BYTES: u64 = 512 << 10;
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, serde::Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Boundary {
     owner: String,
@@ -454,7 +456,7 @@ fn encode_template(template: &Value) -> Result<String, &'static str> {
 }
 
 fn main() {
-    const HELP: &str = "cpt-compartment-plan [--init] < template.json   Read-only checks for compartments, kits, agreements and tracked Work (--init prints a starter template).\ncpt-compartment-plan --request [--apply <sha256>] < request.json   Route and plan a request. Only --apply starts work.";
+    const HELP: &str = "cpt-compartment-plan [--init] < template.json   Read-only checks for compartments, kits, agreements and tracked Work (--init prints a starter template).\ncpt-compartment-plan --request [--apply <sha256>] < request.json   Route and plan a request. Only --apply starts work.\ncpt-compartment-plan --steward [--apply <sha256> | --tick] < steward.json   Match a client or review active clients. Apply one action.";
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
         println!("{HELP}");
@@ -473,8 +475,9 @@ fn main() {
     }
     let apply = match args.as_slice() {
         [] => None,
-        [flag] if flag == "--request" => None,
-        [flag, action, pin] if flag == "--request" && action == "--apply" && cpt_client::is_sha256(pin) => Some(pin.as_str()),
+        [flag, tick] if flag == "--steward" && tick == "--tick" => None,
+        [flag] if matches!(flag.as_str(), "--request" | "--steward") => None,
+        [flag, action, pin] if matches!(flag.as_str(), "--request" | "--steward") && action == "--apply" && cpt_client::is_sha256(pin) => Some(pin.as_str()),
         _ => {
             println!("{HELP}");
             std::process::exit(2);
@@ -488,12 +491,19 @@ fn main() {
         let cpt = Cpt::installed().map_err(|_| "cpt not found")?;
         if args.is_empty() {
             run(parse(&b)?, &cpt)
+        } else if args[0] == "--steward" {
+            steward::execute(&b, &cpt, apply, args.len() == 2)
         } else {
             request::execute(&b, &cpt, apply)
         }
     });
     match result {
-        Ok(v) => println!("{v}"),
+        Ok(v) => {
+            println!("{v}");
+            if v["stage"] == "partial" {
+                std::process::exit(1);
+            }
+        }
         Err(e) => {
             cpt_client::diag::warn("compartment_plan", e);
             std::process::exit(1);

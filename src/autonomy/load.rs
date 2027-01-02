@@ -176,6 +176,11 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 return Err(format!("{}: what has {w:?}: {e}", path.display()));
             }
         }
+        if d == "agreement"
+            && (!crate::name::ok(&r.compartment) || r.compartment == "common" || r.what.is_empty() || r.what.iter().any(|s| !cpt_client::is_sha256(s)))
+        {
+            return Err(format!("{}: agreement needs one work compartment and exact preview hashes in what", path.display()));
+        }
         if d == "act" {
             if let Some((t, e)) = r.tools.iter().find_map(|t| cpt_core::pattern::Pattern::parse(t).err().map(|e| (t, e))) {
                 return Err(format!("{}: tools has {t:?}: {e}", path.display()));
