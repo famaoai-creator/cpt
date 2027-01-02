@@ -62,6 +62,9 @@ pub struct Schedule {
     pub remove: Vec<Vec<String>>,
     /// Commands to run after the files are removed.
     pub after_remove: Vec<Vec<String>>,
+    /// Taking it away ends the run it started, if one is going (launchd does).
+    #[serde(skip)]
+    pub remove_ends_run: bool,
 }
 
 /// What to schedule: `program args...` every `every` seconds, with `env`, its output
@@ -135,6 +138,15 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
         "darwin" => {
             let label = format!("com.cpt.{}", job.key);
             let plist = home.join("Library/LaunchAgents").join(format!("{label}.plist"));
+            // macOS (measured) pins a job to its first program: to the file's own hash when that
+            // has no developer's signature, as a build of cpt has none. Replaced by a newer
+            // build, it is then refused (OS_REASON_CODESIGNING), and for good once macOS lists
+            // the login items anew before the job's next start (exit 78, spawn failed). env is
+            // Apple's, pinned by name, and becomes the program: what runs is cpt as before. A
+            // path with `=` would be a variable to env, so that one is started directly.
+            if !words[0].contains('=') {
+                words.insert(0, "/usr/bin/env".into());
+            }
             let args: String = words.iter().map(|w| format!("    <string>{}</string>\n", xml(w))).collect();
             let env: String = job.env.iter().map(|(k, v)| format!("    <key>{}</key><string>{}</string>\n", xml(k), xml(v))).collect();
             let text = format!(
@@ -155,6 +167,7 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
                 install: vec![vec!["launchctl".into(), "bootstrap".into(), format!("gui/{uid}"), p]],
                 remove: vec![vec!["launchctl".into(), "bootout".into(), format!("gui/{uid}/{label}")]],
                 after_remove: vec![],
+                remove_ends_run: true,
             })
         }
         "linux" => {
@@ -176,6 +189,7 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
                 install: vec![s(&["systemctl", "--user", "daemon-reload"]), s(&["systemctl", "--user", "enable", "--now", &format!("{name}.timer")])],
                 remove: vec![s(&["systemctl", "--user", "disable", "--now", &format!("{name}.timer")])],
                 after_remove: vec![s(&["systemctl", "--user", "daemon-reload"])],
+                remove_ends_run: false,
             })
         }
         "win32" => {
@@ -200,6 +214,7 @@ pub fn schedule(os: &str, job: &Job, home: &Path, uid: u32, state: &Path) -> Res
                 install: vec![s(&["schtasks", "/Create", "/F", "/TN", &name, "/SC", "MINUTE", "/MO", &minutes, "/TR", &tr])],
                 remove: vec![s(&["schtasks", "/Delete", "/F", "/TN", &name])],
                 after_remove: vec![],
+                remove_ends_run: false,
             })
         }
         _ => Err("this OS has no scheduler cpt knows: run cpt intake watch, or your own scheduler".into()),
