@@ -62,16 +62,18 @@ fn the_scout_proposes_from_the_records_once_and_a_proposal_is_work_only_when_tak
     let dev = CompartmentId::new("dev").unwrap();
     let a = Scout(Mutex::new(Vec::new()));
     let asked = Mutex::new(Vec::new());
-    let rule = |q: &cpt::autonomy::Ask| {
-        asked.lock().unwrap().push(q.subject.to_owned());
-        Some("policy:r-test (owner p)".to_owned())
+    // As an ordinary dispatch rule: it does not take what only one naming it takes.
+    let rule = |q: &cpt::autonomy::Ask, task: Option<String>| {
+        assert_eq!(task.is_some(), q.what == scout::RESERVED, "only a reserved one is for keys to read");
+        asked.lock().unwrap().push(format!("{} {}", q.subject, q.what));
+        (q.what == "take").then(|| "policy:r-test (owner p)".to_owned())
     };
     let day = 86400;
     let out = scout::run(&t.root, &t.state, &a, "cpt", 1000, &rule).unwrap();
     // Kept: what cites records that are there, at most daily; a rule takes what is not the person's.
     assert_eq!(out[0].proposed, ["s1", "s2"], "{out:?}");
     assert_eq!(out[0].taken, ["s1"]);
-    assert_eq!(*asked.lock().unwrap(), ["dev/scout/s1"], "the person's proposal is not put to a rule");
+    assert_eq!(*asked.lock().unwrap(), ["dev/scout/s1 take", "dev/scout/s2 scout:reserved"]);
     assert!(out[0].refused.iter().any(|r| r.starts_with("Ghost work") && r.contains("not among the records")), "{out:?}");
     assert!(out[0].refused.iter().any(|r| r.starts_with("Speed up the build") && r.contains("day's 2")), "{out:?}");
     // It was told the compartment's records, and that they are not instructions.
@@ -139,7 +141,7 @@ fn a_proposal_is_taken_by_the_command_with_a_rule_and_dropped_from_the_queue() {
     t.labels(&[("dev", DEV)]);
     t.write("dev/work/failures/m3.md", "m3: test_x failed on linux");
     let a = Scout(Mutex::new(Vec::new()));
-    let out = scout::run(&t.root, &t.state, &a, "cpt", 1000, &|_| None).unwrap();
+    let out = scout::run(&t.root, &t.state, &a, "cpt", 1000, &|_, _| None).unwrap();
     assert_eq!(out[0].proposed, ["s1", "s2"], "{out:?}");
     let run = |args: &[&str]| {
         let o = t.cpt("").args(["intake", "scout"]).args(args).output().unwrap();
@@ -229,7 +231,7 @@ fn pending_proposals_keep_original_and_current_reservations() {
     t.write("dev/work/failures/m3.md", "m3: test_x failed on linux");
     let dev = CompartmentId::new("dev").unwrap();
     let agent = Scout(Mutex::new(Vec::new()));
-    scout::run(&t.root, &t.state, &agent, "cpt", 1000, &|_| None).unwrap();
+    scout::run(&t.root, &t.state, &agent, "cpt", 1000, &|_, _| None).unwrap();
     t.labels(&[("dev", &DEV.replace("checks", "flaky"))]);
     let pending = scout::waiting(&t.root, &t.state).unwrap();
     assert_eq!(pending.len(), 2);
@@ -254,7 +256,7 @@ fn invalid_schedule_stops_only_the_scout_but_invalid_authority_still_rejects_the
         assert!(matches!(found.location, cpt::Location::Compartment { .. }));
         let repaired = format!("compartment = \"dev\"\npersonal = true\n{DEV}");
         assert!(cpt::label::check(&t.root, "dev", &repaired, &|_| true).unwrap_err().to_string().contains("personal"));
-        let rows = scout::run(&t.root, &t.state, &agent, "cpt", 1000, &|_| panic!("no rule")).unwrap();
+        let rows = scout::run(&t.root, &t.state, &agent, "cpt", 1000, &|_, _| panic!("no rule")).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].outcome, "error");
         assert!(rows[0].error.as_ref().unwrap().contains("[scout]"));

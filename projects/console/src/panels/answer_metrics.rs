@@ -296,7 +296,7 @@ fn report(a: &Ask, queue: &Value, events: &[Value], costs: &Value, grades: &Book
                 stats.escalated += 1;
                 "escalate"
             }
-            (_, Some("empty_answer" | "no_verdict" | "foreign" | "agent_failed")) => {
+            (_, Some("empty_answer" | "no_verdict" | "not_an_option" | "foreign" | "agent_failed")) => {
                 stats.failed += 1;
                 "failed"
             }

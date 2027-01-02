@@ -200,6 +200,24 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 }
             }
         }
+        if d == "answer" && !r.what.is_empty() && (r.source.is_none() || !r.what.iter().all(|w| OPT_IN.contains(&(d, w.as_str())))) {
+            return Err(format!(
+                "{}: an answer rule's what is of \"{CHOICE}\" (an extension's confirm and choose questions) and \"{RESERVED}\" (those it kept for the operator, person_only), and needs source = \"<compartment>/ext:<extension>\"; free text is another rule's, without what",
+                path.display()
+            ));
+        }
+        // Such a rule takes these and nothing else: an ordinary proposal has no keys to ask. A
+        // dispatch rule names no other operation (where an item goes is not one).
+        let scout = crate::scout::RESERVED;
+        if d == "dispatch"
+            && !r.what.is_empty()
+            && (r.what != [scout] || r.keys.is_empty() || r.compartment == "*" || r.source != Some(crate::scout::source(&r.compartment)))
+        {
+            return Err(format!(
+                "{}: a dispatch rule's what is for the proposals a scout's reserved words keep for the operator: it names only them (what = [\"{scout}\"]), one compartment, source = \"<compartment>/scout\", and keys: the read-only roles that read each proposal first",
+                path.display()
+            ));
+        }
         if d == "answer" && r.keys.is_empty() {
             return Err(format!("{}: an answer rule names keys: the read-only roles that answer from the compartment's files", path.display()));
         }
@@ -233,6 +251,12 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         }
         if d == "label" {
             widen_rule(&r).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if d == RULE && (r.mode == Mode::Live || r.what != [FRAME_ADD]) {
+            return Err(format!(
+                "{}: a rule about rules is for what = [\"{FRAME_ADD}\"] (proposed rules inside the frame you set) and stays in the shadow (mode = \"shadow\"): its answer is compared with yours and applies nothing",
+                path.display()
+            ));
         }
         if d == "external" {
             let known = |w: &String| OPT_IN.contains(&(d, w.as_str()));

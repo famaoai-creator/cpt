@@ -359,13 +359,15 @@ fn all_question_gates_agree_on_scope_and_required_choices() {
                     q.options = if choices { vec!["yes".into()] } else { Vec::new() };
                     let open = state == State::Open;
                     let ordinary = flags & 3 == 0;
-                    let automatic = kind == Kind::Answer && (source == "run:r" || (source == "ext:dialog" && !choices));
-                    assert_eq!(q.answer_candidate(), open && ordinary && automatic);
+                    let automatic = kind == Kind::Answer && source != "cpt";
+                    // Kept for the operator: an extension's question alone, and by a rule alone.
+                    let reserved = kind == Kind::Answer && source == "ext:dialog" && flags & 3 == 2;
+                    assert_eq!(q.answer_candidate(), open && ((ordinary && automatic) || reserved));
                     assert_eq!(q.remote_reply(), open && ordinary && kind != Kind::Inform);
                     for via in ["terminal", "channel", "rule:agent"] {
                         for word in ["yes", "other"] {
                             let free = kind == Kind::Answer && source != "ext:dialog";
-                            let permitted = open && (ordinary || via == "terminal") && (!choices || free || word == "yes");
+                            let permitted = open && (ordinary || via == "terminal" || (reserved && via == "rule:agent")) && (!choices || free || word == "yes");
                             assert_eq!(q.answer_gate(word, "note", via).is_ok(), permitted, "{state:?} {kind:?} {source} {flags} {via} {word}");
                         }
                     }

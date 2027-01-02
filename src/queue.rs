@@ -714,6 +714,13 @@ pub fn answer_until(
         row["decided"] = json!(e);
     }
     crate::audit::append(root, &row)?;
+    // Only the operator's own word says whether a rule in the shadow chose as they do: a
+    // surface may be the extension that asked. The answer stands if it cannot be kept.
+    if q.kind == Kind::Answer && q.requires_choice() && Actor::parse(by).speaks_for_operator() {
+        if let Err(e) = crate::autonomy::person_decided(state, &["answer"], id, &word, by) {
+            crate::diag::note("queue", format!("{id}: whether a rule in the shadow chose the same is not recorded: {e}"));
+        }
+    }
     Ok(json!({ "question": id, "word": word, "by": by, "via": via, "done": done }))
 }
 
@@ -1064,7 +1071,12 @@ pub struct Plan<'a> {
 }
 
 pub fn answer_request<'a>(q: &'a Question, source: Option<&'a str>) -> crate::autonomy::Ask<'a> {
-    crate::autonomy::Ask { decision: "answer", source, compartment: q.compartment.as_str(), subject: &q.id, what: "answer", ..Default::default() }
+    let what = match (q.reserved(), q.requires_choice()) {
+        (true, _) => crate::autonomy::RESERVED,
+        (_, true) => crate::autonomy::CHOICE,
+        _ => "answer",
+    };
+    crate::autonomy::Ask { decision: "answer", source, compartment: q.compartment.as_str(), subject: &q.id, what, ..Default::default() }
 }
 
 impl<'a> AnswerBatch<'a> {
@@ -1108,7 +1120,7 @@ impl<'a> AnswerBatch<'a> {
         if q.carries {
             return Err(("cross_compartment", false));
         }
-        if q.person_only {
+        if q.person_only && !q.reserved() {
             return Err(("person_only", false));
         }
         if !q.answer_candidate() {
@@ -1119,6 +1131,9 @@ impl<'a> AnswerBatch<'a> {
         }
         let source = q.from.starts_with("ext:").then(|| format!("{}/{}", q.compartment, q.from));
         let ready = match crate::autonomy::consider(self.state, &self.policy, &answer_request(q, source.as_deref()), now).map_err(|_| ("policy_error", true))? {
+            // No rule names reserved questions, or choices: it is the person's.
+            Considered::Person(why) if q.reserved() && why == "no rule delegates it" => return Err(("person_only", false)),
+            Considered::Person(why) if q.requires_choice() && why == "no rule delegates it" => return Err(("human_choice", false)),
             Considered::Person(why) => return Err((if why == "no rule delegates it" { "no_matching_rule" } else { "policy_blocked" }, true)),
             Considered::Rule(r) => r,
         };
@@ -1132,7 +1147,8 @@ impl<'a> AnswerBatch<'a> {
         } else {
             None
         };
-        if ready.mode == Mode::Live {
+        // A choice's keys are asked in the shadow too: what they chose is what is compared.
+        if ready.mode == Mode::Live || q.requires_choice() {
             for role in &ready.keys {
                 let r = c.label.role(role).map_err(|_| ("role_not_found", true))?;
                 if r.shell != Some(false) || r.write.as_ref().is_none_or(|w| !w.is_empty()) {

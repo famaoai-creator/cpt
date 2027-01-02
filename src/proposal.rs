@@ -315,7 +315,7 @@ fn proposed_rules(rules: &str) -> Result<Vec<crate::autonomy::Rule>, String> {
 }
 
 /// The rules `text` (a policy, or a proposal's part of one) writes.
-fn rules_of(text: &str) -> Result<Vec<crate::autonomy::Rule>, String> {
+pub(crate) fn rules_of(text: &str) -> Result<Vec<crate::autonomy::Rule>, String> {
     #[derive(serde::Deserialize)]
     struct Rules {
         #[serde(default)]
@@ -325,7 +325,7 @@ fn rules_of(text: &str) -> Result<Vec<crate::autonomy::Rule>, String> {
 }
 
 /// `autonomy.toml` as it is now (empty: there is none).
-fn policy_text(config: &Path) -> Result<String, String> {
+pub(crate) fn policy_text(config: &Path) -> Result<String, String> {
     let path = config.join(crate::autonomy::POLICY_FILE);
     match fs::read_to_string(&path) {
         Ok(t) => Ok(t),
@@ -409,7 +409,9 @@ pub fn propose_policy(
     proposed_rules(rules)?;
     let (before, ..) = policy_with(config, rules)?;
     let base = sha(&before);
-    add(root, state, What::Policy, shown_under.as_str(), None, rules, base, why, by, now)
+    let p = add(root, state, What::Policy, shown_under.as_str(), None, rules, base, why, by, now)?;
+    rules::compare(root, config, state, &p, now);
+    Ok(p)
 }
 
 /// The largest extension grant that may be proposed (bytes).
@@ -821,7 +823,9 @@ pub(crate) fn decide_until(
                         return Err(format!("the policy changed since {id} was written: ask for it again"));
                     }
                     let path = config.join(crate::autonomy::POLICY_FILE);
+                    crate::frame::rules::taken::writing(state, &before)?;
                     cpt_client::files::replace(&path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+                    crate::frame::rules::taken::wrote(state, &after);
                     if root.join(crate::ROOT_FILE).is_file() {
                         crate::audit::append(
                             root,
@@ -867,6 +871,7 @@ pub(crate) fn decide_until(
             let said = if word == "apply" { crate::autonomy::SAVE_SHADOW } else { "reject" };
             // The change is made: a record that cannot be written does not undo it.
             let _ = crate::autonomy::person_decided(state, &["external"], &rules::shadow_subject(&p.text), said, by);
+            rules::compared(state, id, word == "apply", by);
         }
         if p.what == What::Label && operator {
             frame::compared(state, id, word == "apply", by);

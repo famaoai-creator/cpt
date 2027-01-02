@@ -33,6 +33,12 @@ fn text_of(path: &Path, sha256: &str) -> Option<String> {
     (crate::audit::sha256_hex(text.as_bytes()) == sha256).then_some(text)
 }
 
+/// The person accepted the operator's files as `files`: what is kept of that for later.
+pub(super) fn accepted(config: &Path, state: &Path, files: &std::collections::BTreeMap<String, String>) {
+    keep(config, state, files);
+    crate::frame::rules::taken::accepted(config, state, files);
+}
+
 /// Keep the text of what was accepted (`files`: path to sha256) and drop the copies of what no
 /// longer is. Without a copy the changes are told less well, so a failure here stops nothing.
 pub(super) fn keep(config: &Path, state: &Path, files: &BTreeMap<String, String>) {

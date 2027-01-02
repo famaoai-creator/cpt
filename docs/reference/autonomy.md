@@ -94,7 +94,7 @@ decision = "accept"        # accept | rework | dispatch | share | handover | bac
                            # | tools | schedule | new | close | secret-remove | capture | act | answer
                            # | agenda | knowledge | label | define | record | config
                            # | unhold | secret-set | filter | move | decisions | console | external | update
-                           # | publish | memory
+                           # | publish | memory | rule（影モードだけ）
 compartment = "company-b"  # または "*"
 recipe = "reply"           # accept/rework はこのレシピの作業だけ（dispatch は source = "<c>/<source>"）
 mode = "live"              # shadow（既定）| live
@@ -216,7 +216,7 @@ spend = { currency = "JPY", each = 50000, day = 50000, month = 200000, payees = 
 
 - 読めない・壊れた grant ファイルを掃除するとき、規則の判定では compartment は `"*"`、destination は無しとして扱います。compartment や `to` で絞った規則では掃除できず、広い規則か人だけが掃除できます（権限を広げることにはなりません）。
 
-- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）、外部 MCP grant の revoke は、もとの判断（`label`、`restore`、`send`、`act`、`external`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。`publish` は判断そのものがこの扱いです：索引を `what` に名指しした規則だけが決めます（filter と update と同じく）。
+- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）、外部 MCP grant の revoke、拡張の確認と選択への答え（[`choice`](queue.md#choice)）、拡張の本人指定の質問への答え（[`reserved`](queue.md#reserved)）、Scout が本人に残した案の採用（[`scout:reserved`](work.md#scout-reserved)）は、もとの判断（`label`、`restore`、`send`、`act`、`external`、`answer`、`dispatch`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。`publish` は判断そのものがこの扱いです：索引を `what` に名指しした規則だけが決めます（filter と update と同じく）。
 - **`what` の書き方：** 操作の名前、すべての `*`、前方一致の `<始め>*`（`matter:company-b/*`）のどれかです。照合は道具の `reads` と同じ一つの実装（`cpt_core::pattern`）です。`*<終わり>`、`**`、途中の `*`、空の名前は、読み込むときに断ります。以前、`*<終わり>` や途中の `*` は `*` の文字を含むその名前だけを指していて、どの操作にも当たりませんでした。今のまま後方一致として読むと規則が黙って広がるため、断ります。操作の名前を並べるか、`<始め>*` で書きます（フィルターの規則の `what` は検出の種類で、これまでどおり名前だけです）。
 
 - **二重の鍵：** share、handover、release、send、act、knowledge、dispatch の規則には `keys = ["checker", "second"]` のように役割を書けます。
@@ -339,7 +339,23 @@ daily = 10                  # 規則を何本足しても、合わせて1日10�
 - **すべての項目が枠の規則以下のときだけ収まります。** 枠に書いた制限（`to`、`hours`、`keys`、`sample` など）が案に無ければ超えています。`source` と `files`、`answer` の `keys` は同じ値のときだけ収まります。名前を書いた規則だけが行う操作（`what` の `reconcile` など）は、枠にもその名前が要ります。
 - 同じ判断を行う live の Cedar の規則があると、項目ごとに比べられないので、枠に収まらないとします。木の全体だけに書ける規則（`config`、`prune`、`update`）も、コンパートメントの枠には収まりません。
 - 受け入れるのは人だけです。プログラムは `cpt config put controls/rule-frames/<compartment>.toml` で下書きを置けますが、人が `cpt ext accept` で受け入れるまで使いません。受け入れた後に変わったり消えたりした枠も使いません。
-- 人が一度外した規則を戻す案は、まだ区別しません。ラベルの `taken` にあたる印はありません。
+
+**人が外した規則を戻す案は、枠の中でも人に聞きます。** 枠を受け入れた後に外した規則、影モードに戻した規則、狭めた規則と重なる案には、`it GIVES BACK what you took away (<規則の番号> of <判断>)` の印が付きます。
+
+- たとえば `daily` を 10 から 5 に下げた後は、同じ操作を任せる案はどれもこの印になります。別の道具や行き先だけの案は、重ならないので対象にしません。
+- だれが外したかは区別しません。`autonomy.toml` を手で直した場合も、cpt が最後に見た規則と比べて分かります。cpt が一度も見ないうちに手で足して手で外したものと、`autonomy.cedar` から外したものは分かりません。
+- 人がその範囲を任せる規則を書き直すか、案を `apply` すると、対象から外れます。枠の内容を変えて受け入れ直すと、そこから覚え直します。
+- この記録が無い枠は使いません。この記録ができる前の cpt で受け入れた枠は、もう一度 `cpt ext accept` をしてください。
+
+枠の中の案への答えを、規則と人で比べられます。次の影の規則を書くと、枠の中の案が出たときに「規則なら適用した」と記録し、人の答えと合っていたかを `cpt autonomy digest` の `shadow_agreed` と `shadow_disagreed` に数えます。枠を超える案と、外したものを戻す案は尋ねません。この規則は live にできず、枠にも書けません。
+
+```toml
+[[rule]]
+decision = "rule"
+compartment = "company-b"
+what = ["frame-add"]
+mode = "shadow"
+```
 
 #### 枠の中の案への答えを、影モードで比べる
 

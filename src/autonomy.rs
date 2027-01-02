@@ -105,6 +105,7 @@ pub const DELEGABLE: &[&str] = &[
     "update",
     "publish",
     "memory",
+    RULE,
 ];
 /// record: the most a rule may start before an event's scheduled start, after it, and
 /// record past its scheduled end (minutes); the most events a day it may start.
@@ -148,7 +149,21 @@ pub const OPT_IN: &[(&str, &str)] = &[
     ("external", "remove-skill"),
     ("external", "uninstall"),
     ("external", SAVE_SHADOW),
+    (RULE, FRAME_ADD),
+    ("answer", CHOICE),
+    ("answer", RESERVED),
+    ("dispatch", crate::scout::RESERVED),
 ];
+/// `answer`: an extension's question answered with one of its options (`confirm`, `choose`).
+/// A rule that answers free text does not also choose.
+pub const CHOICE: &str = "choice";
+/// `answer`: an extension's question kept for the operator (`person_only`), of any kind. A
+/// rule that chooses does not also take these.
+pub const RESERVED: &str = "reserved";
+/// `rule`: what a rule would say of proposed rules that stay inside the frame the person set
+/// for them ([`crate::frame::rules`]). In the shadow only, for now: nothing applies its answer.
+pub const RULE: &str = "rule";
+pub const FRAME_ADD: &str = "frame-add";
 /// `external`: writing the shadow rules an external client proposes for its own compartment
 /// into the policy at once ([`crate::proposal::save_shadow`]). They decide nothing until the
 /// person makes them live.
@@ -163,8 +178,26 @@ pub const FRAME_WIDEN: &str = "frame-widen";
 pub const WIDEN_DAYS_MAX: u32 = 90;
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
-pub const WITH_WHAT: &[&str] =
-    &["new", "unhold", "secret-set", "filter", "move", "decisions", "console", "external", "label", "restore", "send", "act", "rework", "update", "publish"];
+pub const WITH_WHAT: &[&str] = &[
+    "dispatch",
+    "new",
+    "unhold",
+    "secret-set",
+    "filter",
+    "move",
+    "decisions",
+    "console",
+    "external",
+    "label",
+    "restore",
+    "send",
+    "act",
+    "rework",
+    "update",
+    "publish",
+    RULE,
+    "answer",
+];
 
 /// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
 pub const ASKED: &[&str] = &["accept", "send", "dispatch", "answer"];
@@ -189,7 +222,7 @@ mod zone;
 
 pub use cedar_text::{as_cedar, binding};
 pub use decide::{
-    consider, decide, gather, goes_on, ledger, live_on, person_decided, record, restart_record, still_live, Ask, Considered, Decided, Outcome, Ready,
+    consider, decide, gather, goes_on, ledger, live_on, person_decided, record, restart_record, still_stands, Ask, Considered, Decided, Outcome, Ready,
 };
 pub use holds::{check_scope, held, hold, holds, unhold, unhold_by_rule, unhold_ended, unless_rule_held, Hold};
 pub use kernel::Facts;

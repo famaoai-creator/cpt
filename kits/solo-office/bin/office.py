@@ -641,6 +641,10 @@ class Office:
                     ledger.append([{"kind": "pay-state", "date": str(self.today), "data": {"batch": ref, "state": "cancelled"}}])
                     return {"schema": "cpt.office-pay-file/1", "batch": ref, "file": None, "why": "あなたの答えが no だったので取り消しました"}, FOUND
                 return {"schema": "cpt.office-pay-file/1", "batch": ref, "file": None, "why": f"まだ答えがありません（cpt queue の {b['question']}）"}, FOUND
+            # A rule may answer a reserved question; a transfer is the operator's own yes, as a
+            # swapped account fools a key too. An older cpt never lets anyone else answer.
+            if (a.get("answer") or {}).get("via") != "terminal":
+                raise Bad(f"支払い {ref} は、規則の AI が承認しました。振込はあなたの承認だけで作ります。pay cancel {ref} のあと作り直し、autonomy.toml の answer の規則から ext:office を外してください")
             if b["on"] < str(self.today):
                 raise Bad(f"振込日 {b['on']} が過ぎています。pay cancel {ref} のあと、作り直してください")
             if self.payments is None or (b["state"] == "written" and not b.get("payment")):

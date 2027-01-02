@@ -42,6 +42,18 @@ fn only_writing_and_ratifying_the_rules_stays_undelegated() {
 }
 
 #[test]
+fn a_rule_about_rules_stays_in_the_shadow_and_names_what_it_is_for() {
+    let d = tmp("rule-rules");
+    let rule = |rest: &str| write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"rule\"\n{rest}"));
+    rule("what = [\"frame-add\"]\n");
+    assert!(load(&d).is_ok());
+    for bad in ["", "what = [\"*\"]\n", "what = [\"frame-add\"]\nmode = \"live\"\n"] {
+        rule(bad);
+        assert!(load(&d).unwrap_err().contains("stays in the shadow"), "{bad}");
+    }
+}
+
+#[test]
 fn an_operation_newly_delegable_is_taken_only_by_a_rule_that_names_it() {
     let (state, noon, d) = (tmp("optin-state"), 1_765_368_000, tmp("optin"));
     let ask = |decision, what| Ask { decision, compartment: "company-b", subject: "company-b", what, actor: Some("program"), ..Default::default() };
@@ -73,6 +85,39 @@ fn an_operation_newly_delegable_is_taken_only_by_a_rule_that_names_it() {
     // `what` is for the decisions that have operations to name.
     write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nwhat = [\"x\"]\n");
     assert!(load(&d).unwrap_err().contains("what is for"));
+}
+
+/// A rule for the proposals a scout keeps for the operator names them alone, where they come
+/// from and who reads them; a compartment of any name is still a dispatch's destination.
+#[test]
+fn a_rule_for_a_scouts_reserved_proposals_names_only_them_their_source_and_keys() {
+    let (state, d) = (tmp("scout-reserved-state"), tmp("scout-reserved"));
+    let good = "what = [\"scout:reserved\"]\ncompartment = \"company-b\"\nsource = \"company-b/scout\"\nkeys = [\"checker\"]\n";
+    let rule = |x: &str| write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"dispatch\"\n{x}"));
+    for (was, is) in [
+        ("[\"scout:reserved\"]", "[\"take\", \"scout:reserved\"]"),
+        ("compartment = \"company-b\"\n", ""),
+        ("source = \"company-b/scout\"\n", ""),
+        ("company-b/scout", "company-c/scout"),
+        ("keys = [\"checker\"]\n", ""),
+    ] {
+        rule(&good.replace(was, is));
+        assert!(load(&d).unwrap_err().contains("reserved words keep for the operator"), "{is}");
+    }
+    let took = |p: &Policy, what: &str, source: &str| {
+        let a = Ask { decision: "dispatch", compartment: "company-b", source: Some(source), subject: "s", what, ..Default::default() };
+        matches!(consider(&state, p, &a, 1_765_368_000).unwrap(), Considered::Rule(_))
+    };
+    rule(good);
+    let p = load(&d).unwrap();
+    assert!(took(&p, crate::scout::RESERVED, "company-b/scout") && !took(&p, "take", "company-b/scout"));
+    rule("");
+    let p = load(&d).unwrap();
+    assert!(took(&p, "take", "company-b/scout") && took(&p, "reserved", "company-b/from-me") && !took(&p, crate::scout::RESERVED, "company-b/scout"));
+    assert!(!crate::name::ok(crate::scout::RESERVED));
+    write(&d, "controls/least.toml", "forbid = [\"dispatch:scout:reserved\"]\n");
+    write(&d, POLICY_FILE, &format!("owner = \"P\"\npacks = [\"least\"]\n[[rule]]\ndecision = \"dispatch\"\n{good}"));
+    assert!(!took(&load(&d).unwrap(), crate::scout::RESERVED, "company-b/scout"));
 }
 
 /// `what` and an act rule's `tools` take the one wildcard of permissions
@@ -595,6 +640,7 @@ fn a_capture_started_yesterday_goes_on_counted_against_all_of_todays_starts() {
         agreed: None,
         checked_by: None,
         note: None,
+        chose: None,
     };
     // Last night's event runs past midnight; this morning's started today.
     write_json(
@@ -998,6 +1044,7 @@ fn decided(rule: &str, mode: Mode, day: &str, agreed: Option<bool>) -> Decided {
         agreed,
         checked_by: None,
         note: None,
+        chose: None,
     }
 }
 
