@@ -132,15 +132,10 @@ pub fn replaces(root: &Path, state: &Path) -> Result<std::collections::HashMap<S
         .collect())
 }
 
-/// A rule's keys are asked of proposal `id` (`asked`), or all said OK. Until they have, a
-/// proposal that stands for this one is the person's: a changed label is no new chance with them.
+/// A rule's keys are asked of proposal `id` (`asked`), or all said OK. Until they have, another
+/// proposal that adds the same is the person's (`refused.rs`).
 pub fn keys_asked(root: &Path, state: &Path, id: &str, asked: bool) -> Result<(), String> {
-    let tree = crate::store::tree_identity(root)?;
-    locked(state, |s| {
-        let p = s.items.iter_mut().find(|p| p.tree == tree && p.id == id).ok_or_else(|| format!("no proposal {id}"))?;
-        p.keys_asked = asked;
-        Ok(())
-    })
+    super::refused::key_said(root, state, id, |p| p.keys_asked = asked)
 }
 
 #[cfg(test)]

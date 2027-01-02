@@ -603,6 +603,14 @@ impl fmt::Display for Given {
     }
 }
 
+/// The entries of the lists a label gives ([`Given::entry`]).
+pub(crate) fn entries_of(l: &Label) -> Vec<Given> {
+    [("allow", &l.allow), ("devices", &l.devices)]
+        .into_iter()
+        .flat_map(|(item, list)| list.iter().map(move |e| Given { item: item.into(), entry: Some(e.clone()) }))
+        .collect()
+}
+
 /// Everything `new` gives that `old` does not, in the order a reader is told of it. The one
 /// comparison of two labels: narrowing, the frame and what was taken away are all read off it.
 pub(crate) fn gives(old: &Label, new: &Label) -> Vec<Given> {

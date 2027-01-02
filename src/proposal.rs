@@ -47,6 +47,7 @@ mod frame;
 mod label;
 mod mcp_setup;
 mod record;
+mod refused;
 mod rules;
 
 use crate::label::{CompartmentId, LABEL_FILE};
@@ -62,6 +63,7 @@ pub use frame::{apply_widening, narrow_by_rule, propose_frame, widen_subject, wi
 pub use label::{keys_asked, propose_label, renew, replaces};
 pub use mcp_setup::propose_mcp;
 use record::{audited, proposal_event};
+pub use refused::key_no;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -119,6 +121,17 @@ pub struct Proposal {
     /// A rule's keys were asked of it and did not say OK (or have not yet).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keys_asked: bool,
+    /// The key that said no to it, and its words for the person ([`key_no`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_no: Option<cpt_services::act::KeyNo>,
+    /// The place of the last word on it among all words on proposals ([`refused::turn`]): what was
+    /// said of one may be later than what was said of a newer one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub turn: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Proposal {
@@ -274,6 +287,8 @@ fn insert(
         change,
         replaces: Vec::new(),
         keys_asked: false,
+        key_no: None,
+        turn: 0,
     };
     if root.join(crate::ROOT_FILE).is_file() {
         crate::audit::append(root, &proposal_event(root, &p)?)?;
@@ -626,7 +641,8 @@ pub fn title(root: &Path, config: &Path, state: &Path, p: &Proposal) -> String {
     } else {
         format!("{head} — it NAMES PROGRAMS OR PATHS NOT ABSOLUTE (cpt does not check where they lead): {}", loose.join(", "))
     };
-    format!("{head} — proposed by {}: {}\n{}", p.by, p.why, lines.join("\n"))
+    let refused = before.as_deref().filter(|_| p.what == What::Label).map(|b| frame::refused(state, p, b)).unwrap_or_default();
+    format!("{head} — proposed by {}: {}\n{}{refused}", p.by, p.why, lines.join("\n"))
 }
 
 /// What an extension grant's settings name (any string value, at any depth).
@@ -876,7 +892,9 @@ pub(crate) fn decide_until(
         if p.what == What::Label && operator {
             frame::compared(state, id, word == "apply", by);
         }
+        let turn = refused::turn(&s.items);
         if let Some(x) = s.items.iter_mut().find(|x| x.id == id) {
+            x.turn = turn;
             x.state = if word == "apply" { State::Applied } else { State::Rejected };
             x.decided_by = Some(by.into());
             // A rejected grant is discarded: only its sha256 stays, in the audit log.

@@ -81,6 +81,14 @@
     "keys_asked": {
       "type": "boolean",
       "description": "A rule's keys were asked of it and did not (or not yet) all say OK."
+    },
+    "key_no": {
+      "type": "object",
+      "description": "The key that said no to it: rule, key, and text (its words, an AI's, cut and on one line)."
+    },
+    "turn": {
+      "type": "integer",
+      "description": "The place of the last word on it (the person's, a key's) among all words on proposals."
     }
   }
 }
