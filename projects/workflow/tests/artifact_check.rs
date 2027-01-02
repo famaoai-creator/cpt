@@ -126,6 +126,9 @@ fn minutes_checks_follow_the_artifact_and_leave_review_to_a_person() {
     let revised = run("review-check");
     assert_eq!(revised["revision"], 1);
     assert_eq!(revised["status"], "incomplete");
+    // A revision is delivered with something changed.
+    let text = fs::read_to_string(&minutes).unwrap();
+    fs::write(&minutes, format!("{text}\n")).unwrap();
     assert_eq!(run("check")["status"], "passed");
     accepted(cpt_command(&["work", "evidence", id, "0"]));
     accepted(cpt_command(&["work", "deliver", id]));

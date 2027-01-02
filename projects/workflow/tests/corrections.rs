@@ -124,6 +124,8 @@ fn a_correction_becomes_a_pointer_flag_in_its_own_compartment_only() {
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.code() == Some(2) && out.stdout.is_empty() && err.contains(said), "{err}");
     };
+    fs::write(a.join("work/report.md"), "# Report\n\nRevenue for FY2026.\n").unwrap();
+    json(program(&a, &["work", "evidence", "w1", "0"]));
     json(program(&a, &["work", "deliver", "w1"]));
     json(person(&a, &["work", "review", "w1", "--verdict", "rework", "--note", "and it ends in March"]));
     own("\"company-a\", \"company-b\"");

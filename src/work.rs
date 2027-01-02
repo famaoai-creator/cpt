@@ -488,12 +488,35 @@ pub(crate) fn checkpoint(p: &Place, id: &str, value: Value, by: &str, check: imp
     append(&p.root, &p.compartment, id, "checkpoint", by, json!({"checkpoint":point}))
 }
 
-/// Mark the work ready for review: every artifact needs evidence that still matches.
+/// Mark the work ready for review: every artifact needs evidence that still matches, and a
+/// work that was sent back needs a changed one.
 pub fn deliver(p: &Place, id: &str, note: &str, by: &str) -> Result<(), String> {
-    deliver_checked(p, id, note, by, |_| Ok(()))
+    deliver_or_answer(p, id, note, None, by)
 }
 
-pub(crate) fn deliver_checked(p: &Place, id: &str, note: &str, by: &str, check: impl FnOnce(&Work) -> Result<(), String>) -> Result<(), String> {
+/// [`deliver`]; with `unchanged`, a work that was sent back is delivered as it was, and this
+/// is the answer to the reviewer (why nothing had to change), kept with the delivery.
+pub fn deliver_or_answer(p: &Place, id: &str, note: &str, unchanged: Option<&str>, by: &str) -> Result<(), String> {
+    deliver_checked(p, id, note, unchanged, by, |_| Ok(()))
+}
+
+/// The longest answer to a rework that changes nothing (characters, one line).
+pub const MAX_UNCHANGED: usize = 500;
+
+/// The `unchanged` argument of the `work_deliver` tools.
+pub(crate) fn unchanged_option() -> Value {
+    json!({ "type": "string", "maxLength": MAX_UNCHANGED,
+            "description": "Only for a work that was sent back and whose artifacts rightly stay as they were: why nothing had to change, in one line. The reviewer reads it." })
+}
+
+pub(crate) fn deliver_checked(
+    p: &Place,
+    id: &str,
+    note: &str,
+    unchanged: Option<&str>,
+    by: &str,
+    check: impl FnOnce(&Work) -> Result<(), String>,
+) -> Result<(), String> {
     // Checked and written under the work's lock: a deliver that read `open` before a
     // verdict does not land after it (an accepted work would read as delivered again).
     let _acceptance = lock_acceptance(p, id)?;
@@ -506,7 +529,26 @@ pub(crate) fn deliver_checked(p: &Place, id: &str, note: &str, by: &str, check: 
     if !gaps.is_empty() {
         return Err(format!("{id} cannot be delivered: {}", gaps.join("; ")));
     }
+    // The evidence is of the files as they are (no gap), so it says whether one changed.
+    match (unchanged, w.as_sent_back()) {
+        (None, true) => {
+            let asked = w.rework_note.as_deref().filter(|n| !n.trim().is_empty()).map(|n| format!(" ({})", cpt_client::clip(n, 320))).unwrap_or_default();
+            return Err(format!(
+                "{id} was sent back{asked} and no artifact changed since: change what the review asks for and record its evidence, or say why nothing has to change (--unchanged <why>; the unchanged argument of work_deliver)"
+            ));
+        }
+        (Some(_), false) => {
+            return Err(format!("unchanged is for a work that was sent back and whose artifacts are as they were: {id} is not; deliver it without"))
+        }
+        (Some(why), true) if !crate::name::line_ok(why, MAX_UNCHANGED) => {
+            return Err(format!("say in one line of at most {MAX_UNCHANGED} characters why nothing has to change"));
+        }
+        _ => {}
+    }
     let mut row = json!({ "note": note });
+    if let Some(why) = unchanged {
+        row["unchanged"] = json!(why);
+    }
     if let Some(state) = input::observe(p, &w) {
         row["input_state"] = json!(state);
     }
