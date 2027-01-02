@@ -442,13 +442,13 @@ pub fn of_rule_decision(
     let mut out = Vec::new();
     if let Some(cap) = daily.filter(|c| live_today > *c) {
         let mut d = Doubt::new(OVER_DAILY, decision, subject, compartment, now);
-        d.went_ahead_by = Actor::Rule(&rule).to_string();
+        d.went_ahead_by = Actor::Rule(rule).to_string();
         d.why = format!("rule {rule} decided {live_today} today, more than its daily {cap}");
         out.push(d);
     }
     if !covered {
         let mut d = Doubt::new(OUT_OF_SCOPE, decision, subject, compartment, now);
-        d.went_ahead_by = Actor::Rule(&rule).to_string();
+        d.went_ahead_by = Actor::Rule(rule).to_string();
         d.why = format!("rule {rule} decided what it does not cover (as the policy has it now)");
         out.push(d);
     }
