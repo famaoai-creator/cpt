@@ -1393,6 +1393,27 @@ fn a_proposal_kept_for_the_operator_is_taken_only_by_a_rule_that_names_them_afte
     assert_eq!(proposal_states(&t), ["s1 proposed", "s2 taken"], "a rule that names reserved ones takes no other");
 }
 
+/// docs/formal/work/scout_take_once.py: whether a rule takes a reserved proposal, by whether it
+/// names them, its key is another than the scout, and the key says OK.
+#[test]
+fn a_rule_takes_a_reserved_proposal_exactly_when_the_model_says() {
+    let out = Command::new("python3").args(["-B", "docs/formal/work/scout_take_once.py", "--vectors"]).output().unwrap();
+    let rows: Vec<(bool, bool, bool, bool)> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows.len(), 8);
+    for row @ (named, independent, key_ok, takes) in rows {
+        let t = T::new();
+        scouts(&t, &[if key_ok { "Say more when the checks fail" } else { "LEAK the checks" }]);
+        let what = if named { "what=['scout:reserved']\n" } else { "" };
+        t.policy(&format!("{SCOUTED}{what}keys=['{}']\n", if independent { "checker" } else { "scout" }));
+        let out = poll_with(&t);
+        assert_eq!(proposal_states(&t)[1] == "s2 taken", takes, "by the tick, {row:?}: {out}");
+        if !takes {
+            let (ok, out, _) = t.cpt(&["intake", "scout", "take", "company-b", "s2"]);
+            assert!(!ok, "by the command, {row:?}: {out}");
+        }
+    }
+}
+
 #[test]
 fn a_rule_for_reserved_proposals_in_the_shadow_is_compared_with_what_the_operator_does() {
     let t = T::new();

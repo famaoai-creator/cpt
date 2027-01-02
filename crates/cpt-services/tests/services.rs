@@ -207,7 +207,11 @@ fn an_answer_is_taken_only_while_open_from_where_the_question_allows_and_with_on
         assert_eq!(reserved.answer_gate("b", "", via), Err(Refused::PersonOnly), "{via}");
     }
     reserved.decides = Some(cpt_services::queue::Decides { case: "c".into(), issue: "i".into(), replaces: None, recorded: None, not_decided: None });
-    assert!(!reserved.answer_candidate() && reserved.answer_gate("b", "", "rule:checker").is_err());
+    for person_only in [true, false] {
+        reserved.person_only = person_only;
+        assert!(!reserved.answer_candidate() && !reserved.remote_reply() && reserved.answer_gate("b", "", "rule:checker").is_err());
+        assert!(reserved.answer_gate("b", "", "terminal").is_ok());
+    }
     assert!(Refused::Hidden.message(&carries).starts_with("q-1 is about another compartment's information: answer it at the terminal"));
 }
 

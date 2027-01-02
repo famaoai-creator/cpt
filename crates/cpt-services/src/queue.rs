@@ -462,7 +462,8 @@ impl<C> Question<C> {
     pub fn reply_scope(&self) -> ReplyScope {
         if self.carries {
             ReplyScope::Hidden
-        } else if self.person_only {
+        } else if self.person_only || self.decides.is_some() {
+            // What decides an issue is the operator's, even where nothing else kept it so.
             ReplyScope::PersonOnly
         } else {
             ReplyScope::Ordinary

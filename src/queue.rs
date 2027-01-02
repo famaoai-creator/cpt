@@ -1120,7 +1120,7 @@ impl<'a> AnswerBatch<'a> {
         if q.carries {
             return Err(("cross_compartment", false));
         }
-        if q.person_only && !q.reserved() {
+        if q.reply_scope() == cpt_services::queue::ReplyScope::PersonOnly && !q.reserved() {
             return Err(("person_only", false));
         }
         if !q.answer_candidate() {

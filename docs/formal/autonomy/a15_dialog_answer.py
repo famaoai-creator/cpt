@@ -9,7 +9,12 @@ A question the extension kept for the operator (`person_only`) is a rule's only 
 A `confirm` or `choose` question is a rule's only when its `what` names choices, and a rule
 naming choices takes no free text. Such a rule in the shadow asks its key too: what the key
 chose is kept and compared with the operator's own answer, and delivered to nobody.
+
+`--vectors` gives what the model says of every question before its key is asked, and of the
+key's answer to one that is; tests/model_gates.rs asks the code the same.
 """
+import json
+import sys
 from itertools import product
 
 RULES = ("generic", "other", "exact", "exact-choice", "exact-reserved")
@@ -74,5 +79,20 @@ def check():
         print("without", mutation, witnesses[mutation])
 
 
+def vectors():
+    """(rule, kind, tree, personal, decides, carries, accepted, live, option, asked, delivered)"""
+    bit = (False, True)
+    rows = []
+    for case in product(RULES, ("text", "confirm", "choose"), bit, bit, bit, bit, bit, bit, bit):
+        rule, kind, tree, personal, decides, carries, accepted, live, option = case
+        hash_ = "A" if accepted else None
+        asked, delivered, _ = step((rule, kind, tree, personal, decides, carries, hash_, hash_, "local", live, option))
+        rows.append((*case, asked, delivered))
+    return rows
+
+
 if __name__ == "__main__":
-    check()
+    if sys.argv[1:] == ["--vectors"]:
+        print(json.dumps(vectors()))
+    else:
+        check()
