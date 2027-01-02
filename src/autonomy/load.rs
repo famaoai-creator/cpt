@@ -200,6 +200,12 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 }
             }
         }
+        if d == "answer" && !r.what.is_empty() && (r.what != [CHOICE] || r.source.is_none()) {
+            return Err(format!(
+                "{}: an answer rule's what is [\"{CHOICE}\"] (an extension's confirm and choose questions) and needs source = \"<compartment>/ext:<extension>\"; free text is another rule's, without what",
+                path.display()
+            ));
+        }
         if d == "answer" && r.keys.is_empty() {
             return Err(format!("{}: an answer rule names keys: the read-only roles that answer from the compartment's files", path.display()));
         }

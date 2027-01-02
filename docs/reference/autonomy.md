@@ -216,7 +216,7 @@ spend = { currency = "JPY", each = 50000, day = 50000, month = 200000, payees = 
 
 - 読めない・壊れた grant ファイルを掃除するとき、規則の判定では compartment は `"*"`、destination は無しとして扱います。compartment や `to` で絞った規則では掃除できず、広い規則か人だけが掃除できます（権限を広げることにはなりません）。
 
-- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）、外部 MCP grant の revoke は、もとの判断（`label`、`restore`、`send`、`act`、`external`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。`publish` は判断そのものがこの扱いです：索引を `what` に名指しした規則だけが決めます（filter と update と同じく）。
+- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）、外部 MCP grant の revoke、拡張の確認と選択への答え（[`choice`](queue.md#choice)）は、もとの判断（`label`、`restore`、`send`、`act`、`external`、`answer`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。`publish` は判断そのものがこの扱いです：索引を `what` に名指しした規則だけが決めます（filter と update と同じく）。
 - **`what` の書き方：** 操作の名前、すべての `*`、前方一致の `<始め>*`（`matter:company-b/*`）のどれかです。照合は道具の `reads` と同じ一つの実装（`cpt_core::pattern`）です。`*<終わり>`、`**`、途中の `*`、空の名前は、読み込むときに断ります。以前、`*<終わり>` や途中の `*` は `*` の文字を含むその名前だけを指していて、どの操作にも当たりませんでした。今のまま後方一致として読むと規則が黙って広がるため、断ります。操作の名前を並べるか、`<始め>*` で書きます（フィルターの規則の `what` は検出の種類で、これまでどおり名前だけです）。
 
 - **二重の鍵：** share、handover、release、send、act、knowledge、dispatch の規則には `keys = ["checker", "second"]` のように役割を書けます。

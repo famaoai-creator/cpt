@@ -472,9 +472,19 @@ impl<C> Question<C> {
         self.state == State::Open && self.kind != Kind::Inform && self.reply_scope() == ReplyScope::Ordinary
     }
 
-    /// A candidate still requires an applicable answer rule and verified source.
+    /// A candidate still requires an applicable answer rule and verified source; one that
+    /// [`requires_choice`](Self::requires_choice), a rule that names choices.
     pub fn answer_candidate(&self) -> bool {
-        self.remote_reply() && self.kind == Kind::Answer && (self.from.starts_with("run:") || (self.from.starts_with("ext:") && self.options.is_empty()))
+        self.remote_reply() && self.kind == Kind::Answer && (self.from.starts_with("run:") || self.from.starts_with("ext:"))
+    }
+
+    /// What a key's answer `body` chose, and what it wrote after it: its first line is one of
+    /// the options and nothing else. Anything more on that line is no choice ("no idea" is not
+    /// "no"), and the question stays the person's.
+    pub fn chosen<'a>(&self, body: &'a str) -> Option<(&str, &'a str)> {
+        let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+        let word = first.trim().to_lowercase();
+        self.options.iter().find(|o| **o == word).map(|o| (o.as_str(), rest.trim()))
     }
 
     /// Options from a session are suggestions. Dialog choices and decisions require a word.

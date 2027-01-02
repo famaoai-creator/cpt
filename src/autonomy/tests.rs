@@ -607,6 +607,7 @@ fn a_capture_started_yesterday_goes_on_counted_against_all_of_todays_starts() {
         agreed: None,
         checked_by: None,
         note: None,
+        chose: None,
     };
     // Last night's event runs past midnight; this morning's started today.
     write_json(
@@ -1010,6 +1011,7 @@ fn decided(rule: &str, mode: Mode, day: &str, agreed: Option<bool>) -> Decided {
         agreed,
         checked_by: None,
         note: None,
+        chose: None,
     }
 }
 

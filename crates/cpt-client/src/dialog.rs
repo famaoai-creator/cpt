@@ -41,7 +41,7 @@ impl Question {
 /// Where a question is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
-    /// The person answered: the chosen option, or the text.
+    /// The chosen option, or the text, from the person or a rule of theirs (`via`: `rule:<role>`).
     Answered { id: String, value: Value, via: String },
     /// It waits in the person's queue: ask [`Dialog::status`] later.
     Queued { id: String },

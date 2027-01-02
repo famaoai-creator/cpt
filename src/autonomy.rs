@@ -150,7 +150,11 @@ pub const OPT_IN: &[(&str, &str)] = &[
     ("external", "uninstall"),
     ("external", SAVE_SHADOW),
     (RULE, FRAME_ADD),
+    ("answer", CHOICE),
 ];
+/// `answer`: an extension's question answered with one of its options (`confirm`, `choose`).
+/// A rule that answers free text does not also choose.
+pub const CHOICE: &str = "choice";
 /// `rule`: what a rule would say of proposed rules that stay inside the frame the person set
 /// for them ([`crate::frame::rules`]). In the shadow only, for now: nothing applies its answer.
 pub const RULE: &str = "rule";
@@ -186,6 +190,7 @@ pub const WITH_WHAT: &[&str] = &[
     "update",
     "publish",
     RULE,
+    "answer",
 ];
 
 /// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
@@ -211,7 +216,7 @@ mod zone;
 
 pub use cedar_text::{as_cedar, binding};
 pub use decide::{
-    consider, decide, gather, goes_on, ledger, live_on, person_decided, record, restart_record, still_live, Ask, Considered, Decided, Outcome, Ready,
+    consider, decide, gather, goes_on, ledger, live_on, person_decided, record, restart_record, still_stands, Ask, Considered, Decided, Outcome, Ready,
 };
 pub use holds::{check_scope, held, hold, holds, unhold, unhold_by_rule, unhold_ended, unless_rule_held, Hold};
 pub use kernel::Facts;

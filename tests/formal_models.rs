@@ -359,7 +359,7 @@ fn all_question_gates_agree_on_scope_and_required_choices() {
                     q.options = if choices { vec!["yes".into()] } else { Vec::new() };
                     let open = state == State::Open;
                     let ordinary = flags & 3 == 0;
-                    let automatic = kind == Kind::Answer && (source == "run:r" || (source == "ext:dialog" && !choices));
+                    let automatic = kind == Kind::Answer && source != "cpt";
                     assert_eq!(q.answer_candidate(), open && ordinary && automatic);
                     assert_eq!(q.remote_reply(), open && ordinary && kind != Kind::Inform);
                     for via in ["terminal", "channel", "rule:agent"] {

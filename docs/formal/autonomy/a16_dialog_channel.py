@@ -1,5 +1,6 @@
 """A16. Host checks for channel choices and surface redaction.
-The extension asks for a choice. Session answer rules have no vote.
+The extension asks for a choice, and the person replies on a channel. Whether a rule
+answers it instead is A15.
 """
 from itertools import product
 

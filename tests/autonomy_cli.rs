@@ -22,7 +22,12 @@ for line in sys.stdin:
         continue
     q = re.search(r"<question>\n(.*?)\n</question>", msg, re.S)
     if q:
-        atok = re.search(r"`ANSWER (\w+):`", msg).group(1)
+        atok = re.search(r"`ANSWER (\w+):", msg).group(1)
+        said = re.search(r"SAY:(.*)", q.group(1))
+        if "\nOptions: " in msg and said:
+            answer = "I read the files.\nANSWER %s: %s\ninbox/minutes.md says so" % (atok, said.group(1))
+            print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": sid}), flush=True)
+            continue
         answer = ("ESCALATE %s: that is the person's decision" % atok) if "approve" in q.group(1) else "Probably next Tuesday" if "guess" in q.group(1) else "Let me look.\nANSWER %s: the minutes are in inbox/minutes.md" % atok
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": sid}), flush=True)
         continue
@@ -1138,6 +1143,112 @@ fn dialog_answers_require_a_named_source_current_registration_and_the_same_tree(
         assert_eq!(question(&t, &id).state, State::Open);
     }
     assert_eq!(t.log().iter().filter(|e| e["event"] == "key" && e["decision"] == "answer").count(), 1);
+}
+
+/// An accepted extension `notes` of company-b, and what puts its question of `kind` (the
+/// stand-in key answers what follows `SAY:` in it).
+fn notes_asks(t: &T) -> impl Fn(&str, &str, bool) -> String + '_ {
+    t.w(&t.config.join("ext/notes.toml"), "[cpt]\nscopes=['company-b']\nsurface=true\n");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let reg = cpt::store::registered(&t.config, "notes").unwrap();
+    move |kind, say, person_only| {
+        let request = serde_json::from_value(serde_json::json!({
+            "schema":"cpt.dialog/1", "op":"ask", "ext":"notes", "scope":"company-b", "kind":kind,
+            "options": if kind == "choose" { vec!["First", "second"] } else { vec![] },
+            "prompt":format!("Which one? SAY:{say}"), "person_only":person_only
+        }))
+        .unwrap();
+        cpt::dialog::put(&t.root, &t.state, &reg, &request, 100).unwrap().id
+    }
+}
+
+const CHOICES: &str = "[[rule]]\ndecision='answer'\ncompartment='company-b'\nsource='company-b/ext:notes'\nkeys=['checker']\n";
+
+#[test]
+fn a_choice_is_answered_only_by_a_rule_that_names_choices_and_only_with_an_option_shown() {
+    use cpt::queue::State;
+    let t = T::new();
+    let ask = notes_asks(&t);
+    let auto = || {
+        let (ok, out, err) = t.cpt(&["queue", "auto"]);
+        assert!(ok, "{out} {err}");
+        out
+    };
+    // What names choices wrongly does not load: a wildcard, another operation, no source.
+    for (what, source) in [("*", true), ("answer", true), ("choice','answer", true), ("choice", false)] {
+        let rule = if source { CHOICES.to_owned() } else { CHOICES.replace("source='company-b/ext:notes'\n", "") };
+        t.policy(&format!("{rule}what=['{what}']\n"));
+        let e = cpt::autonomy::load(&t.config).unwrap_err();
+        assert!(e.contains("what is [\"choice\"]") && e.contains("source"), "{what}: {e}");
+    }
+    let id = ask("confirm", "yes", false);
+    let text = ask("text", "yes", false);
+    // A live rule for the extension's text, and a Cedar rule for every answer, do not choose.
+    t.w(
+        &t.config.join(cpt::autonomy::CEDAR_FILE),
+        r#"@id("all-answers") @mode("live") @keys("checker")
+        permit (principal, action == Cpt::Action::"answer", resource);"#,
+    );
+    t.policy(&format!("{CHOICES}mode='live'\n"));
+    assert!(auto().contains("human_choice"));
+    assert_eq!((question(&t, &id).state, question(&t, &text).state), (State::Open, State::Answered));
+    // One that names choices does, and takes no text.
+    let live = format!("{CHOICES}what=['choice']\nmode='live'\n");
+    t.policy(&live);
+    let (choose, text, reserved) = (ask("choose", " FIRST ", false), ask("text", "yes", false), ask("confirm", "yes", true));
+    let unsure = ["yes or no", "maybe", "no, not yet"].map(|say| ask("confirm", say, false));
+    let out = auto();
+    let value = |id: &str| cpt::dialog::view(&question(&t, id));
+    assert_eq!((&value(&id)["value"], &value(&choose)["value"]), (&"yes".into(), &"first".into()), "{out}");
+    assert_eq!(value(&id)["answer"]["note"], "inbox/minutes.md says so");
+    assert_eq!(value(&id)["answer"]["via"], "rule:checker");
+    assert!(value(&id)["answer"]["by"].as_str().unwrap().starts_with("policy:r-"));
+    for id in [&text, &reserved].into_iter().chain(&unsure) {
+        assert_eq!(question(&t, id).state, State::Open);
+    }
+    for id in &unsure {
+        assert_eq!(question(&t, id).answer_attempt.as_deref(), Some("not_an_option"));
+    }
+    // Asked once: what the key left stays the person's.
+    let asked = || t.log().iter().filter(|e| e["event"] == "key").count();
+    let before = asked();
+    auto();
+    assert_eq!(asked(), before);
+    // A pack takes it back; the text rule stays.
+    let held = ask("confirm", "yes", false);
+    t.w(&t.config.join("controls/strict.toml"), "forbid=['answer:choice']\n");
+    t.policy(&format!("packs=['strict']\n{live}"));
+    auto();
+    assert_eq!(question(&t, &held).state, State::Open);
+    assert_eq!(asked(), before);
+}
+
+#[test]
+fn a_choice_rule_in_the_shadow_answers_nothing_and_is_compared_with_the_operators_own_answer() {
+    use cpt::queue::State;
+    let t = T::new();
+    let ask = notes_asks(&t);
+    t.policy(&format!("{CHOICES}what=['choice']\n"));
+    let (same, other, surface, late) =
+        (ask("confirm", "yes", false), ask("confirm", "yes", false), ask("confirm", "yes", false), ask("confirm", "perhaps", false));
+    let (ok, out, err) = t.cpt(&["queue", "auto"]);
+    assert!(ok && out.contains("shadow"), "{out} {err}");
+    let of = |id: &str| cpt::autonomy::ledger(&t.state).unwrap().into_iter().find(|d| d.subject == id);
+    for id in [&same, &other, &surface] {
+        assert_eq!((question(&t, id).state, question(&t, id).answer_attempt.as_deref()), (State::Open, Some("shadow")));
+        let d = of(id).unwrap();
+        assert_eq!((d.what.as_str(), d.chose.as_deref(), d.mode, d.agreed), ("choice", Some("yes"), cpt::autonomy::Mode::Shadow, None));
+    }
+    // No choice, nothing to compare.
+    assert!(of(&late).is_none());
+    let answer = |id: &str, word: &str| cpt::queue::answer(&t.root, &t.state, &t.config, id, word, "", "person:P", "terminal", 200).unwrap();
+    answer(&same, "yes");
+    answer(&other, "no");
+    answer(&late, "no");
+    // The extension that asked is a surface here: what it brings back is no agreement.
+    let reg = cpt::store::registered(&t.config, "notes").unwrap();
+    cpt::dialog::answer(&t.root, &t.state, &t.config, &reg, &surface, "yes", "", 200).unwrap();
+    assert_eq!([&same, &other, &surface].map(|id| of(id).unwrap().agreed), [Some(true), Some(false), None]);
 }
 
 #[test]

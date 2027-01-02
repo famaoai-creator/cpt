@@ -415,13 +415,16 @@ fn automation_why(reason: Option<&str>, ja: bool) -> Option<String> {
             Some(t("他のコンパートメントの情報を含むため、自動で答えられません", "Carries information across compartments, so automation cannot answer"))
         }
         Some("person_only") => Some(t("本人による判断が指定されています", "Marked as person-only")),
-        Some("human_choice") => Some(t("人の選択として開かれた質問です", "Opened specifically for human choice")),
+        Some("human_choice") => Some(t("選択の質問です。選択を任せる規則がありません", "A choice: no rule names choices")),
         Some("no_matching_rule") => Some(t("autonomy.toml に一致する自動判断の規則がありません", "No matching rule in autonomy.toml")),
         Some("shadow") => {
             Some(t("一致する規則が影モード（shadow）のため、実行は人待ちです", "Matching rule is in shadow mode, waiting for human confirmation"))
         }
         Some("escalate") => {
             Some(t("回答役の AI が人に確認を求めています。この質問に回答してください", "The answering agent deferred to you. Reply to this question."))
+        }
+        Some("not_an_option") => {
+            Some(t("回答役の AI の答えが選択肢に無かったため、確認を待っています", "The agent's answer was not one of the options and is held for you"))
         }
         Some("empty_answer") | Some("no_verdict") => {
             Some(t("自動回答が答えを出せなかったため、確認を待っています", "Automation produced no verdict and held for review"))
@@ -606,6 +609,7 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
                         Some("no_matching_rule") => json!(a.t("委任なし", "No delegation")),
                         Some("escalate") => json!(a.t("AI からの引き継ぎ", "Agent deferred")),
                         Some("empty_answer") => json!(a.t("空回答のため保留", "Empty reply")),
+                        Some("not_an_option") => json!(a.t("選択肢に無い答え", "Not an option")),
                         Some("no_verdict") => json!(a.t("回答の行が無いため保留", "No reply line")),
                         Some("policy_changed" | "authority_changed") => json!(a.t("権限が変更されました", "Authority changed")),
                         Some("role_not_found" | "role_must_only_read") => json!(a.t("回答役の設定を確認", "Check role settings")),
