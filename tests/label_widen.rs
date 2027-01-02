@@ -384,3 +384,83 @@ fn an_entry_whose_write_never_came_is_for_good_once_it_is_added_for_good() {
     assert!(t.cpt(true, &["label", "edit", "company-a"], Some(codex())).0);
     assert!(t.lent().is_empty() && t.tick().is_empty() && t.label() == WIDER);
 }
+
+fn entry(name: &str) -> Value {
+    json!({ "merge": format!("allow = [{name:?}]") })
+}
+
+#[test]
+fn two_widenings_that_wait_are_both_applied_at_one_tick() {
+    let t = T::new();
+    t.propose(codex(), "a second LLM");
+    t.propose(entry("example.com"), "the manual is there");
+    let done = t.tick();
+    assert!(done.len() == 2 && done.iter().all(|d| d["by"].is_string()), "{done:?}");
+    assert!(t.label().contains("[\"claude\", \"codex\", \"example.com\"]"), "{}", t.label());
+    // The key read the second as it would be written by then, and each has its own end.
+    assert!(t.asked()[1]["task"].as_str().unwrap().contains("It may use now: claude, codex."));
+    assert_eq!(t.lent().len(), 2);
+}
+
+#[test]
+fn a_change_that_waits_is_asked_as_the_label_is_now_and_brings_nothing_back() {
+    let t = T::new();
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(entry("old.example.com"))).0);
+    t.propose(entry("web"), "over the frame");
+    let first = t.queue()[0].clone();
+    // The person takes another entry away meanwhile.
+    let take = json!({ "remove": [{ "path": ["allow"], "entry": "old.example.com" }] });
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(take)).0);
+    // An answer to the old question is none to the new one.
+    let (ok, _, all) = t.cpt(true, &["queue", "answer", first["id"].as_str().unwrap(), "apply"], None);
+    let asked = t.queue();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(!ok && t.label() == LABEL && all.contains(&format!("is asked as {} now", asked[0]["id"].as_str().unwrap())), "{all}");
+    let title = asked[0]["title"].as_str().unwrap();
+    assert!(title.contains("+ allow = [\"claude\", \"web\"]") && title.contains("over the frame") && !title.contains("old.example.com"), "{title}");
+    assert_eq!(asked[0]["replaces"], json!([first["subject"]]));
+    // Looking again changes nothing, and its apply does just that.
+    assert_eq!(t.queue(), asked);
+    assert!(t.cpt(true, &["queue", "answer", asked[0]["id"].as_str().unwrap(), "apply"], None).0);
+    assert!(t.label().contains("[\"claude\", \"web\"]"), "{}", t.label());
+
+    // One whose change the person made themselves is asked no more.
+    t.propose(codex(), "x");
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(codex())).0);
+    assert!(t.queue().is_empty(), "{:?}", t.queue());
+}
+
+#[test]
+fn a_key_that_did_not_say_ok_is_not_asked_again_because_the_label_changed() {
+    let t = T::new();
+    t.propose(codex(), "BAD");
+    t.tick();
+    let refused = t.queue();
+    assert_eq!((t.asked().len(), refused.len()), (1, 1));
+    // That it was asked is no news to the person: the same question waits.
+    assert_eq!(t.queue(), refused);
+    for name in ["one.example.com", "two.example.com"] {
+        assert!(t.cpt(true, &["label", "edit", "company-a"], Some(entry(name))).0);
+        // The frame holds the label as it was, so it is set again with what came.
+        let (ok, _, all) = t.cpt(false, &["label", "frame", "propose", "company-a"], Some(json!({ "merge": "allow = [\"codex\"]", "why": "x" })));
+        assert!(ok, "{all}");
+        let frame = t.queue().into_iter().find(|q| q["title"].as_str().unwrap().contains("the frame of")).unwrap();
+        assert!(t.cpt(true, &["queue", "answer", frame["id"].as_str().unwrap(), "apply"], None).0);
+        assert!(t.tick().is_empty());
+    }
+    let asked = t.queue();
+    assert!(t.asked().len() == 1 && asked.len() == 1 && asked[0]["replaces"].as_array().unwrap().len() == 2, "{asked:?}");
+    assert!(!t.label().contains("codex"));
+}
+
+#[test]
+fn a_change_of_more_than_entries_says_that_the_label_changed() {
+    let t = T::new();
+    t.propose(json!({ "merge": "allow = [\"codex\"]\nuntil = \"2099-01-01\"" }), "x");
+    assert!(t.cpt(true, &["label", "edit", "company-a"], Some(entry("example.com"))).0);
+    let asked = t.queue();
+    let title = asked[0]["title"].as_str().unwrap();
+    assert!(title.contains("the label changed since") && !title.contains("WIDENS"), "{title}");
+    assert!(!t.cpt(true, &["queue", "answer", asked[0]["id"].as_str().unwrap(), "apply"], None).0);
+    assert!(!t.label().contains("codex"));
+}

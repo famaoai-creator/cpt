@@ -68,6 +68,19 @@
     },
     "ext": {
       "type": "string"
+    },
+    "change": {
+      "type": "object",
+      "description": "For a label whose change only adds or takes away entries of allow and devices: those entries (add, take: each item and entry). Such a proposal is written again, as a new one, when the label changes while it waits."
+    },
+    "replaces": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "The ids of the superseded proposals of the same change this one stands for."
+    },
+    "keys_asked": {
+      "type": "boolean",
+      "description": "A rule's keys were asked of it and did not (or not yet) all say OK."
     }
   }
 }

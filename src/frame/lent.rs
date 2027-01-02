@@ -54,17 +54,32 @@ impl Term {
     }
 }
 
-/// What a change from `before` to `after` adds, if entries of lists (`allow`, `devices`) are all
-/// it does: what taking the entries out again undoes, to the letter of what cpt reads.
-pub fn entries(before: &str, after: &str) -> Option<Vec<Given>> {
-    let (b, a) = (Label::parse(before).ok()?, Label::parse(after).ok()?);
-    let given = gives(&b, &a);
-    let mut back = a;
-    for g in &given {
-        let e = g.entry.as_ref()?;
-        list(&mut back, &g.item)?.retain(|x| x != e);
+/// What a change of a label does, where entries of lists (`allow`, `devices`) are all of it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Moved {
+    pub add: Vec<Given>,
+    pub take: Vec<Given>,
+}
+
+/// What a change from `before` to `after` adds and takes away, if entries of lists are all it
+/// does: to the letter of what cpt reads.
+pub fn moved(before: &str, after: &str) -> Option<Moved> {
+    let (mut b, mut a) = (Label::parse(before).ok()?, Label::parse(after).ok()?);
+    let m = Moved { add: gives(&b, &a), take: gives(&a, &b) };
+    for (l, gone) in [(&mut a, &m.add), (&mut b, &m.take)] {
+        for g in gone {
+            let e = g.entry.as_ref()?;
+            list(l, &g.item)?.retain(|x| x != e);
+        }
     }
-    (!given.is_empty() && back == b).then_some(given)
+    (m != Moved::default() && a == b).then_some(m)
+}
+
+/// What a change from `before` to `after` adds, if that is all it does: what taking the entries
+/// out again undoes.
+pub fn entries(before: &str, after: &str) -> Option<Vec<Given>> {
+    moved(before, after).filter(|m| m.take.is_empty()).map(|m| m.add)
 }
 
 fn list<'a>(l: &'a mut Label, item: &str) -> Option<&'a mut Vec<String>> {
@@ -75,7 +90,7 @@ fn list<'a>(l: &'a mut Label, item: &str) -> Option<&'a mut Vec<String>> {
     }
 }
 
-fn holds(l: &Label, g: &Given) -> bool {
+pub(crate) fn holds(l: &Label, g: &Given) -> bool {
     let of = match g.item.as_str() {
         "allow" => &l.allow,
         "devices" => &l.devices,

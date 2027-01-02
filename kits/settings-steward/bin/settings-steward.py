@@ -217,16 +217,23 @@ class Steward:
 
     def settle(self):
         """What the person said of the proposals made before."""
-        told, ruled = {}, set()
+        told, ruled, newer = {}, set(), {}
         if any(r["state"] == "proposed" for r in self.known.values()):
             for q in self.queue():
                 if str(q.get("subject", "")).startswith("frame-widen:"):
                     ruled.add("proposal:" + q["subject"].split(":", 1)[1])  # cpt told the person a rule applied it
+                # cpt wrote it again when the label changed: the last one is the one that is asked.
+                for old in q.get("replaces", []):
+                    if len(q["replaces"]) > newer.get(old, (0, ""))[0]:
+                        newer[old] = (len(q["replaces"]), "proposal:" + q["subject"].split(":", 1)[1])
                 if q.get("state") != "open":
                     told[q.get("subject")] = (q.get("answer") or {}).get("word")
         # Requests for the same change share one proposal.
         for sha, r in list(self.known.items()):
             subject = f"proposal:{r.get('proposal')}"
+            if r["state"] == "proposed" and subject in newer:
+                subject = newer[subject][1]
+                self.note(sha, proposal=subject.split(":", 1)[1])
             if r["state"] == "proposed" and subject in ruled:
                 self.note(sha, state="applied", by_rule=True)
             elif r["state"] == "proposed" and subject in told:
