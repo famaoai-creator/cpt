@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.attention-resume/1",
+  "title": "CPT external attention Work inspection",
+  "x-owner": "projects/attention",
+  "type": "object",
+  "required": ["schema", "ref", "status", "goal", "checkpoint", "evidence_status", "next_kind", "executable"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "cpt.attention-resume/1"},
+    "ref": {
+      "type": "object", "required": ["source", "compartment", "binding", "kind", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"type": "string", "maxLength": 40},
+        "compartment": {"type": "string"},
+        "binding": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "kind": {"const": "work"},
+        "id": {"type": "string", "maxLength": 128}
+      }
+    },
+    "status": {"enum": ["open", "delivered", "accepted", "rejected"]},
+    "goal": {"type": "string"},
+    "checkpoint": {"type": ["object", "null"]},
+    "evidence_status": {"enum": ["not_applicable", "verified", "gaps"]},
+    "next_kind": {"type": "string"},
+    "executable": {"const": false}
+  }
+}
