@@ -255,7 +255,7 @@ fn shared() -> Vec<String> {
 #[test]
 fn every_kit_carries_and_installs_the_shared_files_its_programs_import() {
     let shared = shared();
-    assert_eq!(shared, ["cpt_client", "cpt_connector", "cpt_https", "cpt_lint", "cpt_operator", "cpt_page"]);
+    assert_eq!(shared, ["cpt_client", "cpt_connector", "cpt_external_mcp", "cpt_https", "cpt_lint", "cpt_operator", "cpt_page"]);
     let kits = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits");
     let mut copies = 0;
     for kit in fs::read_dir(&kits).unwrap().flatten().map(|e| e.path()).filter(|k| k.join("bin").is_dir()) {

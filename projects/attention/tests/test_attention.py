@@ -55,6 +55,36 @@ class Projection(unittest.TestCase):
         with self.assertRaises(a.Unavailable):
             a.paged(Bad(), "briefing", "active", {}, lambda _: None)
 
+    def pages(self, *lists):
+        """A server whose list is the next of `lists` at each read (then the last one)."""
+        reads = list(lists)
+
+        class Server:
+            def call(self, _, args):
+                rows = reads.pop(0) if len(reads) > 1 else reads[0]
+                end = min(args["offset"] + args["limit"], len(rows))
+                return {"active": [work(i) for i in rows[args["offset"]:end]], "next_offset": end if end < len(rows) else None}
+        rows, _, missing = a.paged(Server(), "briefing", "active", {}, lambda _: None)
+        return [r["id"] for r in rows], missing
+
+    def test_pages_join_without_repeats_up_to_the_cap(self):
+        ids = [f"w{i}" for i in range(91)]
+        for n, missing in ((0, False), (30, False), (31, False), (60, False), (90, False), (91, True)):
+            self.assertEqual(self.pages(ids[:n]), (ids[:min(n, 90)], missing), n)
+
+    def test_a_list_that_shifts_between_pages_is_never_called_complete(self):
+        ids = [f"w{i}" for i in range(40)]
+        for later in (ids[1:], ["new", *ids], [*ids[1:], "new"], ids[:5]):
+            rows, missing = self.pages(ids, later)
+            self.assertTrue(missing, later)
+            self.assertEqual(rows, ids[:30])
+        # A row that only moved behind the boundary is kept once; the source is not refused.
+        rows, missing = self.pages(ids, [ids[35], *ids[1:35], ids[0], *ids[36:]])
+        self.assertTrue(missing)
+        self.assertEqual(len(rows), len(set(rows)))
+        # New rows after all that was read skip nothing.
+        self.assertEqual(self.pages(ids, [*ids, "new"]), ([*ids, "new"], False))
+
     def test_failure_distinct_from_empty_and_truncated(self):
         cfg = {"sources": {"s1": {"compartment": "alpha"}, "s2": {"compartment": "beta"}, "s3": {"compartment": "unavailable"}}}
         with patch.object(a, "read_source", side_effect=lambda _, source: {"s1": ([], False), "s2": ([], True), "s3": None}[source]):
@@ -113,6 +143,55 @@ class Projection(unittest.TestCase):
                       {"compartment": "hidden"}, {"phase": "grace"}, {"profile": "full"}):
             with self.assertRaises(a.Unavailable):
                 a.scope_binding({**status, **wrong}, cfg, "s1")
+
+
+class CommandLine(unittest.TestCase):
+    def test_a_bad_configuration_is_one_cpt_error_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "attention.toml"
+            good = '[sources.s1]\ncompartment = "alpha"\ngrant_file = "/abs/grant"\n'
+            for body, args in (("not toml", []), ('cpt = "relative"\ndestination = "d"\n' + good, []),
+                               ('cpt = "/abs/cpt"\ndestination = "d"\n' + good, ["--limit", "0"])):
+                config.write_text(body)
+                done = subprocess.run([sys.executable, "-B", a.__file__, "--config", str(config), *args],
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                error = json.loads(done.stderr)
+                self.assertEqual((error["schema"], error["kind"]), ("cpt.error/1", "usage"))
+
+
+@unittest.skipUnless(os.name == "posix", "the stand-in for cpt is a script")
+class Transport(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.exe = Path(tmp.name) / "cpt"
+
+    def serve(self, body):
+        self.exe.write_text(f"#!{sys.executable}\nimport json, os, sys\n{body}\n")
+        self.exe.chmod(0o755)
+
+    def test_the_configured_grant_and_session_reach_cpt_and_no_other_grant_does(self):
+        self.serve("""for line in sys.stdin:
+    m = json.loads(line)
+    if "id" in m:
+        said = json.dumps({k: v for k, v in os.environ.items() if k.startswith("CPT_")})
+        print(json.dumps({"id": m["id"], "result": {"isError": False, "content": [{"type": "text", "text": said}]}}), flush=True)""")
+        others = {"CPT_EXTERNAL_GRANT": "another", "CPT_EXTERNAL_GRANT_KEYRING": "another", "CPT_SESSION": "s1"}
+        with patch.dict(os.environ, others), a.connect_external(str(self.exe), "/abs/grant", 10) as client:
+            seen = client.call("scope_status", {})
+        self.assertEqual(seen["CPT_EXTERNAL_GRANT_FILE"], "/abs/grant")
+        self.assertEqual(seen["CPT_SESSION"], "s1")  # so cpt can refuse it
+        self.assertFalse({"CPT_EXTERNAL_GRANT", "CPT_EXTERNAL_GRANT_KEYRING"} & set(seen))
+
+    def test_silence_noise_and_an_early_end_are_unavailable_in_time(self):
+        for body in ("sys.stdin.read()", "while True: print('{}', flush=True)", "sys.exit(1)",
+                     "print('x' * (2 << 20), flush=True)"):
+            self.serve(body)
+            start = time.monotonic()
+            with self.assertRaises(a.Unavailable), a.connect_external(str(self.exe), "/abs/grant", 1):
+                pass
+            self.assertLess(time.monotonic() - start, 5, body)
 
 
 @unittest.skipUnless(BIN and os.name == "posix", "built CPT and POSIX terminal are needed for synthetic grant issuance")
