@@ -183,7 +183,7 @@ pub fn plain_values(v: &Value) -> Map<String, Value> {
 
 /// A connector's words as a record or a hold's reason holds them: one line of at most 256
 /// characters, without control characters or ones that change how the line is shown.
-fn one_line(s: &str) -> String {
+pub(crate) fn one_line(s: &str) -> String {
     let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
     let s = s.replace(hidden, " ");
     cpt_client::clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), 255)
@@ -498,16 +498,29 @@ fn pull(
 
 // ---- the tick -------------------------------------------------------------------------
 
-/// The declaration a compartment uses under `name`, checked against its label.
-pub fn declaration(config: &Path, c: &Compartment, name: &str) -> Result<(Process, String), String> {
-    let u = c.label.process.get(name).ok_or_else(|| format!("{} uses no process '{name}'", c.id))?;
+/// The declaration `u` pins for process `name` of `c` (`what` in an error), once it passes
+/// its check.
+fn checked(config: &Path, c: &Compartment, name: &str, u: &crate::process::Use, what: &str) -> Result<(Process, String), String> {
     let (p, sha) = u.load(config, name)?;
     let text = fs::read_to_string(u.path(config)).map_err(|e| format!("{}: {e}", u.path(config).display()))?;
     let recipes: BTreeSet<String> = c.label.recipe.keys().cloned().collect();
     let r = crate::process::check(&text, Some(&recipes))?;
     if !r.ok {
-        return Err(format!("process '{name}' does not pass its check: {}", r.failed.join("; ")));
+        return Err(format!("{what} '{name}' does not pass its check: {}", r.failed.join("; ")));
     }
+    Ok((p, sha))
+}
+
+/// The label's shadow candidate of `name`, if it has one.
+fn candidate(config: &Path, c: &Compartment, name: &str) -> Result<Option<(Process, String)>, String> {
+    let pin = c.label.process.get(name).and_then(|u| u.shadow.as_ref());
+    pin.map(|pin| checked(config, c, name, &pin.as_use(), "the shadow of")).transpose()
+}
+
+/// The declaration a compartment uses under `name`, checked against its label.
+pub fn declaration(config: &Path, c: &Compartment, name: &str) -> Result<(Process, String), String> {
+    let u = c.label.process.get(name).ok_or_else(|| format!("{} uses no process '{name}'", c.id))?;
+    let (p, sha) = checked(config, c, name, u, "process")?;
     if !c.label.intake.contains_key(&p.open_on.inbox) {
         return Err(format!("process '{name}': {} has no intake source '{}'", c.id, p.open_on.inbox));
     }
@@ -634,14 +647,7 @@ fn shadow_path(state: &Path, c: &CompartmentId) -> PathBuf {
 /// Replay the label's shadow candidate of `name`, and record (once each) the moves where it
 /// would have gone another way.
 fn shadow(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str) -> Result<Value, String> {
-    let Some(pin) = c.label.process.get(name).and_then(|u| u.shadow.clone()) else { return Ok(Value::Null) };
-    let (cand, sha) = pin.as_use().load(config, name)?;
-    let text = fs::read_to_string(pin.as_use().path(config)).map_err(|e| format!("{}: {e}", pin.as_use().path(config).display()))?;
-    let recipes: BTreeSet<String> = c.label.recipe.keys().cloned().collect();
-    let r = crate::process::check(&text, Some(&recipes))?;
-    if !r.ok {
-        return Err(format!("the shadow of '{name}' does not pass its check: {}", r.failed.join("; ")));
-    }
+    let Some((cand, sha)) = candidate(config, c, name)? else { return Ok(Value::Null) };
     let file = shadow_path(state, &c.id);
     let mut seen: BTreeSet<String> = crate::channel::read_json(&file)?;
     let mut new = Vec::new();
@@ -905,8 +911,58 @@ fn unanswered_why(root: &Path, c: &Compartment, id: &str) -> Result<Option<Strin
     Ok(why)
 }
 
+/// The write cpt asks for itself where matter `m` stands, and what a hold calls it: its
+/// state's `do` while it is active, the process's `end` once it ended (nothing happens in a
+/// final state).
+fn own_tool<'p>(p: &'p Process, m: &Matter) -> Option<(&'p str, &'static str)> {
+    if m.status == Status::Active {
+        p.state.get(&m.state)?.on_enter.as_deref().map(|t| (t, "its state's write (do)"))
+    } else {
+        p.end.as_ref().map(|a| (a.tool.as_str(), "its end's write"))
+    }
+}
+
+/// Why `m` is to be held for its own write, if it is (see [`do_blocked`]).
+fn blocked(root: &Path, state: &Path, c: &Compartment, p: &Process, m: &Matter) -> Result<Option<String>, String> {
+    own_tool(p, m).map_or(Ok(None), |(tool, what)| do_blocked(root, state, c, m, tool, what))
+}
+
+/// The write to ask for now where `m` stands, if it was not asked already. An end's write
+/// that answered an error is asked again once the hold it caused is lifted, whatever its
+/// effect (see [`do_already_asked`]).
+fn write_due<'p>(root: &Path, state: &Path, c: &Compartment, p: &'p Process, m: &Matter) -> Result<Option<&'p crate::process::Action>, String> {
+    let Some((tool, _)) = own_tool(p, m) else { return Ok(None) };
+    let active = m.status == Status::Active;
+    if do_already_asked(root, state, c, m, tool, !active)? {
+        return Ok(None);
+    }
+    match if active { p.state.get(&m.state).and_then(|s| s.action(tool)) } else { p.end.as_ref() } {
+        Some(a) => Ok(Some(a)),
+        None => Err("do names no action".into()),
+    }
+}
+
 /// What entering a state does besides its work: the write it declares (`do`), asked for
 /// by cpt through the same decision as any write (inline under a live rule, else waiting).
+/// At a matter's end, the process's `end` write, once (keyed to the matter's last stay, as a
+/// `do` is to its stay).
+fn ask_own(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    p: &Process,
+    m: &Matter,
+    accepted: &crate::ext::Accepted,
+) -> Result<Option<Value>, String> {
+    match write_due(root, state, c, p, m)? {
+        Some(a) => ask_write(root, config, state, c, m, a, accepted).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// [`ask_own`] on entering a state. A matter that ended by it asks for its `end` in the next
+/// round's pass over the ended ones, where one that is held waits.
 fn on_enter(
     root: &Path,
     config: &Path,
@@ -916,32 +972,18 @@ fn on_enter(
     m: &Matter,
     accepted: &crate::ext::Accepted,
 ) -> Result<Option<Value>, String> {
-    let Some(s) = p.state.get(&m.state) else { return Ok(None) };
-    let Some(tool) = s.on_enter.as_deref() else { return Ok(None) };
-    if do_already_asked(root, state, c, m, tool, false)? {
+    if m.status != Status::Active {
         return Ok(None);
     }
-    let a = s.action(tool).ok_or("do names no action")?;
-    ask_write(root, config, state, c, m, a, accepted).map(Some)
+    ask_own(root, config, state, c, p, m, accepted)
 }
 
-/// What a matter's end does: the process's `end` write, asked for once by cpt through the
-/// same decision as any write (keyed to the matter's last stay, as a `do` is to its stay).
-/// One that answered an error is asked again once the hold it caused is lifted.
-fn on_end(
-    root: &Path,
-    config: &Path,
-    state: &Path,
-    c: &Compartment,
-    p: &Process,
-    m: &Matter,
-    accepted: &crate::ext::Accepted,
-) -> Result<Option<Value>, String> {
-    let Some(a) = p.end.as_ref().filter(|_| m.status != Status::Active) else { return Ok(None) };
-    if do_already_asked(root, state, c, m, &a.tool, true)? {
-        return Ok(None);
-    }
-    ask_write(root, config, state, c, m, a, accepted).map(Some)
+/// The arguments of `a`, filled from the matter's values, and its declared effect: without
+/// them it cannot be asked for.
+fn askable(config: &Path, m: &Matter, a: &crate::process::Action) -> Result<(Value, crate::act::Effect), String> {
+    let args = crate::process::args_filled(&a.args, &m.vars)?;
+    let (conn, t) = a.tool.split_once(':').ok_or("an action is <connection>:<tool>")?;
+    Ok((args, crate::act::declared(config, conn, t)?))
 }
 
 /// Ask for a write cpt makes itself for matter `m` (`do`, `end`), its arguments filled.
@@ -954,10 +996,8 @@ fn ask_write(
     a: &crate::process::Action,
     accepted: &crate::ext::Accepted,
 ) -> Result<Value, String> {
-    let tool = a.tool.as_str();
-    let args = crate::process::args_filled(&a.args, &m.vars)?;
-    let (conn, t) = tool.split_once(':').ok_or("an action is <connection>:<tool>")?;
-    let effect = crate::act::declared(config, conn, t)?;
+    let (args, effect) = askable(config, m, a)?;
+    let (conn, t) = a.tool.split_once(':').ok_or("an action is <connection>:<tool>")?;
     let derived_from = crate::origin::of_path(root, &c.dir.join(&m.item)).unwrap_or_default();
     let v = crate::act::request_now(
         crate::act::Request {
@@ -1242,11 +1282,7 @@ fn tick_one(
         // asked for again here; one already recorded (waiting, executing, done or
         // withdrawn) is not duplicated.
         let m = seen.one(root, &c.id, &id)?.ok_or("a matter left the log")?;
-        let blocked = match p.state.get(&m.state).and_then(|st| st.on_enter.as_deref()) {
-            Some(tool) => do_blocked(root, state, c, &m, tool, "its state's write (do)")?,
-            None => None,
-        };
-        if let Some(reason) = blocked {
+        if let Some(reason) = blocked(root, state, c, &p, &m)? {
             hold(root, state, &c.id, &id, &reason)?;
             errors.push(json!({ "matter": id, "error": reason }));
             continue;
@@ -1357,19 +1393,19 @@ fn tick_one(
     }
     // Ended (a final state, or abandoned): the process's end write, once a matter. Matters
     // that ended before the declaration had one are asked for too. A held one waits.
-    if let Some(end) = &p.end {
+    if p.end.is_some() {
         let ended: Vec<Matter> = seen.now(root, &c.id)?.values().filter(|m| m.process == name && m.status != Status::Active).cloned().collect();
         for m in ended {
             if crate::autonomy::held(state, &scopes(&c.id, name, &m.id))?.is_some() {
                 continue;
             }
-            if let Some(reason) = do_blocked(root, state, c, &m, &end.tool, "its end's write")? {
+            if let Some(reason) = blocked(root, state, c, &p, &m)? {
                 // Its words as they are: the audit is read for them (see unaccounted_cleared).
                 hold(root, state, &c.id, &m.id, &reason)?;
                 errors.push(json!({ "matter": m.id, "error": reason }));
                 continue;
             }
-            match on_end(root, config, state, c, &p, &m, accepted) {
+            match ask_own(root, config, state, c, &p, &m, accepted) {
                 Ok(Some(v)) => did.push(json!({ "matter": m.id, "end": v })),
                 Ok(None) => {}
                 Err(e) => {
@@ -1385,6 +1421,80 @@ fn tick_one(
     crate::channel::write_json(&pulled_file, &json!(pulled))?;
     let shadowed = shadow(root, config, state, c, name).unwrap_or_else(|e| json!({ "error": e }));
     Ok(json!({ "compartment": c.id.as_str(), "process": name, "opened": opened, "moved": moved, "did": did, "errors": errors, "shadow": shadowed }))
+}
+
+/// What the next round ([`tick`]) would do by the records as they are, asking nobody and
+/// writing nothing: each matter it would hold for its own write, each write it would ask
+/// for, each move a recorded cause is there for, and what it could not read. Decided by the
+/// functions the round itself uses, so another version of cpt answers what that version
+/// would do (`cpt update` compares the two). What depends on an answer still to come, on the
+/// time, or on items not opened yet is not foreseen.
+pub fn preview(root: &Path, config: &Path, state: &Path) -> Result<Vec<Value>, String> {
+    previewed(root, config, state, false)
+}
+
+/// What the next round would do that it would not now, were each label's shadow candidate the
+/// declaration in use (see [`preview`]): what only its replay cannot show, as the writes and
+/// the holds of matters that ended before it.
+pub fn preview_shadow(root: &Path, config: &Path, state: &Path) -> Result<Vec<Value>, String> {
+    let now = previewed(root, config, state, false)?;
+    let same = |v: &Value| now.iter().any(|n| n["says"] == v["says"]);
+    Ok(previewed(root, config, state, true)?.into_iter().filter(|v| !same(v)).collect())
+}
+
+fn previewed(root: &Path, config: &Path, state: &Path, shadow: bool) -> Result<Vec<Value>, String> {
+    let scan = crate::run::CompartmentScan::scan(root)?;
+    let mut out = Vec::new();
+    for (dir, e) in scan.broken_labels_now(root) {
+        out.push(json!({ "would": "fail", "says": format!("{dir}: its label does not parse: {}", one_line(&e)) }));
+    }
+    for c in crate::intake::compartments_from_scan(&scan) {
+        for name in c.label.process.keys() {
+            if let Err(e) = preview_one(root, config, state, &c, name, shadow, &mut out) {
+                out.push(json!({ "would": "fail", "says": format!("{}: process {name}: {}", c.id, one_line(&e)) }));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn preview_one(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str, shadow: bool, out: &mut Vec<Value>) -> Result<(), String> {
+    let other = if shadow { candidate(config, c, name)? } else { None };
+    let (p, _) = other.map_or_else(|| declaration(config, c, name), Ok)?;
+    if crate::autonomy::held(state, &[format!("compartment:{}", c.id), format!("process:{}/{name}", c.id)])?.is_some() {
+        return Ok(());
+    }
+    let works = crate::work::load(root, &c.id)?;
+    for m in load(root, &c.id)?.values().filter(|m| m.process == name) {
+        if crate::autonomy::held(state, &scopes(&c.id, name, &m.id))?.is_some() {
+            continue;
+        }
+        let at = format!("{}/{}", c.id, m.id);
+        let hold = |why: &str| {
+            json!({ "matter": at, "state": m.state, "would": "hold", "hold": format!("matter:{at}"),
+                    "says": format!("{at} ({}) is held: {}", m.state, one_line(why)) })
+        };
+        if let Some(why) = blocked(root, state, c, &p, m)? {
+            out.push(hold(&why));
+            continue;
+        }
+        match write_due(root, state, c, &p, m).and_then(|a| a.map(|a| askable(config, m, a).map(|_| a)).transpose()) {
+            Ok(Some(a)) => out.push(json!({ "matter": at, "state": m.state, "would": "write", "tool": a.tool,
+                                            "says": format!("{at} ({}) asks for {}", m.state, a.tool) })),
+            Ok(None) => {}
+            Err(e) => {
+                out.push(hold(&format!("its write cannot be asked for: {e}")));
+                continue;
+            }
+        }
+        if m.status == Status::Active {
+            if let Some((_, e, _, _)) = cause_for(root, &p, m, &works) {
+                out.push(json!({ "matter": at, "state": m.state, "would": "move", "to": e.to,
+                                 "says": format!("{at} moves from {} to {}", m.state, e.to) }));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A person moves a matter along an edge declared for a person.

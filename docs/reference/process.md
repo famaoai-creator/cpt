@@ -173,6 +173,7 @@ events  = "ci"                       # 任意：コンパートメントの取�
 cpt process check <file> [--compartment <c>]   # 形の検査と sha256
 cpt process list                           # どのコンパートメントがどの宣言を使い、今それが通るか
 cpt matter list | show <c>/<id>            # 状態、道筋、事実、作業、値、hold
+cpt matter preview [--shadow]              # 次の tick が、今の記録から何を止め、書き込み、進めるか（何もしない）
 cpt matter tick                            # 待っている書き込みを規則で決める、開く、源に聞く、辺を進める
 cpt matter move <c>/<id> --to <state>      # 人か move の規則：人のための辺
 cpt matter abandon <c>/<id> --reason …
@@ -188,10 +189,12 @@ cpt fact record <c>/<id> --name <fact> --value '{"…":"…"}'
 
 ```sh
 cpt process replay <file> --compartment <c>    # 候補の宣言が、記録された各 move をどこへ送ったか（何もしない）
+cpt matter preview --shadow                    # 影の候補に替えたら、次の tick が今の宣言のほかに何をするか（何もしない）
 ```
 
 - **再生**：案件の記録された道を1歩ずつたどり、記録された原因で候補のどの辺が通るかを答えます。違う先へ送る歩、どこへも送らない歩（そこで待つ）、候補にない状態にいる案件を示します。すべて同じなら終了コード0です。
 - **影**：ラベルの `[process.<名前>]` に `shadow = { file = "…", sha256 = "…" }` を書くと、tick のたびに候補を再生し、違いを1件1回だけ `"access": "process-shadow"` の行に残します。案件を動かすのは使っている宣言だけです。十分に一致したら、人が候補を `file`/`sha256` に置き換えます。
+- **予行**：再生が比べるのは、案件が進んだ道だけです。候補が新しく求める書き込み（状態の `do`、工程の `end`）や、そのために止まる案件は、すでに終わった案件の分も含めて `cpt matter preview --shadow` に出ます。候補に置き換える前に見てください。`would` は `hold`（止める）、`write`（書き込みを求める）、`move`（進める）、`fail`（読めない）のどれかです。判定は tick と同じ関数で、誰にも聞かず、何も書きません。源や接続先のこれからの答え、時刻（`timeout`）、まだ開いていない項目で決まることは出ません。
 
 <a id="act"></a>
 

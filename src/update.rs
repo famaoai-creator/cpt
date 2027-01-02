@@ -16,6 +16,8 @@
 //! start = ["{target}", "--version"]              # the new one starts
 //! settings = ["{target}", "autonomy", "verify"]  # it reads the operator's settings (optional)
 //! self_test = ["{target}/bin/self-test"]         # a short self-test (optional)
+//! rehearse = ["{target}", "matter", "preview"]   # what it would do next (optional)
+//! watch = "30m"                                  # its loops are watched this long (optional)
 //! ```
 //!
 //! `cpt update run <name>`, by the person or by a live `update` rule that names the update in
@@ -32,6 +34,11 @@
 //! back, holds `update:<name>` and tells the person once. Every install and put-back is a row
 //! of the audit log: who, from, to, why.
 //!
+//! With `rehearse`, both versions are asked before the swap what they would do next
+//! ([`rehearse`]): what only the new one would do is the person's to take in. With `watch`,
+//! the run that installed it stays until the loops ran well on the new one, and puts the
+//! previous one back when they do not, or when cpt puts a new hold ([`watch`]).
+//!
 //! What a rule never installs: a changed or new self-test inside the target (what the checks
 //! are) stays as it was (a new one is not run yet), and the person is asked once, with the
 //! difference; the person's own run installs it. A target among the files that declare
@@ -43,6 +50,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+pub mod rehearse;
+pub mod watch;
 
 pub const FILE: &str = "updates.toml";
 /// What the provenance program answers.
@@ -59,6 +69,8 @@ const MAX_SELF_TEST: u64 = 16 << 20;
 const MAX_BYTES: u64 = 2 << 30;
 /// The most files a folder build has.
 const MAX_FILES: usize = 20_000;
+/// The longest watch: the run that installed the build stays that long.
+const MAX_WATCH: i64 = 24 * 3600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Update {
@@ -73,6 +85,10 @@ pub struct Update {
     pub start: Vec<String>,
     pub settings: Vec<String>,
     pub self_test: Vec<String>,
+    /// Answers what the version would do next ([`rehearse`]); empty: not asked.
+    pub rehearse: Vec<String>,
+    /// Seconds its loops are watched after it is in ([`watch`]); 0: not watched.
+    pub watch: i64,
     /// The target's path among the operator's governed files (in the config folder), if it
     /// is one of them (a kit's programs, `kits/<name>`).
     pub governed: Option<String>,
@@ -121,6 +137,10 @@ struct Raw {
     settings: Vec<String>,
     #[serde(default)]
     self_test: Vec<String>,
+    #[serde(default)]
+    rehearse: Vec<String>,
+    #[serde(default)]
+    watch: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -230,8 +250,20 @@ pub fn parse(text: &str, config: &Path) -> Result<Vec<Update>, String> {
             None => 0,
             Some(w) => crate::intake::duration(w).map_err(|e| bad(&format!("wait: {e}")))?,
         };
+        let watch = match &r.watch {
+            None => 0,
+            Some(w) => {
+                let s = crate::intake::duration(w).map_err(|e| bad(&format!("watch: {e}")))?;
+                if !(1..=MAX_WATCH).contains(&s) {
+                    return Err(bad(&format!("watch is from 1s to {}h", MAX_WATCH / 3600)));
+                }
+                s
+            }
+        };
         let compartment = CompartmentId::new(&r.compartment).map_err(|e| bad(&e.to_string()))?;
-        for (what, argv, needed) in [("start", &r.start, true), ("settings", &r.settings, false), ("self_test", &r.self_test, false)] {
+        for (what, argv, needed) in
+            [("start", &r.start, true), ("settings", &r.settings, false), ("self_test", &r.self_test, false), ("rehearse", &r.rehearse, false)]
+        {
             if needed && argv.is_empty() {
                 return Err(bad(&format!("{what} = [\"{{target}}\", ...]: how the new one is seen to start")));
             }
@@ -255,6 +287,8 @@ pub fn parse(text: &str, config: &Path) -> Result<Vec<Update>, String> {
             start: r.start,
             settings: r.settings,
             self_test: r.self_test,
+            rehearse: r.rehearse,
+            watch,
             governed,
         });
     }
@@ -401,7 +435,7 @@ pub fn digest(path: &Path) -> Result<Option<String>, String> {
 }
 
 /// What an update changes, as `cpt ext status` shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diff {
     pub added: Vec<String>,
     pub changed: Vec<String>,
@@ -499,10 +533,10 @@ fn put_back(target: &Path, previous: &Path, failed: &Path) -> Result<(), String>
     Ok(())
 }
 
-/// One check: `argv` with `{target}` the new one, in a cleared environment with the
+/// One check: `argv` with `{target}` the version at `at`, in a cleared environment with the
 /// operator's config and state, in the tree. Its output when it exits 0.
-fn run_check(argv: &[String], u: &Update, root: &Path, config: &Path, state: &Path) -> Result<Vec<u8>, String> {
-    let argv: Vec<String> = argv.iter().map(|a| a.replace("{target}", &u.target.to_string_lossy())).collect();
+fn run_check(argv: &[String], at: &Path, root: &Path, config: &Path, state: &Path) -> Result<Vec<u8>, String> {
+    let argv: Vec<String> = argv.iter().map(|a| a.replace("{target}", &at.to_string_lossy())).collect();
     let mut c = std::process::Command::new(cpt_client::platform::program_on_path(&argv[0])?);
     c.args(&argv[1..]);
     crate::ext::program_env(&mut c);
@@ -539,16 +573,16 @@ fn newly_dropped(answer: &[u8], config: &Path) -> Result<Vec<String>, String> {
 /// self-test (`self_test`: there is one to run; a rule does not run a self-test the person
 /// has not taken in yet). The first that fails, and why.
 fn checks(u: &Update, root: &Path, config: &Path, state: &Path, self_test: bool) -> Result<(), (&'static str, String)> {
-    run_check(&u.start, u, root, config, state).map_err(|e| ("start", e))?;
+    run_check(&u.start, &u.target, root, config, state).map_err(|e| ("start", e))?;
     if !u.settings.is_empty() {
-        let out = run_check(&u.settings, u, root, config, state).map_err(|e| ("settings", e))?;
+        let out = run_check(&u.settings, &u.target, root, config, state).map_err(|e| ("settings", e))?;
         let dropped = newly_dropped(&out, config).map_err(|e| ("settings", e))?;
         if !dropped.is_empty() {
             return Err(("settings", format!("the new one drops rule(s) {} of the operator's policy", dropped.join(", "))));
         }
     }
     if self_test && !u.self_test.is_empty() {
-        run_check(&u.self_test, u, root, config, state).map_err(|e| ("self-test", e))?;
+        run_check(&u.self_test, &u.target, root, config, state).map_err(|e| ("self-test", e))?;
     }
     Ok(())
 }
@@ -633,10 +667,16 @@ fn asked_path(state: &Path, name: &str) -> PathBuf {
     state.join(DIR).join(format!("{name}.asked"))
 }
 
-/// Whether build `c` of `u` went in by a rule but for what waits for the person, who was
-/// asked: a rule's next run finds nothing more to do (and takes no loop's lock for it).
-pub fn waits_for_person(state: &Path, u: &Update, c: &Candidate) -> bool {
-    cpt_client::files::read_text_at_most(&asked_path(state, &u.name), 64).ok().as_deref() == Some(c.sha256.as_str())
+/// After the build's sha256 in the asked file: the build is not in at all.
+const NOT_IN: &str = " not-installed";
+
+/// Whether build `c` of `u` waits for the person, who was asked, and if so whether a rule
+/// took it in but for that (`true`) or not at all: a rule's next run finds nothing more to do
+/// (and takes no loop's lock for it).
+pub fn waits_for_person(state: &Path, u: &Update, c: &Candidate) -> Option<bool> {
+    let asked = cpt_client::files::read_text_at_most(&asked_path(state, &u.name), 128).ok()?;
+    let rest = asked.strip_prefix(c.sha256.as_str())?;
+    (rest.is_empty() || rest == NOT_IN).then_some(rest.is_empty())
 }
 
 /// The run's lock (`None`: another run of the same update is going).
@@ -650,7 +690,7 @@ fn lock(state: &Path, name: &str) -> Result<Option<crate::platform::Locked>, Str
 pub fn status(state: &Path, u: &Update) -> Value {
     let held = crate::autonomy::held(state, &u.scopes()).ok().flatten();
     json!({ "name": u.name, "target": u.target, "base": u.base, "wait_seconds": u.wait, "sha256": digest(&u.target).ok().flatten(),
-            "previous": u.aside(state, "previous").exists(), "held": held.map(|h| json!({ "scope": h.scope, "reason": h.reason })) })
+            "previous": u.aside(state, "previous").exists(), "watching": watch::pending(state, &u.name), "held": held.map(|h| json!({ "scope": h.scope, "reason": h.reason })) })
 }
 
 /// Install build `c` of `u`, decided by `by` (`rule`: a rule decided), between the loops' runs:
@@ -700,54 +740,122 @@ pub fn install(root: &Path, config: &Path, state: &Path, u: &Update, c: &Candida
     let shown = |k: &str| if k.is_empty() { top.clone() } else { format!("{top}/{k}") };
     let diff = Diff::of(&contents(&u.target)?, &contents(&next)?, shown);
     let now = crate::clock::now_unix();
-    // One request, with the difference; noted so that the rule's next run finds it done.
-    let request = |root: &Path| -> Result<Option<String>, String> {
+    // One request, with what it is about; noted so that the rule's next run finds it done.
+    let ask = |subject: String, title: String, word: &str| -> Result<Option<String>, String> {
+        let asked = crate::queue::inform_once(root, state, &u.compartment, &format!("update:{}:{subject}", u.name), &title, now)?;
+        fs::write(asked_path(state, &u.name), format!("{}{word}", c.sha256)).map_err(|e| format!("{}: {e}", asked_path(state, &u.name).display()))?;
+        Ok(asked)
+    };
+    let request = || -> Result<Option<String>, String> {
         let Some(k) = &kept else { return Ok(None) };
         let title = format!(
             "update {}: {} of {} changes what the checks are and waits for you; the rest went in by the rule. Install it at the terminal: cpt update run {}. The difference:\n{}",
             u.name, k.path, c.commit, u.name, k.difference
         );
-        let asked = crate::queue::inform_once(root, state, &u.compartment, &format!("update:{}:request:{}", u.name, c.sha256), &title, now)?;
-        fs::write(asked_path(state, &u.name), &c.sha256).map_err(|e| format!("{}: {e}", asked_path(state, &u.name).display()))?;
-        Ok(asked)
+        ask(format!("request:{}", c.sha256), title, "")
     };
     if diff.is_empty() {
         remove_any(&next)?;
-        let asked = request(root)?;
+        let asked = request()?;
         return Ok(json!({ "name": u.name, "current": true, "held_back": held_back, "asked": asked }));
     }
-    let from = digest(&u.target)?;
-    swap(&u.target, &next, &previous)?;
-    let to = digest(&u.target)?;
-    let row = |event: &str, why: Value| {
-        json!({ "tool": "cpt update", "access": "update", "event": event, "name": u.name, "target": u.target, "by": by,
-                "from_sha256": from, "to_sha256": to, "commit": c.commit, "base": c.base, "merged_at": c.merged_at,
-                "added": diff.added, "changed": diff.changed, "removed": diff.removed, "held_back": held_back, "why": why })
+    let mut install = Install {
+        sha256: c.sha256.clone(),
+        commit: c.commit.clone(),
+        base: c.base.clone(),
+        merged_at: c.merged_at,
+        by: by.into(),
+        from: digest(&u.target)?,
+        to: digest(&next)?,
+        diff,
+        held_back,
     };
+    // Before anything is in place: what only the new one would do next.
+    let foreseen = match rehearse::rehearse(u, &next, root, config, state) {
+        Ok(f) => f,
+        Err(error) => {
+            remove_any(&next)?;
+            install.to = install.from.clone();
+            return install.failed(root, state, u, "rehearse", &error, false);
+        }
+    };
+    if rule && !foreseen.items.is_empty() {
+        remove_any(&next)?;
+        let title = format!(
+            "update {}: {} is not installed. In its next round it would do {} thing(s) the version in place would not:\n{}\nIf that is right, install it at the terminal: cpt update run {}",
+            u.name,
+            c.commit,
+            foreseen.items.len(),
+            foreseen.told(state, &u.name)?,
+            u.name
+        );
+        let asked = ask(format!("foreseen:{}", foreseen.digest()), title, NOT_IN)?;
+        return Ok(json!({ "name": u.name, "waits_for_person": true, "commit": c.commit, "foreseen": foreseen, "asked": asked }));
+    }
+    if u.watch > 0 {
+        watch::Watched::begin(u, state, &loops, install.clone(), &foreseen.items, now)?;
+    }
+    swap(&u.target, &next, &previous)?;
     // A self-test the target had none of before waits for the person: there is none to run.
     let self_test = kept.as_ref().is_none_or(|k| k.had);
-    match checks(u, root, config, state, self_test) {
-        Ok(()) => {
-            // The governed files it changed stand as the decider accepted them, nothing else.
-            if let Some(rel) = &place {
-                crate::ext::accept_under(Some(root), config, state, rel, by, &format!("update:{}", u.name))?;
-            }
-            let why = json!(format!("{} on {}, its required checks passed, merged at {}", c.commit, c.base, crate::clock::rfc3339(c.merged_at)));
-            crate::audit::append(root, &row("update-installed", why))?;
-            let asked = request(root)?;
-            Ok(json!({ "name": u.name, "installed": true, "by": by, "from_sha256": from, "to_sha256": to, "commit": c.commit,
-                       "added": diff.added, "changed": diff.changed, "removed": diff.removed, "held_back": held_back, "asked": asked }))
-        }
-        Err((check, error)) => {
-            put_back(&u.target, &previous, &failed)?;
-            let reason = format!("{check} check of {} failed: {}", c.commit, cpt_client::clip(&error, 300));
-            crate::audit::append(root, &row("update-put-back", json!({ "check": check, "error": error })))?;
-            crate::autonomy::hold(root, state, &format!("update:{}", u.name), &reason, "cpt")?;
-            let title = format!("update {} was put back by itself: {reason}. Further updates of it are held (cpt unhold update:{})", u.name, u.name);
-            let told = crate::queue::inform_once(root, state, &u.compartment, &format!("update:{}:put-back:{}", u.name, c.sha256), &title, now)?;
-            Ok(json!({ "name": u.name, "put_back": true, "check": check, "error": error, "by": by, "from_sha256": from, "to_sha256": to,
-                       "commit": c.commit, "held": format!("update:{}", u.name), "told": told }))
-        }
+    if let Err((check, error)) = checks(u, root, config, state, self_test) {
+        put_back(&u.target, &previous, &failed)?;
+        watch::forget(state, &u.name)?;
+        return install.failed(root, state, u, check, &error, true);
+    }
+    // The governed files it changed stand as the decider accepted them, nothing else.
+    if let Some(rel) = &place {
+        crate::ext::accept_under(Some(root), config, state, rel, by, &format!("update:{}", u.name))?;
+    }
+    let why = json!(format!("{} on {}, its required checks passed, merged at {}", c.commit, c.base, crate::clock::rfc3339(c.merged_at)));
+    crate::audit::append(root, &install.row(u, "update-installed", why))?;
+    let mut v = install.installed(u);
+    v["asked"] = json!(request()?);
+    if !foreseen.items.is_empty() {
+        v["foreseen"] = json!(foreseen);
+    }
+    Ok(v)
+}
+
+/// A build as it went in, or was to: what its rows of the audit log and its answers say.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Install {
+    /// The build's, as its provenance named it.
+    sha256: String,
+    commit: String,
+    base: String,
+    merged_at: i64,
+    by: String,
+    from: Option<String>,
+    to: Option<String>,
+    diff: Diff,
+    held_back: Vec<String>,
+}
+
+impl Install {
+    fn row(&self, u: &Update, event: &str, why: Value) -> Value {
+        json!({ "tool": "cpt update", "access": "update", "event": event, "name": u.name, "target": u.target, "by": self.by,
+                "from_sha256": self.from, "to_sha256": self.to, "commit": self.commit, "base": self.base, "merged_at": self.merged_at,
+                "added": self.diff.added, "changed": self.diff.changed, "removed": self.diff.removed, "held_back": self.held_back, "why": why })
+    }
+
+    fn installed(&self, u: &Update) -> Value {
+        json!({ "name": u.name, "installed": true, "by": self.by, "from_sha256": self.from, "to_sha256": self.to, "commit": self.commit,
+                "added": self.diff.added, "changed": self.diff.changed, "removed": self.diff.removed, "held_back": self.held_back })
+    }
+
+    /// `check` failed: recorded, further updates held, the person told once. `was_in`: it was
+    /// in place and was put back; else it never went in.
+    fn failed(&self, root: &Path, state: &Path, u: &Update, check: &str, error: &str, was_in: bool) -> Result<Value, String> {
+        let reason = format!("{check} check of {} failed: {}", self.commit, cpt_client::clip(error, 300));
+        crate::audit::append(root, &self.row(u, "update-put-back", json!({ "check": check, "error": error })))?;
+        crate::autonomy::hold(root, state, &format!("update:{}", u.name), &reason, "cpt")?;
+        let done = if was_in { "was put back by itself" } else { "was not installed" };
+        let title = format!("update {} {done}: {reason}. Further updates of it are held (cpt unhold update:{})", u.name, u.name);
+        let subject = format!("update:{}:put-back:{}", u.name, self.sha256);
+        let told = crate::queue::inform_once(root, state, &u.compartment, &subject, &title, crate::clock::now_unix())?;
+        Ok(json!({ "name": u.name, "put_back": true, "check": check, "error": error, "by": self.by, "from_sha256": self.from, "to_sha256": self.to,
+                   "commit": self.commit, "held": format!("update:{}", u.name), "told": told }))
     }
 }
 

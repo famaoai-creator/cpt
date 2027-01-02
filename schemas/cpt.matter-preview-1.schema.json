@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.matter-preview/1",
+  "title": "cpt matter preview result",
+  "description": "What the next tick would do by the records as they are (--shadow: what the labels' shadow candidates would do besides). Nothing is asked or changed. Two versions of cpt are compared by what their items say (cpt update, rehearse).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.matter-preview/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "would",
+          "says"
+        ],
+        "properties": {
+          "would": {
+            "enum": [
+              "hold",
+              "write",
+              "move",
+              "fail"
+            ]
+          },
+          "says": {
+            "type": "string",
+            "description": "One line: what it would do, and to which matter."
+          },
+          "matter": {
+            "type": "string",
+            "description": "<compartment>/<id>"
+          },
+          "state": {
+            "type": "string"
+          },
+          "hold": {
+            "type": "string",
+            "description": "The scope it would hold."
+          },
+          "tool": {
+            "type": "string",
+            "description": "The write it would ask for."
+          },
+          "to": {
+            "type": "string",
+            "description": "The state it would move to."
+          }
+        }
+      }
+    }
+  }
+}
