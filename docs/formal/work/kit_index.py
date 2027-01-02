@@ -17,8 +17,9 @@ collision of two concurrent fetches (a rename of identical content is idempotent
 The screening model covers the filter stage `kit` of fetch and publish (src/kit/index.rs
 screen): the verdicts are adversarial here (a filter may say anything), and the property is
 that a refused artifact never lands anywhere — not in kit-fetches, not in the index — a held
-one lands only after the person let that content through, and a flagged one never lands by
-a rule's hand. What the filter says is not modelled as right or wrong: the gate must honor
+one lands only after that content was let through (`cpt filter pass`: the person, or a filter
+rule that names what was found, ../boundaries/filter_rule_pass.py), and a flagged one lands by a
+rule's hand only then. What the filter says is not modelled as right or wrong: the gate must honor
 whatever it says.
 """
 import os
@@ -106,7 +107,7 @@ def atomicity(old=False):
 
 def screening():
     # (verdict, passed, by): the filter's strongest verdict for the artifact (pass,
-    # flag, hold, refuse — adversarial), whether the person let that content through
+    # flag, hold, refuse — adversarial), whether that content was let through
     # (`cpt filter pass`), and whose hand it landed by if it landed (nowhere, person, rule)
     # — kit-fetches and the index are the same landing for this property.
     initial = ("hold", False, "nowhere")
@@ -118,22 +119,22 @@ def screening():
         for v in ("pass", "flag", "hold", "refuse"):
             for actor in ("person", "rule"):
                 # The gate of src/kit/index.rs screen: what may land, for whom.
-                blocked = v == "refuse" or (v == "hold" and not passed) or (v == "flag" and actor == "rule")
+                blocked = v == "refuse" or (v == "hold" and not passed) or (v == "flag" and actor == "rule" and not passed)
                 if not blocked:
                     yield f"{actor} runs it, filter says {v}: lands", (v, passed, actor)
                 else:
                     yield f"{actor} runs it, filter says {v}: stopped", (v, passed, landed)
-        if verdict == "hold" and not passed:
-            yield "the person reads it and lets it through", (verdict, True, landed)
+        if verdict in ("hold", "flag") and not passed:
+            yield "let through (cpt filter pass)", (verdict, True, landed)
 
     def invariant(s):
         verdict, passed, landed = s
         if landed != "nowhere" and verdict == "refuse":
             return "a refused artifact landed"
         if landed != "nowhere" and verdict == "hold" and not passed:
-            return "a held artifact landed without the person"
-        if landed == "rule" and verdict == "flag":
-            return "a rule carried a flagged artifact"
+            return "a held artifact landed and was not let through"
+        if landed == "rule" and verdict == "flag" and not passed:
+            return "a rule carried a flagged artifact that was not let through"
 
     return check(initial, actions, invariant)
 

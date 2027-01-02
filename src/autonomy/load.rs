@@ -284,7 +284,10 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         }
         if d == "filter" {
             if r.what.is_empty() {
-                return Err(format!("{}: a filter rule names the kinds of findings it may let through (what = [\"pii\", ...])", path.display()));
+                return Err(format!(
+                    "{}: a filter rule names the kinds of findings it may let through (what = [\"pii\", ...]; \"flag:<kind>\" for what is only flagged)",
+                    path.display()
+                ));
             }
             for k in &r.what {
                 crate::filter::rule_may_pass(k).map_err(|e| format!("{}: a filter rule: {e}", path.display()))?;

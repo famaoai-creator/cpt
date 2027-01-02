@@ -230,9 +230,7 @@ fn screen(root: &Path, config: &Path, state: &Path, dir: &Path, manifest: &Value
             FILTER_AS,
             held.iter().map(|o| &o.sha256[..12]).collect::<Vec<_>>().join(" ")
         )),
-        crate::filter::Verdict::Flag if !cpt_core::actor::Actor::parse(by).speaks_for_operator() => {
-            Err(format!("a filter flagged it ({}): only a person carries it in or out, not a rule", flags.join(", ")))
-        }
+        crate::filter::Verdict::Flag if !cpt_core::actor::Actor::parse(by).speaks_for_operator() => Err(crate::filter::flagged(FILTER_AS, &outcomes)),
         _ => Ok(()),
     }
 }

@@ -65,6 +65,8 @@ pub struct Ask<'a> {
     pub matter: Option<(&'a str, &'a str, Vec<String>)>,
     /// act, send, share: what cpt's filters found that still counts (`injection`, `secret`, ...).
     pub flags: Vec<String>,
+    /// filter: what the rule must name, every one ([`crate::filter::Outcome::to_name`]).
+    pub to_name: Vec<String>,
     /// record: when the thing is scheduled (unix seconds, start and end), as its calendar says.
     pub scheduled: Option<(i64, i64)>,
     /// record: a rule, not a person, accepted the calendar entry onto the agenda.

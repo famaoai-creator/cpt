@@ -18,9 +18,12 @@
 //! * `flag`: allowed, but not on its own: a write is never made inline; the flags are in the
 //!   decision's Cedar context (`context.flags`), so a pack may send it to the person. A work
 //!   whose item was flagged taints its session's writes the same way (Kyberion's
-//!   "injection floor").
-//! * `hold`: only a person decides (no rule): the work is not handed to an agent, the write
-//!   or message waits for the person. `cpt filter pass` (a person) lets that content through.
+//!   "injection floor"). No rule promotes flagged knowledge or carries a flagged kit until
+//!   `cpt filter pass` let it through.
+//! * `hold`: the work is not handed to an agent, the write or message waits until
+//!   `cpt filter pass` lets that content through: the person, or a `filter` rule that names
+//!   all that was found, what is held by its kind and what is flagged as `flag:<kind>`
+//!   ([`Outcome::to_name`]).
 //! * `refuse`: never: the write is refused, the message is not written, the work is not
 //!   handed on. Nothing is rewritten: a filter never changes content (that would make it
 //!   a translator of the compartment's words).
@@ -118,7 +121,25 @@ impl Outcome {
         v.dedup();
         v
     }
+
+    /// What a `filter` rule must name to let it through, every one: a kind found that holds
+    /// it, and `flag:<kind>` for one that only flags it, so that a rule written for what is
+    /// held does not also clear a flag.
+    pub fn to_name(&self) -> Vec<String> {
+        if self.effective() == Verdict::Pass {
+            return Vec::new();
+        }
+        if self.findings.is_empty() {
+            return vec![UNNAMED.into()];
+        }
+        self.findings.iter().map(|f| if f.verdict >= Verdict::Hold { f.kind.clone() } else { format!("{FLAG}{}", f.kind) }).collect()
+    }
 }
+
+/// What a `filter` rule writes before a kind to let through what it only flagged.
+pub const FLAG: &str = "flag:";
+/// Held or flagged with nothing said of why: no rule can name it ([`rule_may_pass`]).
+const UNNAMED: &str = "?";
 
 /// A filter as declared.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -295,8 +316,9 @@ pub fn item(root: &Path, config: &Path, state: &Path, c: &CompartmentId, dir: &P
 /// checked against the compartment's secrets. Only the person passes those.
 pub const SECRET_KINDS: &[&str] = &["secret", "company-secret", "secret-unchecked", "unchecked"];
 
-/// Whether a `filter` rule may name `kind` among those it lets through.
-pub fn rule_may_pass(kind: &str) -> Result<(), String> {
+/// Whether a `filter` rule may name `what` among those it lets through: a kind, or `flag:<kind>`.
+pub fn rule_may_pass(what: &str) -> Result<(), String> {
+    let kind = what.strip_prefix(FLAG).unwrap_or(what);
     if SECRET_KINDS.contains(&kind) {
         return Err(format!("'{kind}' is never let through by a rule: what looks like a secret is the person's (cpt filter pass at a terminal)"));
     }
@@ -306,22 +328,32 @@ pub fn rule_may_pass(kind: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The kinds found in what waits in `c` with sha256 `sha` (held or flagged, not refused,
-/// not let through): what a `filter` rule must name, every one, to let it through.
-pub fn waiting_kinds(tree: &str, state: &Path, c: &CompartmentId, sha: &str) -> Vec<String> {
-    let mut v: Vec<String> = cache(state, c)
+/// What was found in what waits in `c` with sha256 `sha` (held or flagged, not refused, not
+/// let through): its kinds ([`Outcome::flags`]), and what a `filter` rule must name, every
+/// one, to let it through ([`Outcome::to_name`]).
+pub fn waiting_kinds(tree: &str, state: &Path, c: &CompartmentId, sha: &str) -> (Vec<String>, Vec<String>) {
+    let waits: Vec<Outcome> = cache(state, c)
         .into_values()
         .filter(|o| o.tree == tree && o.sha256.starts_with(sha) && o.passed_by.is_none() && o.verdict != Verdict::Pass && o.verdict != Verdict::Refuse)
-        .flat_map(|o| o.flags())
         .collect();
-    v.sort();
-    v.dedup();
-    v
+    let mut names: Vec<String> = waits.iter().flat_map(Outcome::to_name).collect();
+    names.sort();
+    names.dedup();
+    (strongest(&waits).1, names)
 }
 
-/// Let content a filter held (or flagged) through: the person's decision, or a live
-/// `filter` rule's for content whose every kind it names (never a secret's), recorded.
+/// Let content a filter held (or flagged) through: the person's decision, recorded.
 pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, reason: &str) -> Result<usize, crate::CptError> {
+    pass_through(root, state, c, sha, by, reason, None)
+}
+
+/// [`pass`] by a live `filter` rule that was asked about `named` ([`waiting_kinds`]): nothing
+/// goes through when more was found since (the same content, looked at for another stage).
+pub fn pass_by_rule(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, reason: &str, named: &[String]) -> Result<usize, crate::CptError> {
+    pass_through(root, state, c, sha, by, reason, Some(named))
+}
+
+fn pass_through(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, reason: &str, named: Option<&[String]>) -> Result<usize, crate::CptError> {
     if sha.len() < 12 || !sha.chars().all(|x| x.is_ascii_hexdigit()) {
         return Err("give the content's sha256 (at least 12 hex digits), as cpt filter list shows it".into());
     }
@@ -334,6 +366,9 @@ pub fn pass(root: &Path, state: &Path, c: &CompartmentId, sha: &str, by: &str, r
                     "{} was refused by a filter: refused content is not let through; change it, or change the filter",
                     &o.sha256[..12]
                 )));
+            }
+            if let Some(new) = named.and_then(|named| o.to_name().into_iter().find(|x| !named.contains(x))) {
+                return Err(crate::CptError::refused(format!("{}: {new} was found after the rule was asked: not let through; ask again", &o.sha256[..12])));
             }
             o.passed_by = Some(by.into());
             n += 1;
@@ -412,6 +447,21 @@ pub fn stops(o: &Outcome) -> Option<String> {
         Verdict::Hold => Some(format!("a filter holds it for the person ({}): cpt filter lists it", o.flags().join(", "))),
         _ => None,
     }
+}
+
+/// Why only the operator, not a rule, carries `outcomes` of `c` on while they are flagged.
+pub fn flagged(c: &str, outcomes: &[Outcome]) -> String {
+    let waits: Vec<&Outcome> = outcomes.iter().filter(|o| o.effective() != Verdict::Pass).collect();
+    let mut names: Vec<String> = waits.iter().flat_map(|o| o.to_name()).collect();
+    names.sort();
+    names.dedup();
+    let shas: Vec<&str> = waits.iter().map(|o| &o.sha256[..12]).collect();
+    format!(
+        "a filter flagged it ({}): the person carries it on, not a rule, until cpt filter pass {c} {} lets it through (the person, or a filter rule that names {})",
+        strongest(outcomes).1.join(", "),
+        shas.join(" "),
+        names.join(", ")
+    )
 }
 
 /// Why `outcomes` keep a rule (not a person) from deciding, if they do.
