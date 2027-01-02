@@ -414,7 +414,7 @@ fn automation_why(reason: Option<&str>, ja: bool) -> Option<String> {
         Some("cross_compartment") => {
             Some(t("他のコンパートメントの情報を含むため、自動で答えられません", "Carries information across compartments, so automation cannot answer"))
         }
-        Some("person_only") => Some(t("本人による判断が指定されています", "Marked as person-only")),
+        Some("person_only") => Some(t("本人指定の質問です。任せる規則がありません", "Kept for you: no rule takes it")),
         Some("human_choice") => Some(t("選択の質問です。選択を任せる規則がありません", "A choice: no rule names choices")),
         Some("no_matching_rule") => Some(t("autonomy.toml に一致する自動判断の規則がありません", "No matching rule in autonomy.toml")),
         Some("shadow") => {

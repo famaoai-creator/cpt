@@ -200,9 +200,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 }
             }
         }
-        if d == "answer" && !r.what.is_empty() && (r.what != [CHOICE] || r.source.is_none()) {
+        if d == "answer" && !r.what.is_empty() && (r.source.is_none() || !r.what.iter().all(|w| OPT_IN.contains(&(d, w.as_str())))) {
             return Err(format!(
-                "{}: an answer rule's what is [\"{CHOICE}\"] (an extension's confirm and choose questions) and needs source = \"<compartment>/ext:<extension>\"; free text is another rule's, without what",
+                "{}: an answer rule's what is of \"{CHOICE}\" (an extension's confirm and choose questions) and \"{RESERVED}\" (those it kept for the operator, person_only), and needs source = \"<compartment>/ext:<extension>\"; free text is another rule's, without what",
                 path.display()
             ));
         }

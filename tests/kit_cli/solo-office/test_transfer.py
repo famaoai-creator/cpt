@@ -82,6 +82,22 @@ class Transfer(unittest.TestCase):
     def run_of(self, ref):
         return lib.Ledger(str(self.w.books)).batches[ref]
 
+    def test_a_rules_yes_is_no_approval_of_a_transfer(self):
+        self.bills(("さくらイラスト", "7", 55000, HANA))
+        ref = self.plan()
+        path = Path(self.w.env["CPT_STATE_DIR"]) / "queue/queue.json"
+        queue = json.loads(path.read_text())
+        asked = next(q for q in queue["questions"] if q["id"] == self.run_of(ref)["question"])
+        self.assertTrue(asked["person_only"])
+        asked["answer"].update(by="policy:r-1 (owner fixture)", via="rule:reader")
+        path.write_text(json.dumps(queue))
+        refused = self.w.program([sys.executable, "-B", self.w.config / "kits/solo-office/bin/office.py", self.w.cpt, "--today", TODAY, "pay", "file", ref], ok=(2,))
+        self.assertIn("規則の AI が承認", str(refused))
+        self.assertEqual(self.run_of(ref)["state"], "asked")
+        self.assertFalse((self.w.books / "payments").exists())
+        self.w.office(TODAY, "pay", "cancel", ref)
+        self.assertIsNotNone(self.file(self.plan())["file"], "asked again, the person's own yes makes it")
+
     def test_a_run_is_paid_once_through_the_common_ledger(self):
         self.bills(("さくらイラスト", "7", 55000, HANA), ("うみ商店", "3", 1200, UMI))
         ref = self.plan(yes=False)

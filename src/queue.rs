@@ -1071,7 +1071,11 @@ pub struct Plan<'a> {
 }
 
 pub fn answer_request<'a>(q: &'a Question, source: Option<&'a str>) -> crate::autonomy::Ask<'a> {
-    let what = if q.requires_choice() { crate::autonomy::CHOICE } else { "answer" };
+    let what = match (q.reserved(), q.requires_choice()) {
+        (true, _) => crate::autonomy::RESERVED,
+        (_, true) => crate::autonomy::CHOICE,
+        _ => "answer",
+    };
     crate::autonomy::Ask { decision: "answer", source, compartment: q.compartment.as_str(), subject: &q.id, what, ..Default::default() }
 }
 
@@ -1116,7 +1120,7 @@ impl<'a> AnswerBatch<'a> {
         if q.carries {
             return Err(("cross_compartment", false));
         }
-        if q.person_only {
+        if q.person_only && !q.reserved() {
             return Err(("person_only", false));
         }
         if !q.answer_candidate() {
@@ -1127,7 +1131,8 @@ impl<'a> AnswerBatch<'a> {
         }
         let source = q.from.starts_with("ext:").then(|| format!("{}/{}", q.compartment, q.from));
         let ready = match crate::autonomy::consider(self.state, &self.policy, &answer_request(q, source.as_deref()), now).map_err(|_| ("policy_error", true))? {
-            // No rule names choices: it is the person's to choose.
+            // No rule names reserved questions, or choices: it is the person's.
+            Considered::Person(why) if q.reserved() && why == "no rule delegates it" => return Err(("person_only", false)),
             Considered::Person(why) if q.requires_choice() && why == "no rule delegates it" => return Err(("human_choice", false)),
             Considered::Person(why) => return Err((if why == "no rule delegates it" { "no_matching_rule" } else { "policy_blocked" }, true)),
             Considered::Rule(r) => r,

@@ -1179,7 +1179,7 @@ fn a_choice_is_answered_only_by_a_rule_that_names_choices_and_only_with_an_optio
         let rule = if source { CHOICES.to_owned() } else { CHOICES.replace("source='company-b/ext:notes'\n", "") };
         t.policy(&format!("{rule}what=['{what}']\n"));
         let e = cpt::autonomy::load(&t.config).unwrap_err();
-        assert!(e.contains("what is [\"choice\"]") && e.contains("source"), "{what}: {e}");
+        assert!(e.contains("what is of \"choice\"") && e.contains("source"), "{what}: {e}");
     }
     let id = ask("confirm", "yes", false);
     let text = ask("text", "yes", false);
@@ -1221,6 +1221,64 @@ fn a_choice_is_answered_only_by_a_rule_that_names_choices_and_only_with_an_optio
     auto();
     assert_eq!(question(&t, &held).state, State::Open);
     assert_eq!(asked(), before);
+}
+
+#[test]
+fn a_question_kept_for_the_operator_is_answered_only_by_a_rule_that_names_reserved_ones() {
+    use cpt::queue::State;
+    let t = T::new();
+    let ask = notes_asks(&t);
+    let auto = || {
+        let (ok, out, err) = t.cpt(&["queue", "auto"]);
+        assert!(ok, "{out} {err}");
+        out
+    };
+    let (id, text) = (ask("confirm", "yes", true), ask("text", "", true));
+    // Text, choices and everything Cedar permits: none of them is a reserved question.
+    t.w(
+        &t.config.join(cpt::autonomy::CEDAR_FILE),
+        r#"@id("all-answers") @mode("live") @keys("checker")
+        permit (principal, action == Cpt::Action::"answer", resource);"#,
+    );
+    t.policy(&format!("{CHOICES}mode='live'\n{CHOICES}what=['choice']\nmode='live'\n"));
+    assert!(auto().contains("person_only"));
+    assert_eq!([&id, &text].map(|id| question(&t, id).state), [State::Open, State::Open]);
+    // In the shadow: what its key chose is compared; nothing is answered.
+    let shadow = format!("{CHOICES}what=['reserved']\n");
+    t.policy(&shadow);
+    let before = ask("confirm", "yes", true);
+    auto();
+    assert_eq!(question(&t, &before).state, State::Open);
+    cpt::queue::answer(&t.root, &t.state, &t.config, &before, "yes", "", "person:P", "terminal", 200).unwrap();
+    let d = cpt::autonomy::ledger(&t.state).unwrap().into_iter().find(|d| d.subject == before).unwrap();
+    assert_eq!((d.what.as_str(), d.chose.as_deref(), d.agreed), ("reserved", Some("yes"), Some(true)));
+    // Live, it answers both kinds, as the rule and by its key; an ordinary choice is not its.
+    t.policy(&format!("{shadow}mode='live'\n"));
+    let (id, text, ordinary) = (ask("confirm", "yes", true), ask("text", "", true), ask("confirm", "yes", false));
+    let out = auto();
+    let view = |id: &str| cpt::dialog::view(&question(&t, id));
+    assert_eq!(view(&id)["value"], "yes", "{out}");
+    assert!(view(&text)["value"].as_str().unwrap().contains("inbox/minutes.md"));
+    assert!(view(&id)["answer"]["via"] == "rule:checker" && view(&id)["answer"]["by"].as_str().unwrap().starts_with("policy:r-"));
+    assert_eq!(question(&t, &ordinary).state, State::Open);
+    // Neither a surface nor a question that decides an issue, or carries information.
+    let reg = cpt::store::registered(&t.config, "notes").unwrap();
+    let mine = ask("confirm", "maybe", true);
+    assert!(cpt::dialog::answer(&t.root, &t.state, &t.config, &reg, &mine, "yes", "", 200).is_err());
+    let path = t.state.join("queue/queue.json");
+    let (decides, carries) = (ask("confirm", "yes", true), ask("confirm", "yes", true));
+    let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for q in file["questions"].as_array_mut().unwrap() {
+        if q["id"] == decides.as_str() {
+            q["decides"] = serde_json::json!({ "case": "c", "issue": "i" });
+        } else if q["id"] == carries.as_str() {
+            q["carries"] = true.into();
+        }
+    }
+    fs::write(&path, file.to_string()).unwrap();
+    let out = auto();
+    assert!(out.contains("cross_compartment") && out.contains("person_only"), "{out}");
+    assert_eq!([&mine, &decides, &carries].map(|id| question(&t, id).state), [State::Open, State::Open, State::Open]);
 }
 
 #[test]

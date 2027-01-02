@@ -22,8 +22,9 @@
 //! it only carries: it sees and answers extensions' questions of the scopes it is
 //! registered for, never cpt's decisions (accept, send, dispatch, promote: those keep
 //! their own ways), never a question that holds another compartment's information (`carries`,
-//! shown as waiting only) or that the asker made the person's own (`person_only`: answered
-//! at the terminal). Every answer names where it came from (`via: "ext:<surface>"`).
+//! shown as waiting only) or that the asker kept for the operator (`person_only`: answered
+//! at the terminal, or by a rule that names reserved questions, `what = ["reserved"]`; an
+//! asker that must have the operator's own word checks `via: "terminal"`). Every answer names where it came from (`via: "ext:<surface>"`).
 
 use crate::queue::{self, Kind, Question, State};
 use crate::store::{self, Registered};
@@ -96,7 +97,8 @@ pub(crate) fn accepted_question(root: &Path, state: &Path, config: &Path, q: &Qu
     let now = queue::get(state, &q.id).ok()?;
     (now.from == q.from
         && now.in_tree(&tree_identity(root).ok()?)
-        && now.remote_reply()
+        && now.state == State::Open
+        && now.reply_scope() == q.reply_scope()
         && now.kind == q.kind
         && now.options == q.options
         && now.subject == q.subject

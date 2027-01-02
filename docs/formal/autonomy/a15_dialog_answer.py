@@ -3,23 +3,28 @@ src/queue.rs, src/autonomy/matching.rs).
 A key may see the question before the registration changes. Check disclosure to
 the key separately from delivery of the reply. Values A and B are accepted hashes.
 
+A question the extension kept for the operator (`person_only`) is a rule's only when its
+`what` names reserved questions, and never when its answer decides an issue.
+
 A `confirm` or `choose` question is a rule's only when its `what` names choices, and a rule
 naming choices takes no free text. Such a rule in the shadow asks its key too: what the key
 chose is kept and compared with the operator's own answer, and delivered to nobody.
 """
 from itertools import product
 
-RULES = ("generic", "other", "exact", "exact-choice")
+RULES = ("generic", "other", "exact", "exact-choice", "exact-reserved")
 WHO = ("operator", "asker", "rule")  # who answers the question in the end
 
 
 def step(case, omit=None):
-    rule, kind, tree, personal, carries, before, after, run, live, option = case
+    rule, kind, tree, personal, decides, carries, before, after, run, live, option = case
     choice = kind != "text"
-    checks = dict(named=rule in ("exact", "exact-choice"),
-                  names_choice=not choice or rule == "exact-choice",
-                  choice_only=choice or rule != "exact-choice",
-                  tree=tree, personal=not personal, local=not carries,
+    checks = dict(named=rule.startswith("exact"),
+                  names_reserved=not personal or rule == "exact-reserved",
+                  reserved_only=personal or rule != "exact-reserved",
+                  names_choice=personal or not choice or rule in ("exact-choice", "exact-reserved"),
+                  choice_only=personal or choice or rule != "exact-choice",
+                  tree=tree, undecided=not decides, local=not carries,
                   accepted=before is not None, asks_live=live or choice)
     asked = all(v for k, v in checks.items() if k != omit)
     checks.update(stable=after == before, tracked=run != "missing", provenance=run != "foreign",
@@ -38,17 +43,17 @@ def agrees(who, same, omit=None):
 def check():
     bit = (False, True)
     cases = product(RULES, ("text", "confirm", "choose"),
-                    bit, bit, bit, (None, "A"), (None, "A", "B"),
+                    bit, bit, bit, bit, (None, "A"), (None, "A", "B"),
                     ("local", "missing", "foreign"), bit, bit)
-    mutations = set("named names_choice choice_only tree personal local accepted asks_live live "
+    mutations = set("named names_reserved reserved_only names_choice choice_only tree undecided local accepted asks_live live "
                     "stable tracked provenance shown".split())
     witnesses = {}
     delivered = compared = 0
     for count, case in enumerate(cases, 1):
-        rule, kind, tree, personal, carries, before, after, run, live, option = case
+        rule, kind, tree, personal, decides, carries, before, after, run, live, option = case
         text = kind == "text"
-        takes = rule == ("exact" if text else "exact-choice")
-        allowed = takes and (tree, personal, carries, before) == (True, False, False, "A") and (live or not text)
+        takes = rule == ("exact-reserved" if personal else "exact" if text else "exact-choice")
+        allowed = takes and (tree, decides, carries, before) == (True, False, False, "A") and (live or not text)
         good = allowed and (after, run) == ("A", "local") and (text or option)
         expected = allowed, good and live, good and not text and not live
         assert step(case) == expected, case
@@ -61,8 +66,9 @@ def check():
         assert agrees(who, same) == (who == "operator" and same)
         if agrees(who, same, "operators_own") != agrees(who, same):
             witnesses.setdefault("operators_own", (who, same))
-    # Free text, with or without an option in it; a confirm and a choose, an option each.
-    assert (delivered, compared) == (4, 2) and witnesses.keys() == mutations | {"operators_own"}
+    # Kept for the operator or not: free text, with or without an option in it; a confirm and
+    # a choose, an option each.
+    assert (delivered, compared) == (8, 4) and witnesses.keys() == mutations | {"operators_own"}
     print(count, "cases,", delivered, "deliveries,", compared, "compared")
     for mutation in sorted(witnesses):
         print("without", mutation, witnesses[mutation])

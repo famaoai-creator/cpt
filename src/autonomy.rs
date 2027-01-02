@@ -151,10 +151,14 @@ pub const OPT_IN: &[(&str, &str)] = &[
     ("external", SAVE_SHADOW),
     (RULE, FRAME_ADD),
     ("answer", CHOICE),
+    ("answer", RESERVED),
 ];
 /// `answer`: an extension's question answered with one of its options (`confirm`, `choose`).
 /// A rule that answers free text does not also choose.
 pub const CHOICE: &str = "choice";
+/// `answer`: an extension's question kept for the operator (`person_only`), of any kind. A
+/// rule that chooses does not also take these.
+pub const RESERVED: &str = "reserved";
 /// `rule`: what a rule would say of proposed rules that stay inside the frame the person set
 /// for them ([`crate::frame::rules`]). In the shadow only, for now: nothing applies its answer.
 pub const RULE: &str = "rule";

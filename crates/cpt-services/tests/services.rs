@@ -197,6 +197,17 @@ fn an_answer_is_taken_only_while_open_from_where_the_question_allows_and_with_on
     carries.carries = false;
     assert_eq!(carries.answer_gate("accept", "", "b/slack"), Err(Refused::PersonOnly));
     assert_eq!(Refused::PersonOnly.message(&carries), "q-1 is the person's to answer: at the terminal (cpt queue answer q-1 <word>)");
+    // Cpt's own decision is no rule's to answer here, nor a session's that decides an issue.
+    assert_eq!(carries.answer_gate("accept", "", "rule:checker"), Err(Refused::PersonOnly));
+    let mut reserved = dialog.clone();
+    reserved.person_only = true;
+    assert!(reserved.reserved() && reserved.answer_candidate() && !reserved.remote_reply());
+    assert!(reserved.answer_gate("b", "", "rule:checker").is_ok());
+    for via in ["b/slack", "ext:web", "rule/slack"] {
+        assert_eq!(reserved.answer_gate("b", "", via), Err(Refused::PersonOnly), "{via}");
+    }
+    reserved.decides = Some(cpt_services::queue::Decides { case: "c".into(), issue: "i".into(), replaces: None, recorded: None, not_decided: None });
+    assert!(!reserved.answer_candidate() && reserved.answer_gate("b", "", "rule:checker").is_err());
     assert!(Refused::Hidden.message(&carries).starts_with("q-1 is about another compartment's information: answer it at the terminal"));
 }
 
