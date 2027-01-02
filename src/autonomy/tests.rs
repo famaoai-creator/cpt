@@ -87,6 +87,39 @@ fn an_operation_newly_delegable_is_taken_only_by_a_rule_that_names_it() {
     assert!(load(&d).unwrap_err().contains("what is for"));
 }
 
+/// A rule for the proposals a scout keeps for the operator names them alone, where they come
+/// from and who reads them; a compartment of any name is still a dispatch's destination.
+#[test]
+fn a_rule_for_a_scouts_reserved_proposals_names_only_them_their_source_and_keys() {
+    let (state, d) = (tmp("scout-reserved-state"), tmp("scout-reserved"));
+    let good = "what = [\"scout:reserved\"]\ncompartment = \"company-b\"\nsource = \"company-b/scout\"\nkeys = [\"checker\"]\n";
+    let rule = |x: &str| write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"dispatch\"\n{x}"));
+    for (was, is) in [
+        ("[\"scout:reserved\"]", "[\"take\", \"scout:reserved\"]"),
+        ("compartment = \"company-b\"\n", ""),
+        ("source = \"company-b/scout\"\n", ""),
+        ("company-b/scout", "company-c/scout"),
+        ("keys = [\"checker\"]\n", ""),
+    ] {
+        rule(&good.replace(was, is));
+        assert!(load(&d).unwrap_err().contains("reserved words keep for the operator"), "{is}");
+    }
+    let took = |p: &Policy, what: &str, source: &str| {
+        let a = Ask { decision: "dispatch", compartment: "company-b", source: Some(source), subject: "s", what, ..Default::default() };
+        matches!(consider(&state, p, &a, 1_765_368_000).unwrap(), Considered::Rule(_))
+    };
+    rule(good);
+    let p = load(&d).unwrap();
+    assert!(took(&p, crate::scout::RESERVED, "company-b/scout") && !took(&p, "take", "company-b/scout"));
+    rule("");
+    let p = load(&d).unwrap();
+    assert!(took(&p, "take", "company-b/scout") && took(&p, "reserved", "company-b/from-me") && !took(&p, crate::scout::RESERVED, "company-b/scout"));
+    assert!(!crate::name::ok(crate::scout::RESERVED));
+    write(&d, "controls/least.toml", "forbid = [\"dispatch:scout:reserved\"]\n");
+    write(&d, POLICY_FILE, &format!("owner = \"P\"\npacks = [\"least\"]\n[[rule]]\ndecision = \"dispatch\"\n{good}"));
+    assert!(!took(&load(&d).unwrap(), crate::scout::RESERVED, "company-b/scout"));
+}
+
 /// `what` and an act rule's `tools` take the one wildcard of permissions
 /// (`cpt_core::pattern`). A `*<end>` in `what` named only itself before, so it is refused
 /// rather than widened, and so is a `*` that matched by a literal `*`.

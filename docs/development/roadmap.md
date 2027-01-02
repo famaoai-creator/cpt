@@ -29,7 +29,7 @@ checked: 2027-01-01
 
 | 項目 | いまの状態と次にすること | 出典 |
 |---|---|---|
-| 「人だけ」の指定を、名指しした規則に任せる | 判定者の名前の読み書きは一つの型にまとめた。規則の枠は印まである（下の行）。拡張の確認と選択は `what = ["choice"]`、本人指定の質問は `what = ["reserved"]` の規則に任せられる。次に、Scout の予約語、フィルタの印を順に任せる | [計画](notes/actor-unification-plan.md)、[決定](decisions/decide-by-authority-not-by-person.md) |
+| 「人だけ」の指定を、名指しした規則に任せる | 判定者の名前の読み書きは一つの型にまとめた。規則の枠は印まである（下の行）。拡張の確認と選択は `what = ["choice"]`、本人指定の質問は `what = ["reserved"]`、Scout が本人に残した案は `what = ["scout:reserved"]` の規則に任せられる。次に、フィルタの印、`from = "operator"` の事実を順に任せる | [計画](notes/actor-unification-plan.md)、[決定](decisions/decide-by-authority-not-by-person.md) |
 | 責任者までたどる表示と、枠の中でしたことのまとめた報告 | 枠の受け入れの記録はある。判断から規則、枠、責任者までを読む口と、枠ごとの報告を足す | [決定](decisions/responsible-is-who-accepted-the-frame.md) |
 | 枠の中で広げた設定の延長を任せる | 今は、切れたものをもう一度足す案を人に聞く。使われたかを調べる方法を決めてから、規則に任せる | [決定](decisions/widening-renewed-by-use.md) |
 | 秘密で止まった内容を、AI が除いて作り直す | 今は止めて人を待つ。作った側に、値を出さずに手がかりを返す口を足す | [決定](decisions/secret-found-is-remade-without-it.md) |

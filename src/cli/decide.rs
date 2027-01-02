@@ -405,6 +405,9 @@ pub(crate) fn turn_keys(
         if rl.shell != Some(false) || rl.write.as_ref().is_none_or(|w| !w.is_empty()) {
             return Err(format!("key '{role}' of rule {} must only read: give it shell = false and write = [] in {compartment}'s label", r.rule).into());
         }
+        if let Some(why) = cpt::scout::key_refused(&c.label, role, a) {
+            return Err(format!("rule {}: {why}; a person decides", r.rule).into());
+        }
     }
     // A key that did not say OK is not asked again about the same thing: asking until one
     // says OK would make the key a matter of chance. The person decides it.

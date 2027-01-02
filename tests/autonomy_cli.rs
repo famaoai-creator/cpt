@@ -20,6 +20,9 @@ for line in sys.stdin:
     if "LOGIN" in msg:
         print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login", "session_id": sid}), flush=True)
         continue
+    if msg.startswith("You propose") or "PROPOSAL:" in msg:
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": open("work/failures/answer.md").read(), "session_id": sid}), flush=True)
+        continue
     q = re.search(r"<question>\n(.*?)\n</question>", msg, re.S)
     if q:
         atok = re.search(r"`ANSWER (\w+):", msg).group(1)
@@ -39,7 +42,7 @@ for line in sys.stdin:
         continue
     m = re.search(r"Read the file (.+?)\. Its contents", msg)
     paths = [m.group(1)] if m else re.findall(r"^- (/.+)$", msg, re.M)
-    body = "".join(open(p).read() for p in paths)
+    body = msg if "a proposal of next work" in msg else "".join(open(p).read() for p in paths)
     if "SILENT" in body:
         sid, answer = sid + "-late", "OK, nothing to hold back"
     elif "QUOTE" in body:
@@ -1279,6 +1282,91 @@ fn a_question_kept_for_the_operator_is_answered_only_by_a_rule_that_names_reserv
     let out = auto();
     assert!(out.contains("cross_compartment") && out.contains("person_only"), "{out}");
     assert_eq!([&mine, &decides, &carries].map(|id| question(&t, id).state), [State::Open, State::Open, State::Open]);
+}
+
+/// company-b with a scout whose reserved word is `checks`, and what it will propose: one
+/// ordinary piece of work and, for each of `reserved`, one that is kept for the operator.
+fn scouts(t: &T, reserved: &[&str]) {
+    let label = t.root.join("company-b/.label.toml");
+    let text = fs::read_to_string(&label).unwrap();
+    t.w(
+        &label,
+        &format!(
+            "{text}[role.scout]\n{READER}[intake.issues]\nkind = \"drop\"\n[scout]\nrole = \"scout\"\ninto = \"issues\"\nrecords = [\"work/failures\"]\nperson_only = [\"checks\"]\n"
+        ),
+    );
+    let one = |title: &str| format!("PROPOSAL: {title}\nSEEN: seen\nRECORDS: file:work/failures/answer.md\nWHY: why\nCHANGE: one test\nSCOPE: work\n\n");
+    let all: String = std::iter::once("Fix the slow test").chain(reserved.iter().copied()).map(one).collect();
+    t.w(&t.root.join("company-b/work/failures/answer.md"), &all);
+}
+
+fn poll_with(t: &T) -> String {
+    let (_, out, err) = t.cpt(&["intake", "poll", "--compartment", "company-b"]);
+    format!("{out} {err}")
+}
+
+fn proposal_states(t: &T) -> Vec<String> {
+    let mut l = cpt::scout::list(&t.root, &t.state).unwrap();
+    l.sort_by_key(|p| p["id"].as_str().unwrap().to_owned());
+    l.iter().map(|p| format!("{} {}", p["id"].as_str().unwrap(), p["state"].as_str().unwrap())).collect()
+}
+
+const SCOUTED: &str = "[[rule]]\ndecision='dispatch'\ncompartment='company-b'\nsource='company-b/scout'\nmode='live'\n";
+
+#[test]
+fn a_proposal_kept_for_the_operator_is_taken_only_by_a_rule_that_names_them_after_its_keys_agree() {
+    let t = T::new();
+    scouts(&t, &["Say more when the checks fail", "LEAK the checks"]);
+    // A rule of the source, of the whole decision, and everything Cedar permits: only ordinary work.
+    t.w(&t.config.join(cpt::autonomy::CEDAR_FILE), r#"@mode("live") permit (principal, action == Cpt::Action::"dispatch", resource);"#);
+    t.policy(&format!("{SCOUTED}[[rule]]\ndecision='dispatch'\nmode='live'\n"));
+    let out = poll_with(&t);
+    assert_eq!(proposal_states(&t), ["s1 taken", "s2 proposed", "s3 proposed"], "{out}");
+    let (ok, _, err) = t.cpt(&["intake", "scout", "take", "company-b", "s2"]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    // The scout does not check its own proposal.
+    let named = |key: &str| format!("{SCOUTED}what=['scout:reserved']\nkeys=['{key}']\n");
+    t.policy(&named("scout"));
+    let (ok, _, err) = t.cpt(&["intake", "scout", "take", "company-b", "s2"]);
+    assert!(!ok && err.contains("the scout's own role"), "{err}");
+    // A session takes none, whatever the rules.
+    t.policy(&named("checker"));
+    let (ok, _, err) = t.cpt_in("company-b", &["intake", "scout", "take", "company-b", "s2"], Some("company-b"));
+    assert!(!ok && err.contains("which sessions do not"), "{err}");
+    // Named, it takes the one its key said OK to; the other stays, its key not asked again.
+    let out = poll_with(&t);
+    assert_eq!(proposal_states(&t), ["s1 taken", "s2 taken", "s3 proposed"], "{out}");
+    poll_with(&t);
+    let (ok, _, err) = t.cpt(&["intake", "scout", "take", "company-b", "s3"]);
+    assert!(!ok && err.contains("not asked again"), "{err}");
+    let keys: Vec<_> = t.log().into_iter().filter(|l| l["event"] == "key").map(|l| (l["subject"].clone(), l["word"].clone())).collect();
+    assert_eq!(keys, [("company-b/scout/s2".into(), "ok".into()), ("company-b/scout/s3".into(), "concerns".into())]);
+    assert!(t.log().iter().any(|l| l["event"] == "scout-taken" && l["proposal"] == "s2" && l["by"].as_str().unwrap().starts_with("policy:r-")));
+    assert_eq!(fs::read_dir(t.root.join("company-b/inbox/issues")).unwrap().count(), 2);
+    // The program may take it from the command, too: the same rule, the same keys.
+    let t = T::new();
+    scouts(&t, &["Say more when the checks fail"]);
+    poll_with(&t);
+    t.policy(&named("checker"));
+    let (ok, out, err) = t.cpt(&["intake", "scout", "take", "company-b", "s2"]);
+    assert!(ok && out.contains("\"taken\""), "{out} {err}");
+    assert_eq!(proposal_states(&t), ["s1 proposed", "s2 taken"], "a rule that names reserved ones takes no other");
+}
+
+#[test]
+fn a_rule_for_reserved_proposals_in_the_shadow_is_compared_with_what_the_operator_does() {
+    let t = T::new();
+    scouts(&t, &["Say more when the checks fail", "Drop the checks"]);
+    t.policy(&format!("{}what=['scout:reserved']\nkeys=['checker']\n", SCOUTED.replace("live", "shadow")));
+    poll_with(&t);
+    assert_eq!(proposal_states(&t), ["s1 proposed", "s2 proposed", "s3 proposed"]);
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    for (id, d) in [("s2", cpt::scout::Decide::Take), ("s3", cpt::scout::Decide::Drop)] {
+        cpt::scout::decide(&t.root, &t.state, &b, id, d, "person:P").unwrap();
+    }
+    let agreed: Vec<_> = cpt::autonomy::ledger(&t.state).unwrap().into_iter().map(|d| (d.subject, d.what, d.agreed)).collect();
+    let row = |id: &str, same| (format!("company-b/scout/{id}"), "scout:reserved".to_owned(), Some(same));
+    assert_eq!(agreed, [row("s2", true), row("s3", false)]);
 }
 
 #[test]

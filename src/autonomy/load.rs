@@ -206,6 +206,18 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 path.display()
             ));
         }
+        // Such a rule takes these and nothing else: an ordinary proposal has no keys to ask. A
+        // dispatch rule names no other operation (where an item goes is not one).
+        let scout = crate::scout::RESERVED;
+        if d == "dispatch"
+            && !r.what.is_empty()
+            && (r.what != [scout] || r.keys.is_empty() || r.compartment == "*" || r.source != Some(crate::scout::source(&r.compartment)))
+        {
+            return Err(format!(
+                "{}: a dispatch rule's what is for the proposals a scout's reserved words keep for the operator: it names only them (what = [\"{scout}\"]), one compartment, source = \"<compartment>/scout\", and keys: the read-only roles that read each proposal first",
+                path.display()
+            ));
+        }
         if d == "answer" && r.keys.is_empty() {
             return Err(format!("{}: an answer rule names keys: the read-only roles that answer from the compartment's files", path.display()));
         }

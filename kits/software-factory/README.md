@@ -444,9 +444,10 @@ Uncomment it to have the scout; `[role.scout]` alone does nothing.
   `inbox/issues/` (yours or a taken proposal's; its first line is its title, and it is open
   until every work that names it ended), is not made; one taken or dropped comes back only if
   the records it cites changed.
-- A rule may take for you: `decision = "dispatch"`, `source = "<c>/scout"`. It never takes one
+- A rule may take for you: `decision = "dispatch"`, `source = "<c>/scout"`. It takes none
   about rights, rules, the judge or the checks (`SCOPE: rules`, or a word of `person_only` at
-  the start of a word of its title or change).
+  the start of a word of its title or change), unless you write one for those alone:
+  `what = ["scout:reserved"]` with `keys` that are not the scout's own role.
 
 ## Setting it up
 

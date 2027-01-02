@@ -152,6 +152,7 @@ pub const OPT_IN: &[(&str, &str)] = &[
     (RULE, FRAME_ADD),
     ("answer", CHOICE),
     ("answer", RESERVED),
+    ("dispatch", crate::scout::RESERVED),
 ];
 /// `answer`: an extension's question answered with one of its options (`confirm`, `choose`).
 /// A rule that answers free text does not also choose.
@@ -178,6 +179,7 @@ pub const WIDEN_DAYS_MAX: u32 = 90;
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
 pub const WITH_WHAT: &[&str] = &[
+    "dispatch",
     "new",
     "unhold",
     "secret-set",
