@@ -1,12 +1,13 @@
 """One request to the settings steward is proposed at most once, and only the person changes the label.
 
-Code: kits/settings-steward/bin/settings-steward.py `run`, `lease`, `launch`, `propose`, `settle`; src/proposal.rs `add`, `decide`
+Code: kits/settings-steward/bin/settings-steward.py `run`, `lease`, `launch`, `propose`, `settle`; src/proposal.rs `insert`, `decide`
 Property: over every interleaving of two runs, each of which may die between any two steps, with the person answering at any time, one request gets at most one proposal, and the label changes only by the person's apply
 Result: holds in every reachable state. Not looking in the queue before proposing, or two runs without the lease, each give a counterexample: the proposal is made again after the person rejected it. A steward that applies what it proposes gives one for the label
 
 The lease is taken to outlast a run that lives (LEASE is longer than the calls of one run),
 so it ends only for a run that died. A waiting proposal of the same change is reused by cpt
-(`add`), so a second one needs the person's answer in between.
+(`insert`), so a second one needs the person's answer in between. A proposal cpt writes again when
+the label changed is the same one here: `settle` follows it (boundaries/label_written_again.py).
 """
 import pathlib
 import sys

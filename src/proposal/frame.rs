@@ -196,11 +196,14 @@ fn given(root: &Path, p: &Proposal) -> Result<Vec<crate::label::Given>, crate::C
 
 /// Whether a proposal before `p` made the same label of this compartment, as cpt reads it,
 /// whatever became of it: its keys are not asked again under a new reason until one says OK.
+/// One that `p` stands for ([`super::renew`]) is the same request: it counts once its keys
+/// were asked, whatever label it made.
 fn seen_before(state: &Path, p: &Proposal) -> Result<bool, String> {
     let label = |x: &Proposal| crate::label::Label::parse(&x.text).ok();
     let mine = label(p);
     let earlier = super::stored(state)?.items.into_iter().take_while(|x| x.id != p.id);
-    Ok(earlier.filter(|x| x.what == What::Label && x.tree == p.tree && x.compartment == p.compartment).any(|x| label(&x) == mine))
+    let ours = |x: &Proposal| x.what == What::Label && x.tree == p.tree && x.compartment == p.compartment;
+    Ok(earlier.filter(ours).any(|x| if p.replaces.contains(&x.id) { x.keys_asked } else { label(&x) == mine }))
 }
 
 /// The proposed labels that wait and a `frame-widen` rule may be asked of: what a program outside

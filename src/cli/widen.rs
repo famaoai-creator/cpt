@@ -28,7 +28,12 @@ pub(crate) fn widen_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for p in cpt::proposal::widenings(root, config, state)? {
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        // One that is applied changes the label the others were written against.
+        cpt::proposal::renew(root, state, cpt::clock::now_unix())?;
+        let Some(p) = cpt::proposal::widenings(root, config, state)?.into_iter().find(|p| !seen.contains(&p.id)) else { break };
+        seen.insert(p.id.clone());
         let subject = cpt::proposal::widen_subject(&p);
         let a = cpt::autonomy::Ask {
             decision: "label",
@@ -72,7 +77,10 @@ fn widen_one(
     // Keys are agents: two ticks do not have them read at once.
     let _one = cpt::act::keys_lock(state, &checkers)?.ok_or("its keys are deciding something else now: the next tick asks")?;
     let task = cpt::proposal::widen_task(root, p, days)?;
+    // Said first: a run that dies while they read leaves it to the person, if the label changes.
+    cpt::proposal::keys_asked(root, state, &p.id, true)?;
     let by = by_rule("widening a label", a, root, Some((&checkers, task)))?;
+    cpt::proposal::keys_asked(root, state, &p.id, false)?;
     let now = cpt::clock::now_unix();
     let c = cpt::connect::Connections::load(config)?;
     cpt::proposal::apply_widening(root, config, state, p, &by, now + i64::from(days) * 86_400, &|n| c.kind(n).is_some(), now)?;

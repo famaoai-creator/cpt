@@ -179,7 +179,8 @@ fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment
     for p in crate::proposal::waiting(state)?.into_iter().filter(|p| p.tree == tree) {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
         let question = Decision::Proposal { id: &p.id, decision: p.decision(), title: crate::proposal::title(root, &config, state, &p) };
-        out.push(question.waiting(c, digest(&p)?));
+        // That keys were asked of it changes nothing the person is asked.
+        out.push(question.waiting(c, digest(&crate::proposal::Proposal { keys_asked: false, ..p.clone() })?));
     }
     let ids: Vec<CompartmentId> = compartments.iter().map(|c| c.id.clone()).collect();
     for p in crate::agenda_in::waiting(state, &ids)?.into_iter().filter(|p| p.tree == tree) {
@@ -305,6 +306,8 @@ fn sync_found(
     compartments: &[crate::intake::Compartment],
     scan: &crate::run::CompartmentScan,
 ) -> Result<Vec<Question>, crate::CptError> {
+    // A proposed label whose label changed since is asked as it stands now, as a new question.
+    crate::proposal::renew(root, state, now)?;
     let w = waiting(root, state, compartments, scan)?;
     let keep: std::collections::HashMap<CompartmentId, i64> =
         crate::intake::active_now(root, compartments).into_iter().map(|c| (c.id.clone(), crate::keep::queue_secs(&c.label))).collect();
@@ -640,12 +643,20 @@ pub fn answer_until(
     let mut given = (String::new(), String::new());
     // Taken under the lock before anything is done: a reply on a channel and the person at
     // the terminal at once do it once.
+    let again = crate::proposal::replaces(root, state)?;
     let q = locked(state, |s| {
-        let q = s
-            .questions
-            .iter_mut()
-            .find(|q| q.id == id && q.in_tree(&tree))
-            .ok_or_else(|| crate::CptError::not_found(format!("no question {id} in this tree; refresh cpt queue")))?;
+        let at = s.questions.iter().position(|q| q.id == id && q.in_tree(&tree));
+        let at = at.ok_or_else(|| crate::CptError::not_found(format!("no question {id} in this tree; refresh cpt queue")))?;
+        let old = &s.questions[at];
+        let newer = |q: &&Question| {
+            q.in_tree(&tree) && q.state == State::Open && q.kind == Kind::Decide && again.get(&q.subject).is_some_and(|r| r.contains(&old.subject))
+        };
+        if let (State::Closed, Some(next)) = (old.state, s.questions.iter().find(newer)) {
+            return Err(
+                format!("{id} is closed: the label changed, and the same change is asked as {} now (read it in cpt queue, and answer that)", next.id).into()
+            );
+        }
+        let q = &mut s.questions[at];
         given = answer_gate(q, word, note, via)?;
         if until.is_some() && !(q.kind == Kind::Decide && q.subject.starts_with("proposal:")) {
             return Err(crate::CptError::usage("days is for a proposed change of a label"));

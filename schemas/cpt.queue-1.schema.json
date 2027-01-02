@@ -72,7 +72,8 @@
           "carries": {
             "type": "boolean"
           },
-          "reminded": {}
+          "reminded": {},
+          "replaces": {"type": "array", "items": {"type": "string"}, "description": "The subjects (proposal:<id>) of earlier questions of the same change: cpt wrote a waiting change of a label again because the label changed. Also on the note that a rule widened a label by such a change."}
         }
       }
     }
