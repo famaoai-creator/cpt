@@ -318,24 +318,34 @@ fn scheduler_state_and_retry_follow_the_host() {
     fs::write(
         &command,
         r#"#!/bin/sh
+# A job taken away stays listed while its run ends (`slow-end`): here, for two more looks.
+listed() {
+    test ! -e "$HOME/registered" || return 0
+    test -e "$HOME/ending" || return 1
+    echo x >>"$HOME/ending"
+    test "$(wc -l <"$HOME/ending")" -gt 2 || return 0
+    rm "$HOME/ending"; return 1
+}
 case "$1 $2" in
     "print "*)
         test ! -e "$HOME/unavailable" || exit 1
-        test ! -e "$HOME/registered" || exit 0
+        ! listed || exit 0
         echo 'Could not find service' >&2; exit 113 ;;
     "--user show")
         test ! -e "$HOME/unavailable" || exit 1
-        if test -e "$HOME/registered"; then
+        if listed; then
             printf 'LoadState=loaded\nUnitFileState=enabled\nActiveState=active\n'
         else
             printf 'LoadState=not-found\nUnitFileState=\nActiveState=inactive\n'
         fi ;;
     "bootstrap "*|"--user enable")
         test ! -e "$HOME/fail-install" || exit 1
+        test ! -e "$HOME/ending" || exit 5
         touch "$HOME/registered" ;;
     "bootout "*|"--user disable")
         test ! -e "$HOME/fail-remove" || exit 1
-        rm "$HOME/registered" ;;
+        rm "$HOME/registered"
+        test ! -e "$HOME/slow-end" || touch "$HOME/ending" ;;
     "--user daemon-reload") exit 0 ;;
     *) exit 2 ;;
 esac
@@ -374,6 +384,12 @@ esac
     fs::remove_file(home.join("fail-install")).unwrap();
     assert!(run("install").status.success());
     assert_eq!(show()["registration"], "installed");
+    // Registered again while the run it had is ending: put in place once the OS let go of it.
+    fs::write(home.join("slow-end"), "").unwrap();
+    let again = run("install");
+    assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
+    assert_eq!(show()["registration"], "installed");
+    fs::remove_file(home.join("slow-end")).unwrap();
     fs::write(home.join("unavailable"), "").unwrap();
     assert_eq!(show()["registration"], "unknown");
     assert!(!run("remove").status.success());
@@ -405,12 +421,31 @@ esac
     assert!(by_member.status.success() && by_group.status.success());
     assert_eq!(by_member.stdout, by_group.stdout);
     assert!(schedule(&["loop", "schedule", "x", "install"]).status.success());
+    // A run that is going is not cut by registering its job again: launchd would end it with
+    // the job, so the job stays as it is; systemd leaves the run alone.
+    let over_a_run = |args: &[&str]| {
+        let o = schedule(args);
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert_eq!(o.status.success(), !cfg!(target_os = "macos"), "{err}");
+        assert_eq!(err.contains("is going and would be cut"), cfg!(target_os = "macos"), "{err}");
+        assert!(home.join("registered").exists());
+    };
+    let going = cpt::loops::group_lock(&t.state, "resident").unwrap().unwrap();
+    over_a_run(&["loop", "group", "resident", "schedule", "install"]);
+    drop(going);
+    assert!(group("install").status.success());
     assert!(!schedule(&["loop", "schedule", "x", "remove"]).status.success());
     assert!(group("remove").status.success());
     for name in ["x", "a"] {
         let r = cpt::loops::record(&t.state, name);
         assert!(r.installed_at.is_none() && r.log.is_none() && r.schedule_group.is_none());
     }
+    t.define("exit 0", "");
+    assert!(schedule(&["loop", "schedule", "x", "install"]).status.success());
+    let going = cpt::loops::lock_all(&t.state, &cpt::loops::read(&t.config).unwrap(), &[]).unwrap().unwrap();
+    over_a_run(&["loop", "schedule", "x", "install"]);
+    drop(going);
+    assert!(schedule(&["loop", "schedule", "x", "install"]).status.success());
 }
 
 #[test]

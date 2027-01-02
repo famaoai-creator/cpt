@@ -179,11 +179,17 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             if action != "show" {
                 check_ownership(&state, &targets, group)?;
             }
+            // A group's run holds the group's lock from its first member to its last.
+            let idle = || match group {
+                Some(g) => Ok(cpt::loops::group_lock(&state, g)?.map(|l| vec![l])),
+                None => cpt::loops::lock_all(&state, &[targets[0].clone()], &[]),
+            };
             let os = OsJob {
                 key: &key,
                 program: &program,
                 args: &args,
                 every: targets[0].every as u64,
+                idle: &idle,
                 log: &log,
                 workdir: &root,
                 script_dir: &state.join("loops"),
@@ -269,7 +275,16 @@ fn watch_schedule(action: &str, program: &Path, root: &Path, state: &Path, env_s
     let key = watch_key(state);
     let args = vec!["loop".to_owned(), "watch".to_owned()];
     let log = state.join("loops").join("_watch.log");
-    let os = OsJob { key: &key, program, args: &args, every: cpt::loops::WATCH_EVERY as u64, log: &log, workdir: root, script_dir: &state.join("loops") };
+    let os = OsJob {
+        key: &key,
+        program,
+        args: &args,
+        every: cpt::loops::WATCH_EVERY as u64,
+        idle: &|| Ok(Some(Vec::new())),
+        log: &log,
+        workdir: root,
+        script_dir: &state.join("loops"),
+    };
     os_schedule(action, &os, root, state, env_session, "cpt loop", "loop", "cpt loop watch")
 }
 

@@ -232,7 +232,7 @@ cpt loop watch schedule [show|install|remove]  # ループの監視の OS ジョ
 
 外部スケジューラーには `cpt loop schedule <name> export` の JSON を渡せます。ジョブの識別には `key` を使い、`every_seconds` ごとに `working_directory` で `environment` を設定し、`program` に `args` を個別の引数として渡します。標準出力と標準エラーは `log` に追記します。監視も使う場合は `cpt loop watch schedule export` を別のジョブとして登録します。定期 intake には `cpt intake schedule export` を使います。登録・解除とログディレクトリの準備は外部スケジューラーが担当します。
 
-組み込みスケジューラーの `schedule show` は OS に照会し、`registration` に `installed`・`absent`・`unknown` を返します。`unknown` の理由は `query_error` に出ます。`installed` 真偽値は登録を確認できたときだけ真です。解除コマンドが失敗した場合はジョブのファイルを保持し、監査ログに `schedule_failed` と次の操作を記録します。外部に export したジョブの状態は、そのスケジューラー側で確認します。
+組み込みスケジューラーの `schedule show` は OS に照会し、`registration` に `installed`・`absent`・`unknown` を返します。`unknown` の理由は `query_error` に出ます。`installed` 真偽値は登録を確認できたときだけ真です。解除コマンドが失敗した場合はジョブのファイルを保持し、監査ログに `schedule_failed` と次の操作を記録します。登録済みのループ（グループ）をもう一度 `install` すると、ジョブを外して登録し直します。macOS ではジョブを外すと動いている実行も終わるので、そのループの実行が動いている間は断り、何も変えません（[形式モデル](../../docs/formal/autonomy/register_over_a_run.py)）。実行を終わらせてよいときは、先に `remove` します。外部に export したジョブの状態は、そのスケジューラー側で確認します。
 
 - **1回の実行**（`cpt loop run`）
   - 同じループは1つずつ動きます（ロック）。重なった方は見送ります。
@@ -244,7 +244,7 @@ cpt loop watch schedule [show|install|remove]  # ループの監視の OS ジョ
     - `stall_after` のあいだ成功していない。数え始めは、最後に成功した時刻か、登録した時刻です。
     - 2回続けて失敗した。
     - `timeout = "none"` の実行が `stall_after` を超えて続いている。この場合も実行は止めません。
-    - 登録したのに、2周期（と1分）たっても OS が一度も起動していない。OS が cpt を動かす前に止めたときで、ログは空のことがあります。macOS では、launchd がプログラムを起動する前にジョブのログを自分で開きます。launchd は外付けディスク（`/Volumes/...`）に届かないので、ログがそこにあるジョブは起動しません（exit 78、spawn failed）。プログラムと作業フォルダは外付けディスクにあってもかまいません。そのため cpt は、状態フォルダが外付けディスクにあるときは launchd のログを `~/Library/Logs/cpt/<key>.log` に置きます。それより前に登録したジョブは、もう一度登録すると直ります（`cpt loop schedule <name> install`）。状態フォルダが `/Volumes` にあるときは知らせにその案内を添えます（[形式モデル A9](../../docs/formal/autonomy/a9_loop_never_started.py)）。
+    - 登録したのに、2周期（と1分）たっても OS が一度も起動していない。OS が cpt を動かす前に止めたときで、ログは空のことがあります。macOS では、launchd がプログラムを起動する前にジョブのログを自分で開きます。launchd は外付けディスク（`/Volumes/...`）に届かないので、ログがそこにあるジョブは起動しません（exit 78、spawn failed）。プログラムと作業フォルダは外付けディスクにあってもかまいません。そのため cpt は、状態フォルダが外付けディスクにあるときは launchd のログを `~/Library/Logs/cpt/<key>.log` に置きます。macOS はジョブを最初のプログラムに結び付け、開発者の署名がないものはファイルの中身で見分けます。cpt を新しいビルドに入れ替えると、ジョブが起動を拒まれることがあります（`OS_REASON_CODESIGNING`、その後は exit 78）。そのため launchd が起動するのは `/usr/bin/env` で、そこから cpt が動きます。それより前に登録したジョブは、もう一度登録すると直ります（`cpt loop schedule <name> install`）。状態フォルダが `/Volumes` にあるときは知らせにその案内を添えます（[形式モデル A9](../../docs/formal/autonomy/a9_loop_never_started.py)）。
   - 止まったことは、ループのコンパートメントのキューに `inform` として1回だけ知らせます。連続失敗の途中で終了コードが変わっても、最初の通知を残します。最新の理由は `cpt loop status <name>` の `record.error` で確認できます。出力のログの場所は、知らせが案内する `cpt loop status <name>` の `log` に出ます。チャネルがあれば、そこにも出ます。ループがまた成功した（または別の止まり方になった、定義から消えた）と次の `cpt loop run` / `watch` が見たとき、その知らせは理由を添えてひとりでに閉じます（[形式モデル](../../docs/formal/work/inform_ends.py)）。
   - 気づくのは、止まったループ以外の cpt の実行です。止まったループ自身は気づけないためです。
     - **ループの監視**（`cpt loop watch`）：ループとは別の OS ジョブで、10分ごとにすべてのループを見ます。何も始めず、知らせるだけです。最初のループを登録すると、ループの監視も一緒に登録します。ループが1つだけで取り込みの定期実行もない構成でも、止まったことが伝わります。

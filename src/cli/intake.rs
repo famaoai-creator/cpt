@@ -494,7 +494,16 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let args = vec!["intake".to_owned(), "poll".to_owned(), root.to_string_lossy().into_owned()];
             let log = state.join("intake").join("poll.log");
             let every = every.unwrap_or_else(|| cpt::intake::tick(&root)) as u64;
-            let os = OsJob { key: &key, program: &program, args: &args, every, log: &log, workdir: &root, script_dir: &state.join("intake") };
+            let os = OsJob {
+                key: &key,
+                program: &program,
+                args: &args,
+                every,
+                idle: &|| Ok(Some(Vec::new())),
+                log: &log,
+                workdir: &root,
+                script_dir: &state.join("intake"),
+            };
             if let Some(v) = os_schedule(action, &os, &root, &state, env_session, "cpt intake", "intake", "cpt intake poll")? {
                 print_json(if action == "export" { "cpt.schedule-job/1" } else { "cpt.intake-schedule/1" }, &v);
             }
@@ -581,12 +590,17 @@ pub(crate) fn print_run(schema: &str, v: &serde_json::Value) {
     println!("{v}");
 }
 
+pub(crate) type Idle<'a> = dyn Fn() -> Result<Option<Vec<cpt::platform::Locked>>, String> + 'a;
+
 /// A command the OS runs every `every` seconds (see cpt::platform::schedule).
 pub(crate) struct OsJob<'a> {
     pub key: &'a str,
     pub program: &'a Path,
     pub args: &'a [String],
     pub every: u64,
+    /// The locks of the run it starts, or `None` while one is going: registering the job
+    /// again would cut it where taking a job away ends its run.
+    pub idle: &'a Idle<'a>,
     pub log: &'a Path,
     pub workdir: &'a Path,
     /// Where Windows keeps its script.
@@ -667,7 +681,23 @@ pub(crate) fn os_schedule(
         let _lock = cpt::platform::lock_file(&locks.join(job.key))?;
         let installed = inspect()?;
         if installed {
+            // The locks are let go before the job is put in place again: its first run starts
+            // at once.
+            let _idle = match action {
+                "install" if sched.remove_ends_run => Some((job.idle)()?.ok_or_else(|| {
+                    format!(
+                        "a run of {} is going and would be cut: nothing was changed. Try again when it has ended, or remove the schedule first to end it",
+                        sched.name
+                    )
+                })?),
+                _ => None,
+            };
             scheduler_run(&sched.remove)?;
+            // launchd keeps the job until its run has ended, and refuses a new one until then.
+            let end = std::time::Instant::now() + SCHEDULER_LETS_GO;
+            while inspect()? && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
         }
         if action == "install" {
             // The log names compartments and works: the person's to read only.
@@ -732,6 +762,10 @@ pub(crate) fn os_schedule(
     }
     Ok(None)
 }
+
+/// How long a job taken away may stay with the OS's scheduler while its run ends (launchd
+/// kills it 5 s after asking it to end).
+const SCHEDULER_LETS_GO: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn scheduler_output(argv: &[String]) -> Result<std::process::Output, String> {
     let mut command = std::process::Command::new(cpt_client::platform::program_on_path(&argv[0])?);

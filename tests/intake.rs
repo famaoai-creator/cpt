@@ -361,6 +361,12 @@ fn each_os_schedules_the_poll_its_own_way() {
     {
         assert!(plist.contains(want), "{want} in {plist}");
     }
+    // macOS pins a job to its first program's file, and refuses a newer build there: it is env
+    // that launchd starts, but for a path env would read as a variable.
+    let first = |plist: &str| plist.split("<array>").nth(1).unwrap().split("<string>").nth(1).unwrap().split('<').next().unwrap().to_owned();
+    assert!(plist.contains("<string>/usr/bin/env</string>\n    <string>/usr/local/bin/cpt</string>") && first(plist) == "/usr/bin/env", "{plist}");
+    let odd = schedule(Os::Darwin, &Job { program: Path::new("/opt/a=b/cpt"), ..job.clone() }, home, 501, Path::new("/s/intake")).unwrap();
+    assert_eq!(first(&odd.files[0].1), "/opt/a=b/cpt");
     assert_eq!(mac.install, vec![vec!["launchctl", "bootstrap", "gui/501", &p.to_string_lossy()]]);
     assert_eq!(mac.remove, vec![vec!["launchctl", "bootout", "gui/501/com.cpt.intake-1234abcd"]]);
     assert!(plist.contains("<key>StandardOutPath</key><string>/s/intake/poll.log</string>"), "{plist}");
