@@ -63,6 +63,11 @@ pub struct Fate {
     /// What the key that refused it said ([`Status::Refused`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<KeyNo>,
+    /// Seconds its call waits for the answer, where the connection declares them
+    /// (`answer_within`); none: [`ANSWER_WAIT`]. Kept when the call starts, so that
+    /// [`Fate::left`] judges the call by its own time and not by a setting changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_within: Option<u64>,
 }
 
 /// A key's no to a write: which key of which rule, and its words. The words are the key's
@@ -94,18 +99,23 @@ impl Fate {
     }
 }
 
-/// How long cpt waits for one answer of a connector (see `call`).
+/// How long cpt waits for one answer of a connector (see `call`), unless the connection
+/// declares its own time for a tool's answer (`answer_within`).
 pub const ANSWER_WAIT: u64 = 600;
-/// A call cpt makes itself is over by then, whatever happened: the two answers it waits
-/// for (initialize, the call), and room. One still `executing` after that was left so.
-const LEFT_AFTER: i64 = 2 * ANSWER_WAIT as i64 + 300;
+/// The longest `answer_within`: a call left behind is told only after it.
+pub const ANSWER_WITHIN_MAX: u64 = 2 * 3600;
+/// Room beside the two answers a call waits for (see [`Fate::left`]).
+const LEFT_ROOM: u64 = 300;
 
 impl Fate {
-    /// An inline execution with a known run must also outlive its launch.
+    /// A call cpt makes itself is over once the two answers it waits for (initialize, the
+    /// call) and some room have passed, whatever happened: one still `executing` after that
+    /// was left so. An inline execution with a known run must also outlive its launch.
     pub fn left(&self, now: i64, run: Option<&str>, ended: impl FnOnce(&str) -> bool) -> bool {
+        let over = ANSWER_WAIT + self.answer_within.unwrap_or(ANSWER_WAIT).min(ANSWER_WITHIN_MAX) + LEFT_ROOM;
         self.status == Status::Executing
             && self.settled.is_none()
-            && self.at.is_some_and(|at| now - at > LEFT_AFTER)
+            && self.at.is_some_and(|at| now - at > over as i64)
             && run.filter(|_| self.inline).is_none_or(ended)
     }
 }

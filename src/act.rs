@@ -359,6 +359,8 @@ pub enum Verdict {
     Inline {
         act: String,
         by: String,
+        /// The connection's own time for the answer, as recorded with the write.
+        answer_within: Option<u64>,
     },
     /// Written down; cpt calls it when a person or a rule decides.
     Deferred {
@@ -578,6 +580,7 @@ fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::C
     crate::channel::write_json(&path, &serde_json::to_value(&e).map_err(|x| x.to_string())?)?;
     match inline {
         Ok(by) => {
+            let answer_within = crate::connect::Connections::load(r.config)?.answer_within.get(r.connection).copied();
             with_fates(r.state, r.compartment, |f| {
                 if f.contains_key(&id) {
                     return Err(format!("action {id} exists already").into());
@@ -596,12 +599,13 @@ fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::C
                         settled: None,
                         matter_key: matter_key.clone(),
                         refused: None,
+                        answer_within,
                     },
                 );
                 Ok(())
             })?;
             log(r.root, &e, "executing", json!({ "inline": true, "by": by }))?;
-            Ok(Verdict::Inline { act: id, by })
+            Ok(Verdict::Inline { act: id, by, answer_within })
         }
         Err(why) => {
             with_fates(r.state, r.compartment, |f| {
@@ -622,6 +626,7 @@ fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::C
                         settled: None,
                         matter_key: matter_key.clone(),
                         refused: None,
+                        answer_within: None,
                     },
                 );
                 Ok(())
@@ -642,10 +647,10 @@ pub(crate) fn request_via(r: Request<'_>, session: Option<&mut crate::stdio_rpc:
     let (root, config, state, c, now) = (r.root, r.config, r.state, r.compartment.clone(), r.now);
     let (conn, tool, args) = (r.connection.to_owned(), r.tool.to_owned(), r.args.clone());
     Ok(match decide_request(r, session.is_some())? {
-        Verdict::Inline { act, by } => {
+        Verdict::Inline { act, by, answer_within } => {
             let answer = match session {
-                Some(s) => invoke(s, &tool, &args),
-                None => call(root, config, &c, &conn, &tool, &args, accepted),
+                Some(s) => invoke(s, &tool, &args, answer_within),
+                None => call(root, config, &c, &conn, &tool, &args, answer_within, accepted),
             };
             if let Ok(e) = load(root, &c, &act) {
                 tell_irreversible(root, config, state, &e, &by);
@@ -957,7 +962,8 @@ impl<'a> Read<'a> {
     pub(crate) fn make(self, session: Option<&mut Option<crate::stdio_rpc::Session>>, accepted: &crate::ext::Accepted) -> Result<Value, crate::CptError> {
         let Self { conns, root, config, state, c, connection, tool, args, by, args_text } = self;
         let external = session.is_some();
-        let answer = call_via(conns, session.unwrap_or(&mut None), root, config, c, connection, tool, args, accepted);
+        let answer =
+            call_via(conns, session.unwrap_or(&mut None), root, config, c, connection, tool, args, conns.answer_within.get(connection).copied(), accepted);
         let outcome = outcome_of(&answer);
         let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
         audit::append(
@@ -1084,6 +1090,7 @@ fn deliver_impl(
     if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}"), "decision:act".into()])? {
         return Err(crate::CptError::refused(format!("held ({}): {}", h.scope, h.reason)));
     }
+    let answer_within = crate::connect::Connections::load(config)?.answer_within.get(&e.connection).copied();
     with_fates(state, c, |f| {
         let fate = f.get_mut(id).ok_or_else(|| crate::CptError::not_found(format!("no action {id}")))?;
         if fate.status != Status::Pending {
@@ -1097,6 +1104,7 @@ fn deliver_impl(
         fate.status = Status::Executing;
         fate.at = Some(now);
         fate.by = Some(by.into());
+        fate.answer_within = answer_within;
         Ok(())
     })?;
     // Recorded before the call: a call not in the log never happened.
@@ -1106,7 +1114,7 @@ fn deliver_impl(
     // External calls can block. Keep them outside the state transition above.
     // A person (or a rule) making a write a key did not say OK about: the person is told once.
     let _ = crate::doubtful::went_ahead(root, state, Some(config), "act", &format!("{c}:{id}"), by, now);
-    let answer = call(root, config, c, &e.connection, &e.tool, &e.args, accepted);
+    let answer = call(root, config, c, &e.connection, &e.tool, &e.args, answer_within, accepted);
     tell_irreversible_impl(root, config, state, &e, by, scan);
     finish(root, state, c, id, &answer, now)?;
     Ok(answer?)
@@ -1365,9 +1373,20 @@ pub fn settle(
 }
 
 /// Call `tool` of the connection, as cpt: through `cpt __mcp-bridge` (which fills the
-/// compartment's secrets in its own memory), speaking MCP over its stdio.
-fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value, accepted: &crate::ext::Accepted) -> Result<Value, String> {
-    call_via(&crate::connect::Connections::load(config)?, &mut None, root, config, c, connection, tool, args, accepted)
+/// compartment's secrets in its own memory), speaking MCP over its stdio. `answer_within`:
+/// what the write's record says, so that the call and [`Fate::left`] go by one time.
+#[allow(clippy::too_many_arguments)]
+fn call(
+    root: &Path,
+    config: &Path,
+    c: &CompartmentId,
+    connection: &str,
+    tool: &str,
+    args: &Value,
+    answer_within: Option<u64>,
+    accepted: &crate::ext::Accepted,
+) -> Result<Value, String> {
+    call_via(&crate::connect::Connections::load(config)?, &mut None, root, config, c, connection, tool, args, answer_within, accepted)
 }
 
 /// [`call`], through the caller's live connector (`slot`) when it keeps one. `_accepted`: the
@@ -1382,10 +1401,11 @@ fn call_via(
     connection: &str,
     tool: &str,
     args: &Value,
+    answer_within: Option<u64>,
     _accepted: &crate::ext::Accepted,
 ) -> Result<Value, String> {
     if let Some(session) = slot {
-        return invoke(session, tool, args);
+        return invoke(session, tool, args, answer_within);
     }
     let def = match conns.defs.get(connection) {
         Some(crate::connect::Kind::Connector(m)) => m.clone(),
@@ -1431,18 +1451,18 @@ fn call_via(
     cmd.env(crate::life::OWN_CALL_ENV, from).env(crate::life::KEY_ENV, key);
     cmd.stderr(std::process::Stdio::null());
     let mut session = crate::stdio_rpc::Session::start(cmd).map_err(|e| format!("cannot start the bridge of '{connection}': {e}"))?;
-    // Each answer within ANSWER_WAIT. The bridge ends when its connector does: its closed
+    // Each answer within its time (see `deadline`). The bridge ends when its connector does: its closed
     // output is known at once, not after the time an answer may take. Either way no answer
     // came, and the write may have happened (the outcome is unknown).
-    let init = session.initialize("cpt", deadline()).map_err(|f| transport_error(f, "initialize"))?;
+    let init = session.initialize("cpt", deadline(None)).map_err(|f| transport_error(f, "initialize"))?;
     if init.get("error").is_some() {
         return Ok(init);
     }
-    invoke(slot.insert(session), tool, args)
+    invoke(slot.insert(session), tool, args, answer_within)
 }
 
-fn deadline() -> std::time::Instant {
-    std::time::Instant::now() + std::time::Duration::from_secs(ANSWER_WAIT)
+fn deadline(answer_within: Option<u64>) -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(answer_within.unwrap_or(ANSWER_WAIT))
 }
 
 fn transport_error(f: crate::stdio_rpc::Failure, method: &str) -> String {
@@ -1453,8 +1473,8 @@ fn transport_error(f: crate::stdio_rpc::Failure, method: &str) -> String {
     }
 }
 
-fn invoke(session: &mut crate::stdio_rpc::Session, tool: &str, args: &Value) -> Result<Value, String> {
-    session.request("tools/call", cpt_adapter::mcp::tools_call(tool, args), deadline()).map_err(|f| transport_error(f, "tools/call"))
+fn invoke(session: &mut crate::stdio_rpc::Session, tool: &str, args: &Value, answer_within: Option<u64>) -> Result<Value, String> {
+    session.request("tools/call", cpt_adapter::mcp::tools_call(tool, args), deadline(answer_within)).map_err(|f| transport_error(f, "tools/call"))
 }
 
 #[cfg(test)]

@@ -1935,6 +1935,60 @@ fn a_connector_that_ends_before_it_answers_is_known_at_once_and_the_outcome_stay
 }
 
 #[test]
+fn a_connector_is_waited_for_as_long_as_its_connection_says() {
+    let t = T::new();
+    t.policy(LIVE);
+    // It answers a call after 3 seconds.
+    fs::write(t.base.join("slow.py"), FAKE.replace("        seen.flush()\n", "        seen.flush()\n        import time; time.sleep(3)\n")).unwrap();
+    t.connector("slow.py");
+    let connections = t.config.join("connections.toml");
+    let before = fs::read_to_string(&connections).unwrap();
+    let within = |line: &str| {
+        fs::write(&connections, format!("{before}{line}")).unwrap();
+        t.accept_files();
+    };
+    let ask = || t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"x\"}"]);
+    let recorded = |v: &Value| {
+        let all: Value = serde_json::from_slice(&fs::read(t.state.join("act/company-b.json")).unwrap()).unwrap();
+        all[v["act"].as_str().unwrap().rsplit('/').next().unwrap()]["answer_within"].clone()
+    };
+    // Not said: cpt's own time, and nothing more is recorded.
+    let (ok, v, all) = ask();
+    assert!(ok && v["outcome"] == "ok" && recorded(&v).is_null(), "{all}");
+    // Shorter than it needs: no answer, so the outcome is unknown and nothing is made again.
+    within("answer_within = \"1s\"\n");
+    let (ok, v, all) = ask();
+    assert!(!ok && v["outcome"] == "unknown" && v["error"].as_str().is_some_and(|e| e.contains("did not answer")), "{all}");
+    assert_eq!(recorded(&v), 1);
+    assert_eq!(t.seen().len(), 2);
+    // Long enough, for a write made at once and for one delivered later.
+    within("answer_within = \"25m\"\n");
+    let (ok, v, all) = ask();
+    assert!(ok && v["outcome"] == "ok", "{all}");
+    assert_eq!(recorded(&v), 1500);
+    t.policy("");
+    let (_, v, all) = ask();
+    assert!(v["done"] == false && recorded(&v).is_null(), "not called yet: {all}");
+    t.policy(LIVE);
+    let (ok, _, all) = t.cpt(&["act", "deliver", v["act"].as_str().unwrap()]);
+    assert!(ok, "{all}");
+    assert_eq!(recorded(&v), 1500);
+    assert_eq!(t.seen().len(), 4);
+    // What is no time, or too long, is refused when the file is read, before any call.
+    for bad in ["\"0s\"", "\"3h\"", "\"soon\"", "1500"] {
+        within(&format!("answer_within = {bad}\n"));
+        let (ok, _, all) = ask();
+        assert!(!ok && all.contains("answer_within is a time such as"), "{bad}: {all}");
+    }
+    let remote = "[fake]\nkind = \"connector\"\nurl = \"https://example.test/mcp\"\neffects = { \"create_*\" = \"reversible\" }\nanswer_within = \"25m\"\n";
+    fs::write(&connections, remote).unwrap();
+    t.accept_files();
+    let (ok, _, all) = ask();
+    assert!(!ok && all.contains("answer_within is for command connectors"), "{all}");
+    assert_eq!(t.seen().len(), 4);
+}
+
+#[test]
 fn the_connectors_own_request_is_not_its_answer_and_an_initialize_error_sends_no_call() {
     let t = T::new();
     t.policy(LIVE);
