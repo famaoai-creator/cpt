@@ -120,7 +120,7 @@ The project definition (every key but schema, name and test may be left out):
    "build": {"output": ".sf-target",                 the build's output folder, in the checkout
              "env": {"<VARIABLE>": "<value>"},       {output}: that folder; {jobs}: the cores
              "lean_env": {"<VARIABLE>": "<value>"}}, the same, unless DEV_MCP_LEAN=0
-   "failures": {"names": "<regex, one group>",       the failed tests' names in the output
+   "failures": {"names": "<regex, a group>",         the failed tests' names (the first group that matched)
                 "blocks": ["<regex>", ...]},         what to show: the first that matches
    "merge": {"by_person": ["<path>", ...],           a file or folder whose merge is the person's
              "test_files": "<regex>",                the paths that hold tests (a default is in)
@@ -623,7 +623,10 @@ def failures_found(out, failures):
     matched ("" where none does), as the definition's `failures` says."""
     names = []
     if failures["names"] is not None:
-        names = list(dict.fromkeys(m.group(1) for m in failures["names"].finditer(out) if m.group(1)))
+        # A tool may write a failed test's name more than one way (alternatives, a group
+        # each): the name is the first group that matched.
+        found = (next((g for g in m.groups() if g), None) for m in failures["names"].finditer(out))
+        names = list(dict.fromkeys(n for n in found if n))
     text = ""
     for rx in failures["blocks"]:
         text = "\n\n".join(m.group(0).strip() for m in rx.finditer(out) if m.group(0).strip())
@@ -2057,7 +2060,11 @@ def run_tests(args):
         return {"status": "success", "summary": out[-240:], "command": command, "exit": code, "output_tail": out[-3500:], **on}, False
     names, text = failures_of(out, p["failures"])
     kept = keep_failure(args, command, text) if full else None
-    summary = "failed: " + ", ".join(names[:5]) if names else text[:240]
+    # The summary is what a delivery's note quotes. No test named: the start of a block (which
+    # says what failed), or else the output's last lines, where the tool says why it stopped;
+    # the start of the output's end is only what happened to run before.
+    block = failures_found(out, p["failures"])[1]
+    summary = "failed: " + ", ".join(names[:5]) if names else block[:240] if block else out.rstrip()[-240:]
     return {"status": "failure", "summary": clipped(summary, 240), "failed_tests": names[:50], "command": command, "exit": code, "output_tail": text, "report": kept, **on}, True
 
 # What `test` was called before the kit ran any project's tests (the process develop

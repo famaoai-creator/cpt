@@ -54,7 +54,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "names": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "A regular expression (multi-line) whose first group is a failed test's name." },
+        "names": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "A regular expression (multi-line) whose first group that matched is a failed test's name: alternatives may each have their own group." },
         "blocks": {
           "type": "array",
           "maxItems": 8,
