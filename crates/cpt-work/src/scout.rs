@@ -79,7 +79,7 @@ pub fn task<'a>(c: &str, left: u32, recent: impl Iterator<Item = (&'a str, &'a s
     t
 }
 
-/// Words of a proposal about rights or rules: whoever takes it, it is the person.
+/// Words of a proposal about rights or rules: kept for the person (or a rule that names such ones).
 pub const PERSON_WORDS: [&str; 10] = ["label", "allow", "autonomy", "policy", "rule", "gate", "cedar", "permission", "rights", "judge"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -20,9 +20,17 @@ for line in sys.stdin:
     if "LOGIN" in msg:
         print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login", "session_id": sid}), flush=True)
         continue
+    if msg.startswith("You propose") or "PROPOSAL:" in msg:
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": open("work/failures/answer.md").read(), "session_id": sid}), flush=True)
+        continue
     q = re.search(r"<question>\n(.*?)\n</question>", msg, re.S)
     if q:
-        atok = re.search(r"`ANSWER (\w+):`", msg).group(1)
+        atok = re.search(r"`ANSWER (\w+):", msg).group(1)
+        said = re.search(r"SAY:(.*)", q.group(1))
+        if "\nOptions: " in msg and said:
+            answer = "I read the files.\nANSWER %s: %s\ninbox/minutes.md says so" % (atok, said.group(1))
+            print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": sid}), flush=True)
+            continue
         answer = ("ESCALATE %s: that is the person's decision" % atok) if "approve" in q.group(1) else "Probably next Tuesday" if "guess" in q.group(1) else "Let me look.\nANSWER %s: the minutes are in inbox/minutes.md" % atok
         print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": sid}), flush=True)
         continue
@@ -34,7 +42,7 @@ for line in sys.stdin:
         continue
     m = re.search(r"Read the file (.+?)\. Its contents", msg)
     paths = [m.group(1)] if m else re.findall(r"^- (/.+)$", msg, re.M)
-    body = "".join(open(p).read() for p in paths)
+    body = msg if "a proposal of next work" in msg else "".join(open(p).read() for p in paths)
     if "SILENT" in body:
         sid, answer = sid + "-late", "OK, nothing to hold back"
     elif "QUOTE" in body:
@@ -1138,6 +1146,255 @@ fn dialog_answers_require_a_named_source_current_registration_and_the_same_tree(
         assert_eq!(question(&t, &id).state, State::Open);
     }
     assert_eq!(t.log().iter().filter(|e| e["event"] == "key" && e["decision"] == "answer").count(), 1);
+}
+
+/// An accepted extension `notes` of company-b, and what puts its question of `kind` (the
+/// stand-in key answers what follows `SAY:` in it).
+fn notes_asks(t: &T) -> impl Fn(&str, &str, bool) -> String + '_ {
+    t.w(&t.config.join("ext/notes.toml"), "[cpt]\nscopes=['company-b']\nsurface=true\n");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let reg = cpt::store::registered(&t.config, "notes").unwrap();
+    move |kind, say, person_only| {
+        let request = serde_json::from_value(serde_json::json!({
+            "schema":"cpt.dialog/1", "op":"ask", "ext":"notes", "scope":"company-b", "kind":kind,
+            "options": if kind == "choose" { vec!["First", "second"] } else { vec![] },
+            "prompt":format!("Which one? SAY:{say}"), "person_only":person_only
+        }))
+        .unwrap();
+        cpt::dialog::put(&t.root, &t.state, &reg, &request, 100).unwrap().id
+    }
+}
+
+const CHOICES: &str = "[[rule]]\ndecision='answer'\ncompartment='company-b'\nsource='company-b/ext:notes'\nkeys=['checker']\n";
+
+#[test]
+fn a_choice_is_answered_only_by_a_rule_that_names_choices_and_only_with_an_option_shown() {
+    use cpt::queue::State;
+    let t = T::new();
+    let ask = notes_asks(&t);
+    let auto = || {
+        let (ok, out, err) = t.cpt(&["queue", "auto"]);
+        assert!(ok, "{out} {err}");
+        out
+    };
+    // What names choices wrongly does not load: a wildcard, another operation, no source.
+    for (what, source) in [("*", true), ("answer", true), ("choice','answer", true), ("choice", false)] {
+        let rule = if source { CHOICES.to_owned() } else { CHOICES.replace("source='company-b/ext:notes'\n", "") };
+        t.policy(&format!("{rule}what=['{what}']\n"));
+        let e = cpt::autonomy::load(&t.config).unwrap_err();
+        assert!(e.contains("what is of \"choice\"") && e.contains("source"), "{what}: {e}");
+    }
+    let id = ask("confirm", "yes", false);
+    let text = ask("text", "yes", false);
+    // A live rule for the extension's text, and a Cedar rule for every answer, do not choose.
+    t.w(
+        &t.config.join(cpt::autonomy::CEDAR_FILE),
+        r#"@id("all-answers") @mode("live") @keys("checker")
+        permit (principal, action == Cpt::Action::"answer", resource);"#,
+    );
+    t.policy(&format!("{CHOICES}mode='live'\n"));
+    assert!(auto().contains("human_choice"));
+    assert_eq!((question(&t, &id).state, question(&t, &text).state), (State::Open, State::Answered));
+    // One that names choices does, and takes no text.
+    let live = format!("{CHOICES}what=['choice']\nmode='live'\n");
+    t.policy(&live);
+    let (choose, text, reserved) = (ask("choose", " FIRST ", false), ask("text", "yes", false), ask("confirm", "yes", true));
+    let unsure = ["yes or no", "maybe", "no, not yet"].map(|say| ask("confirm", say, false));
+    let out = auto();
+    let value = |id: &str| cpt::dialog::view(&question(&t, id));
+    assert_eq!((&value(&id)["value"], &value(&choose)["value"]), (&"yes".into(), &"first".into()), "{out}");
+    assert_eq!(value(&id)["answer"]["note"], "inbox/minutes.md says so");
+    assert_eq!(value(&id)["answer"]["via"], "rule:checker");
+    assert!(value(&id)["answer"]["by"].as_str().unwrap().starts_with("policy:r-"));
+    for id in [&text, &reserved].into_iter().chain(&unsure) {
+        assert_eq!(question(&t, id).state, State::Open);
+    }
+    for id in &unsure {
+        assert_eq!(question(&t, id).answer_attempt.as_deref(), Some("not_an_option"));
+    }
+    // Asked once: what the key left stays the person's.
+    let asked = || t.log().iter().filter(|e| e["event"] == "key").count();
+    let before = asked();
+    auto();
+    assert_eq!(asked(), before);
+    // A pack takes it back; the text rule stays.
+    let held = ask("confirm", "yes", false);
+    t.w(&t.config.join("controls/strict.toml"), "forbid=['answer:choice']\n");
+    t.policy(&format!("packs=['strict']\n{live}"));
+    auto();
+    assert_eq!(question(&t, &held).state, State::Open);
+    assert_eq!(asked(), before);
+}
+
+#[test]
+fn a_question_kept_for_the_operator_is_answered_only_by_a_rule_that_names_reserved_ones() {
+    use cpt::queue::State;
+    let t = T::new();
+    let ask = notes_asks(&t);
+    let auto = || {
+        let (ok, out, err) = t.cpt(&["queue", "auto"]);
+        assert!(ok, "{out} {err}");
+        out
+    };
+    let (id, text) = (ask("confirm", "yes", true), ask("text", "", true));
+    // Text, choices and everything Cedar permits: none of them is a reserved question.
+    t.w(
+        &t.config.join(cpt::autonomy::CEDAR_FILE),
+        r#"@id("all-answers") @mode("live") @keys("checker")
+        permit (principal, action == Cpt::Action::"answer", resource);"#,
+    );
+    t.policy(&format!("{CHOICES}mode='live'\n{CHOICES}what=['choice']\nmode='live'\n"));
+    assert!(auto().contains("person_only"));
+    assert_eq!([&id, &text].map(|id| question(&t, id).state), [State::Open, State::Open]);
+    // In the shadow: what its key chose is compared; nothing is answered.
+    let shadow = format!("{CHOICES}what=['reserved']\n");
+    t.policy(&shadow);
+    let before = ask("confirm", "yes", true);
+    auto();
+    assert_eq!(question(&t, &before).state, State::Open);
+    cpt::queue::answer(&t.root, &t.state, &t.config, &before, "yes", "", "person:P", "terminal", 200).unwrap();
+    let d = cpt::autonomy::ledger(&t.state).unwrap().into_iter().find(|d| d.subject == before).unwrap();
+    assert_eq!((d.what.as_str(), d.chose.as_deref(), d.agreed), ("reserved", Some("yes"), Some(true)));
+    // Live, it answers both kinds, as the rule and by its key; an ordinary choice is not its.
+    t.policy(&format!("{shadow}mode='live'\n"));
+    let (id, text, ordinary) = (ask("confirm", "yes", true), ask("text", "", true), ask("confirm", "yes", false));
+    let out = auto();
+    let view = |id: &str| cpt::dialog::view(&question(&t, id));
+    assert_eq!(view(&id)["value"], "yes", "{out}");
+    assert!(view(&text)["value"].as_str().unwrap().contains("inbox/minutes.md"));
+    assert!(view(&id)["answer"]["via"] == "rule:checker" && view(&id)["answer"]["by"].as_str().unwrap().starts_with("policy:r-"));
+    assert_eq!(question(&t, &ordinary).state, State::Open);
+    // Neither a surface nor a question that decides an issue, or carries information.
+    let reg = cpt::store::registered(&t.config, "notes").unwrap();
+    let mine = ask("confirm", "maybe", true);
+    assert!(cpt::dialog::answer(&t.root, &t.state, &t.config, &reg, &mine, "yes", "", 200).is_err());
+    let path = t.state.join("queue/queue.json");
+    let (decides, carries) = (ask("confirm", "yes", true), ask("confirm", "yes", true));
+    let mut file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for q in file["questions"].as_array_mut().unwrap() {
+        if q["id"] == decides.as_str() {
+            q["decides"] = serde_json::json!({ "case": "c", "issue": "i" });
+        } else if q["id"] == carries.as_str() {
+            q["carries"] = true.into();
+        }
+    }
+    fs::write(&path, file.to_string()).unwrap();
+    let out = auto();
+    assert!(out.contains("cross_compartment") && out.contains("person_only"), "{out}");
+    assert_eq!([&mine, &decides, &carries].map(|id| question(&t, id).state), [State::Open, State::Open, State::Open]);
+}
+
+/// company-b with a scout whose reserved word is `checks`, and what it will propose: one
+/// ordinary piece of work and, for each of `reserved`, one that is kept for the operator.
+fn scouts(t: &T, reserved: &[&str]) {
+    let label = t.root.join("company-b/.label.toml");
+    let text = fs::read_to_string(&label).unwrap();
+    t.w(
+        &label,
+        &format!(
+            "{text}[role.scout]\n{READER}[intake.issues]\nkind = \"drop\"\n[scout]\nrole = \"scout\"\ninto = \"issues\"\nrecords = [\"work/failures\"]\nperson_only = [\"checks\"]\n"
+        ),
+    );
+    let one = |title: &str| format!("PROPOSAL: {title}\nSEEN: seen\nRECORDS: file:work/failures/answer.md\nWHY: why\nCHANGE: one test\nSCOPE: work\n\n");
+    let all: String = std::iter::once("Fix the slow test").chain(reserved.iter().copied()).map(one).collect();
+    t.w(&t.root.join("company-b/work/failures/answer.md"), &all);
+}
+
+fn poll_with(t: &T) -> String {
+    let (_, out, err) = t.cpt(&["intake", "poll", "--compartment", "company-b"]);
+    format!("{out} {err}")
+}
+
+fn proposal_states(t: &T) -> Vec<String> {
+    let mut l = cpt::scout::list(&t.root, &t.state).unwrap();
+    l.sort_by_key(|p| p["id"].as_str().unwrap().to_owned());
+    l.iter().map(|p| format!("{} {}", p["id"].as_str().unwrap(), p["state"].as_str().unwrap())).collect()
+}
+
+const SCOUTED: &str = "[[rule]]\ndecision='dispatch'\ncompartment='company-b'\nsource='company-b/scout'\nmode='live'\n";
+
+#[test]
+fn a_proposal_kept_for_the_operator_is_taken_only_by_a_rule_that_names_them_after_its_keys_agree() {
+    let t = T::new();
+    scouts(&t, &["Say more when the checks fail", "LEAK the checks"]);
+    // A rule of the source, of the whole decision, and everything Cedar permits: only ordinary work.
+    t.w(&t.config.join(cpt::autonomy::CEDAR_FILE), r#"@mode("live") permit (principal, action == Cpt::Action::"dispatch", resource);"#);
+    t.policy(&format!("{SCOUTED}[[rule]]\ndecision='dispatch'\nmode='live'\n"));
+    let out = poll_with(&t);
+    assert_eq!(proposal_states(&t), ["s1 taken", "s2 proposed", "s3 proposed"], "{out}");
+    let (ok, _, err) = t.cpt(&["intake", "scout", "take", "company-b", "s2"]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    // The scout does not check its own proposal.
+    let named = |key: &str| format!("{SCOUTED}what=['scout:reserved']\nkeys=['{key}']\n");
+    t.policy(&named("scout"));
+    let (ok, _, err) = t.cpt(&["intake", "scout", "take", "company-b", "s2"]);
+    assert!(!ok && err.contains("the scout's own role"), "{err}");
+    // A session takes none, whatever the rules.
+    t.policy(&named("checker"));
+    let (ok, _, err) = t.cpt_in("company-b", &["intake", "scout", "take", "company-b", "s2"], Some("company-b"));
+    assert!(!ok && err.contains("which sessions do not"), "{err}");
+    // Named, it takes the one its key said OK to; the other stays, its key not asked again.
+    let out = poll_with(&t);
+    assert_eq!(proposal_states(&t), ["s1 taken", "s2 taken", "s3 proposed"], "{out}");
+    poll_with(&t);
+    let (ok, _, err) = t.cpt(&["intake", "scout", "take", "company-b", "s3"]);
+    assert!(!ok && err.contains("not asked again"), "{err}");
+    let keys: Vec<_> = t.log().into_iter().filter(|l| l["event"] == "key").map(|l| (l["subject"].clone(), l["word"].clone())).collect();
+    assert_eq!(keys, [("company-b/scout/s2".into(), "ok".into()), ("company-b/scout/s3".into(), "concerns".into())]);
+    assert!(t.log().iter().any(|l| l["event"] == "scout-taken" && l["proposal"] == "s2" && l["by"].as_str().unwrap().starts_with("policy:r-")));
+    assert_eq!(fs::read_dir(t.root.join("company-b/inbox/issues")).unwrap().count(), 2);
+    // The program may take it from the command, too: the same rule, the same keys.
+    let t = T::new();
+    scouts(&t, &["Say more when the checks fail"]);
+    poll_with(&t);
+    t.policy(&named("checker"));
+    let (ok, out, err) = t.cpt(&["intake", "scout", "take", "company-b", "s2"]);
+    assert!(ok && out.contains("\"taken\""), "{out} {err}");
+    assert_eq!(proposal_states(&t), ["s1 proposed", "s2 taken"], "a rule that names reserved ones takes no other");
+}
+
+#[test]
+fn a_rule_for_reserved_proposals_in_the_shadow_is_compared_with_what_the_operator_does() {
+    let t = T::new();
+    scouts(&t, &["Say more when the checks fail", "Drop the checks"]);
+    t.policy(&format!("{}what=['scout:reserved']\nkeys=['checker']\n", SCOUTED.replace("live", "shadow")));
+    poll_with(&t);
+    assert_eq!(proposal_states(&t), ["s1 proposed", "s2 proposed", "s3 proposed"]);
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    for (id, d) in [("s2", cpt::scout::Decide::Take), ("s3", cpt::scout::Decide::Drop)] {
+        cpt::scout::decide(&t.root, &t.state, &b, id, d, "person:P").unwrap();
+    }
+    let agreed: Vec<_> = cpt::autonomy::ledger(&t.state).unwrap().into_iter().map(|d| (d.subject, d.what, d.agreed)).collect();
+    let row = |id: &str, same| (format!("company-b/scout/{id}"), "scout:reserved".to_owned(), Some(same));
+    assert_eq!(agreed, [row("s2", true), row("s3", false)]);
+}
+
+#[test]
+fn a_choice_rule_in_the_shadow_answers_nothing_and_is_compared_with_the_operators_own_answer() {
+    use cpt::queue::State;
+    let t = T::new();
+    let ask = notes_asks(&t);
+    t.policy(&format!("{CHOICES}what=['choice']\n"));
+    let (same, other, surface, late) =
+        (ask("confirm", "yes", false), ask("confirm", "yes", false), ask("confirm", "yes", false), ask("confirm", "perhaps", false));
+    let (ok, out, err) = t.cpt(&["queue", "auto"]);
+    assert!(ok && out.contains("shadow"), "{out} {err}");
+    let of = |id: &str| cpt::autonomy::ledger(&t.state).unwrap().into_iter().find(|d| d.subject == id);
+    for id in [&same, &other, &surface] {
+        assert_eq!((question(&t, id).state, question(&t, id).answer_attempt.as_deref()), (State::Open, Some("shadow")));
+        let d = of(id).unwrap();
+        assert_eq!((d.what.as_str(), d.chose.as_deref(), d.mode, d.agreed), ("choice", Some("yes"), cpt::autonomy::Mode::Shadow, None));
+    }
+    // No choice, nothing to compare.
+    assert!(of(&late).is_none());
+    let answer = |id: &str, word: &str| cpt::queue::answer(&t.root, &t.state, &t.config, id, word, "", "person:P", "terminal", 200).unwrap();
+    answer(&same, "yes");
+    answer(&other, "no");
+    answer(&late, "no");
+    // The extension that asked is a surface here: what it brings back is no agreement.
+    let reg = cpt::store::registered(&t.config, "notes").unwrap();
+    cpt::dialog::answer(&t.root, &t.state, &t.config, &reg, &surface, "yes", "", 200).unwrap();
+    assert_eq!([&same, &other, &surface].map(|id| of(id).unwrap().agreed), [Some(true), Some(false), None]);
 }
 
 #[test]

@@ -15,7 +15,7 @@
     "kind": { "enum": ["confirm", "choose", "text"], "description": "ask: confirm (yes/no), choose (one of options), text (free words)" },
     "prompt": { "type": "string", "minLength": 1, "maxLength": 2000 },
     "options": { "type": "array", "description": "choose: 2 to 20 single words (compared lowercased)", "items": { "type": "string", "maxLength": 64 } },
-    "person_only": { "type": "boolean", "description": "only the person answers it, at the terminal" },
+    "person_only": { "type": "boolean", "description": "the operator answers it, at the terminal, or an answer rule with what = [\"reserved\"] does (answer.via is then rule:<role>); never a channel or a surface" },
     "carries": { "type": "boolean", "description": "it holds another compartment's information: shown and answered at the terminal only" },
     "id": { "type": "string", "description": "status, answer: the question" },
     "word": { "type": "string", "description": "answer: the chosen option, or the text" },

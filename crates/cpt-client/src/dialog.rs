@@ -26,7 +26,9 @@ impl Question {
     pub fn text(prompt: &str) -> Question {
         Question { kind: "text", prompt: prompt.into(), options: Vec::new(), person_only: false, carries: false }
     }
-    /// Only the person answers it, at the terminal.
+    /// The operator answers it, at the terminal, or a rule of theirs that names reserved
+    /// questions. One that must have the operator's own word checks [`Asked::Answered`]'s
+    /// `via`: `terminal`.
     pub fn person_only(mut self) -> Question {
         self.person_only = true;
         self
@@ -41,7 +43,7 @@ impl Question {
 /// Where a question is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
-    /// The person answered: the chosen option, or the text.
+    /// The chosen option, or the text, from the person or a rule of theirs (`via`: `rule:<role>`).
     Answered { id: String, value: Value, via: String },
     /// It waits in the person's queue: ask [`Dialog::status`] later.
     Queued { id: String },

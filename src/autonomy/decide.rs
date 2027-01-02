@@ -74,6 +74,8 @@ pub struct Ask<'a> {
     /// capture: the device hears or sees other people too (a microphone, a camera): only a
     /// rule that names this very source decides it.
     pub bystanders: bool,
+    /// answer: the option the key chose, which the person's answer is compared with.
+    pub chose: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -120,6 +122,9 @@ pub struct Decided {
     pub checked_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// answer: the option its key chose ([`super::CHOICE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chose: Option<String>,
     /// From before its rule's mode was last changed: kept for the record, and no longer
     /// counted toward "agreed in a row" (a rule's id comes back when its mode does).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -200,11 +205,12 @@ pub fn gather(state: &Path) -> Result<Facts, String> {
     Ok(Facts { ledger, holds, judgment: crate::judgment::kept(state)? })
 }
 
-/// Re-read both policy files and the effective grant, including pack constraints.
-pub fn still_live(state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i64) -> Result<bool, String> {
-    let Some(config) = &p.config_dir else { return Ok(r.mode == Mode::Live) };
+/// Re-read both policy files and the effective grant, including pack constraints: whether
+/// `r` would be given again as it is, live or in the shadow.
+pub fn still_stands(state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i64) -> Result<bool, String> {
+    let Some(config) = &p.config_dir else { return Ok(true) };
     let fresh = load(config)?;
-    Ok(r.mode == Mode::Live && fresh.sha256 == p.sha256 && matches!(consider(state, &fresh, a, now)?, Considered::Rule(ref next) if next==r))
+    Ok(fresh.sha256 == p.sha256 && matches!(consider(state, &fresh, a, now)?, Considered::Rule(ref next) if next==r))
 }
 
 /// Record a rule's decision on `a` (after its keys, if it has any, said OK).
@@ -243,7 +249,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
     }
     // Keys can run for minutes. Re-evaluate the live grant and the current
     // controls before committing a decision made with an earlier snapshot.
-    if mode == Mode::Live && !still_live(state, p, a, r, now)? {
+    if mode == Mode::Live && !still_stands(state, p, a, r, now)? {
         return Ok(Outcome::Person { why: "policy or effective grant changed before commit".into() });
     }
     // What a rule in the shadow would do is recorded once per subject, not once a round.
@@ -276,14 +282,16 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
         agreed: None,
         checked_by: None,
         note: None,
+        chose: a.chose.map(str::to_owned),
     });
     write_json(&ledger_path(state), &l)?;
-    audit::append(
-        root,
-        &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "decided", "decision": a.decision, "compartment": a.compartment,
-                 "subject": a.subject, "what": a.what, "rule": r.rule, "mode": mode, "sampled": sampled, "owner": owner,
-                 "keys": r.keys, "policy_sha256": p.sha256, "n": n, "by": by }),
-    )?;
+    let mut row = json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "decided", "decision": a.decision, "compartment": a.compartment,
+                          "subject": a.subject, "what": a.what, "rule": r.rule, "mode": mode, "sampled": sampled, "owner": owner,
+                          "keys": r.keys, "policy_sha256": p.sha256, "n": n, "by": by });
+    if let Some(option) = a.chose {
+        row["chose"] = json!(option);
+    }
+    audit::append(root, &row)?;
     // Told once, whatever path brought it here; a queue that cannot be written stops nothing
     // (cpt autonomy doubtful finds it in the log).
     if mode == Mode::Live {
@@ -379,7 +387,7 @@ pub fn person_decided(state: &Path, decisions: &[&str], subject: &str, what: &st
     let mut l = ledger(state)?;
     let mut changed = false;
     for d in l.iter_mut().filter(|d| d.mode == Mode::Shadow && d.agreed.is_none() && d.subject == subject && decisions.contains(&d.decision.as_str())) {
-        d.agreed = Some(d.what == what);
+        d.agreed = Some(d.chose.as_ref().unwrap_or(&d.what) == what);
         d.checked_by = Some(by.into());
         changed = true;
     }

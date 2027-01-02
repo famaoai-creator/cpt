@@ -174,8 +174,9 @@ pub struct Question<C> {
     pub carries: bool,
     /// When it was last said again because it waits.
     pub reminded: Option<i64>,
-    /// Only the person answers it, at the terminal (an extension asked so: `cpt dialog`).
-    /// It may be shown elsewhere; an answer from elsewhere is refused.
+    /// The operator answers it, at the terminal (an extension asked so: `cpt dialog`), or a
+    /// rule that names reserved questions ([`Question::reserved`]). It may be shown elsewhere;
+    /// a channel's or a surface's answer is refused.
     pub person_only: bool,
     /// The person's answer is recorded as the decision of this issue of the decisions
     /// ledger (a session asked so). Such a question is the person's only.
@@ -472,9 +473,29 @@ impl<C> Question<C> {
         self.state == State::Open && self.kind != Kind::Inform && self.reply_scope() == ReplyScope::Ordinary
     }
 
-    /// A candidate still requires an applicable answer rule and verified source.
+    /// A candidate still requires an applicable answer rule and verified source; one that
+    /// [`requires_choice`](Self::requires_choice), a rule that names choices; one that is
+    /// [`reserved`](Self::reserved), a rule that names reserved questions.
     pub fn answer_candidate(&self) -> bool {
-        self.remote_reply() && self.kind == Kind::Answer && (self.from.starts_with("run:") || (self.from.starts_with("ext:") && self.options.is_empty()))
+        (self.remote_reply() && self.kind == Kind::Answer && (self.from.starts_with("run:") || self.from.starts_with("ext:")))
+            || (self.state == State::Open && self.reserved())
+    }
+
+    /// An extension's question kept for the operator that a rule may still answer, when it
+    /// names reserved questions. Not one that decides an issue (the decision recorded is the
+    /// operator's own), nor one of cpt's own decisions, nor one that carries another
+    /// compartment's information.
+    pub fn reserved(&self) -> bool {
+        self.reply_scope() == ReplyScope::PersonOnly && self.kind == Kind::Answer && self.from.starts_with("ext:") && self.decides.is_none()
+    }
+
+    /// What a key's answer `body` chose, and what it wrote after it: its first line is one of
+    /// the options and nothing else. Anything more on that line is no choice ("no idea" is not
+    /// "no"), and the question stays the person's.
+    pub fn chosen<'a>(&self, body: &'a str) -> Option<(&str, &'a str)> {
+        let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+        let word = first.trim().to_lowercase();
+        self.options.iter().find(|o| **o == word).map(|o| (o.as_str(), rest.trim()))
     }
 
     /// Options from a session are suggestions. Dialog choices and decisions require a word.
@@ -538,6 +559,8 @@ impl<C> Question<C> {
         if via != "terminal" {
             match self.reply_scope() {
                 ReplyScope::Hidden => return Err(Refused::Hidden),
+                // The caller has the rule's live decision; a channel and a surface have none.
+                ReplyScope::PersonOnly if self.reserved() && via.starts_with("rule:") => {}
                 ReplyScope::PersonOnly => return Err(Refused::PersonOnly),
                 ReplyScope::Ordinary => {}
             }

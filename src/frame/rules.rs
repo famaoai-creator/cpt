@@ -9,9 +9,13 @@
 //! would then decide what the proposed ones do, not at those alone, so that many small rules
 //! do not add up past what the frame gives a day or a month.
 //!
+//! A rule the person took away is asked again, though the frame holds it ([`taken`]).
+//!
 //! Where it is not plain that a rule is the narrower one, it is not inside.
 //!
 //! Model: `docs/formal/boundaries/rule_frame.py`.
+pub mod taken;
+
 use super::Verdict;
 use crate::autonomy::{names_operation, narrower_hours, rule_id, Mode, Policy, Rule};
 use crate::spend::Limit;
@@ -53,6 +57,9 @@ fn parse(id: &str, text: &str) -> Result<Vec<Rule>, String> {
         if !crate::autonomy::DELEGABLE.contains(&r.decision.as_str()) {
             return Err(format!("{:?} is no decision a rule takes", r.decision));
         }
+        if r.decision == crate::autonomy::RULE {
+            return Err("a rule that decides about rules is the person's, in no frame".into());
+        }
         if let Some(h) = &r.hours {
             crate::autonomy::narrower_hours(h, h)?;
         }
@@ -64,7 +71,7 @@ fn parse(id: &str, text: &str) -> Result<Vec<Rule>, String> {
 /// `id`. `written`: the rules of `autonomy.toml` as they are written (a pack that tightens one
 /// may go).
 pub fn judge(config: &Path, state: &Path, id: &str, policy: &Policy, written: &[Rule], proposed: &[Rule]) -> Verdict {
-    let frame = match super::accepted(config, state, &relative(id), |text| parse(id, text)) {
+    let (sha256, frame) = match super::accepted(config, state, &relative(id), |text| Ok((crate::audit::sha256_hex(text.as_bytes()), parse(id, text)?))) {
         Ok(Some(f)) => f,
         Ok(None) => return Verdict::None,
         Err(why) => return Verdict::Unusable(why),
@@ -77,10 +84,14 @@ pub fn judge(config: &Path, state: &Path, id: &str, policy: &Policy, written: &[
     if let Some(e) = policy.rules.iter().find(|e| e.bound.is_some() && e.rule.mode == Mode::Live && e.decisions.iter().any(|d| touched(d))) {
         return Verdict::Over(format!("{}, of {}", e.id, e.written_in));
     }
-    let there = written.iter().filter(|r| r.mode == Mode::Live && touched(&r.decision) && (r.compartment == id || r.compartment == "*"));
-    match inside(&frame, there.chain(proposed)) {
-        Ok(()) => Verdict::Inside,
-        Err(what) => Verdict::Over(what),
+    let there = taken::live(written, id).filter(|r| touched(&r.decision));
+    if let Err(what) = inside(&frame, there.chain(proposed)) {
+        return Verdict::Over(what);
+    }
+    match taken::back(state, id, &sha256, written, proposed) {
+        Ok(None) => Verdict::Inside,
+        Ok(Some(what)) => Verdict::Taken(what),
+        Err(why) => Verdict::Unusable(why),
     }
 }
 

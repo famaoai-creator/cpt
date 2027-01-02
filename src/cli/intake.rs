@@ -326,11 +326,14 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             }
         }
         // The scouts that are due propose next work from their records; a live dispatch rule
-        // takes what is not the person's (no keys: there is no item yet for them to read).
+        // takes what it may (keys only for a reserved one: they read the proposal itself).
         let scouted = if no_run {
             json!([])
         } else {
-            let take = |a: &cpt::autonomy::Ask| by_rule("cpt intake scout take", a, &root, None).ok();
+            let take = |a: &cpt::autonomy::Ask, task: Option<String>| {
+                let c = cpt::CompartmentId::new(a.compartment).ok()?;
+                by_rule("cpt intake scout take", a, &root, task.map(|t| (&c, t))).ok()
+            };
             match cpt::scout::run_for(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix(), &take, compartment.as_ref()) {
                 Ok(s) => json!(s),
                 Err(e) => json!([{ "outcome": "error", "error": e }]),
@@ -518,7 +521,13 @@ fn scout_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<Exi
         }
         [w @ ("take" | "drop"), c, id] => {
             let cid = cpt::CompartmentId::new(c)?;
-            let (subject, src) = (format!("{cid}/scout/{id}"), format!("{cid}/scout"));
+            if *w == "take" && !person(env_session) {
+                let rule =
+                    |a: &cpt::autonomy::Ask, task: Option<String>| Ok(person_or_rule("cpt intake scout", a, env_session, &root, task.map(|t| (&cid, t)))?.0);
+                print_json("cpt.intake-scout/1", &cpt::scout::take_by_rule(&root, &state, &cid, id, rule)?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let (subject, src) = (cpt::scout::subject(&cid, id), cpt::scout::source(cid.as_str()));
             let a =
                 cpt::autonomy::Ask { decision: "dispatch", compartment: cid.as_str(), source: Some(&src), subject: &subject, what: w, ..Default::default() };
             let (by, _) = person_or_rule("cpt intake scout", &a, env_session, &root, None)?;

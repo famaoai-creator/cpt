@@ -542,7 +542,7 @@ fn record(root: Option<&Path>, config: &Path, state: &Path, files: &std::collect
         )?;
     }
     crate::intake::write_whole(&state.join(ACCEPTED), &bytes)?;
-    changes::keep(config, state, files);
+    changes::accepted(config, state, files);
     Ok(())
 }
 
@@ -593,7 +593,7 @@ pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &
         )?;
     }
     crate::intake::write_whole(&path, &bytes)?;
-    changes::keep(config, state, &files);
+    changes::accepted(config, state, &files);
     Ok(h)
 }
 
@@ -627,7 +627,7 @@ pub fn accept_under(
         )?;
     }
     crate::intake::write_whole(&path, &bytes)?;
-    changes::keep(config, state, &files);
+    changes::accepted(config, state, &files);
     Ok(now)
 }
 

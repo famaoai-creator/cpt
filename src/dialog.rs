@@ -4,7 +4,8 @@
 //! place where questions wait: the person's queue ([`crate::queue`]). An extension's
 //! question is a question of that queue (`from = "ext:<name>"`), so it is reminded, posted
 //! on the compartment's channel and kept like every other one. Only an explicit
-//! answer rule naming this extension can delegate its queued text questions.
+//! answer rule naming this extension can delegate its queued questions; its `confirm` and
+//! `choose` ones, only one that also names choices (`what = ["choice"]`).
 //!
 //! **Four kinds.** `confirm` (yes / no), `choose` (one of its options), `text` (free
 //! words), `inform` (nothing to answer). A program that wants more (a form, a wizard) asks
@@ -21,8 +22,9 @@
 //! it only carries: it sees and answers extensions' questions of the scopes it is
 //! registered for, never cpt's decisions (accept, send, dispatch, promote: those keep
 //! their own ways), never a question that holds another compartment's information (`carries`,
-//! shown as waiting only) or that the asker made the person's own (`person_only`: answered
-//! at the terminal). Every answer names where it came from (`via: "ext:<surface>"`).
+//! shown as waiting only) or that the asker kept for the operator (`person_only`: answered
+//! at the terminal, or by a rule that names reserved questions, `what = ["reserved"]`; an
+//! asker that must have the operator's own word checks `via: "terminal"`). Every answer names where it came from (`via: "ext:<surface>"`).
 
 use crate::queue::{self, Kind, Question, State};
 use crate::store::{self, Registered};
@@ -95,7 +97,8 @@ pub(crate) fn accepted_question(root: &Path, state: &Path, config: &Path, q: &Qu
     let now = queue::get(state, &q.id).ok()?;
     (now.from == q.from
         && now.in_tree(&tree_identity(root).ok()?)
-        && now.remote_reply()
+        && now.state == State::Open
+        && now.reply_scope() == q.reply_scope()
         && now.kind == q.kind
         && now.options == q.options
         && now.subject == q.subject
@@ -104,7 +107,7 @@ pub(crate) fn accepted_question(root: &Path, state: &Path, config: &Path, q: &Qu
         .then_some(hash)
 }
 
-pub fn delegated_text_registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
+pub fn delegated_registration(root: &Path, state: &Path, config: &Path, q: &Question) -> Option<String> {
     if !q.answer_candidate() {
         return None;
     }
