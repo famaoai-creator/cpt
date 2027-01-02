@@ -205,7 +205,7 @@ spend = { currency = "JPY", each = 50000, day = 50000, month = 200000, payees = 
   | label | `cpt label set`、`cpt label edit` | 既定では狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は `what = ["widen"]` と書いた規則だけが決めます（`what = ["widen"]` の規則は狭めません。両方なら `["narrow", "widen"]`）。狭める規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです。書く前に `cpt label check <c>`（標準入力に `{"text"}` または edit 形 `{"merge", "remove"}`、読むだけ）で、その文が通るかと、何を広げるか（`widens`）を確かめられます |
 
   | unhold | `cpt unhold <範囲>` | `compartment`（範囲のコンパートメント。`decision:`、`rule:` など、コンパートメントの無い範囲は `"*"` の規則だけ）、`what`（範囲。`matter:company-b/*` のような前方一致も可）。`all`、`decision:unhold`、hold を解く規則（自分を含む）への hold は解きません。決めた後に置かれた hold も解きません（決めたときに見た hold だけを、ロックの中で確かめて解きます） |
-  | filter | `cpt filter pass <c> <sha256>` | `what`（必須。通してよい検出の種類。見つかった種類がすべて書かれているときだけ通します）。秘密や未検査を示す種類（`secret`、`company-secret`、`secret-unchecked`、`unchecked`）は書けません。refuse は通せません。Cedar の規則では決めません |
+  | filter | `cpt filter pass <c> <sha256>` | `what`（必須。通してよい検出の種類。止めたものは `card`、印だけのものは [`flag:injection`](records.md#filter-flag) のように書きます。見つかったものがすべて書かれているときだけ通します）。秘密や未検査を示す種類（`secret`、`company-secret`、`secret-unchecked`、`unchecked`）は書けません。refuse は通せません。Cedar の規則では決めません |
   | secret-set | `cpt secret set <c> <名前>`（値は標準入力、64 KiB まで） | `what`（秘密の名前。前方一致も可）。値はどの出力にも監査ログにも出しません |
   | move | `cpt matter move <c>/<id> --to <状態>` | `what`（行き先の状態）。宣言の人の辺（`cause = { person = true }`）だけ |
   | decisions | `cpt decisions decide/confirm/reopen/withdraw/correct` | `what`（記録の種類：`decided`、`confirmed`、`reopened`、`withdrawn`、`corrected`） |

@@ -20,6 +20,19 @@
 
 さらに Queue の種類・状態・発生元・持ち出し制約・人限定・選択肢・経路・回答語の組合せ、規則選定後の変更・保留・解除・破損、区画の期限と復元中の権限、古いレビュー、同時取得後の人への引き継ぎを検査します。Console の実プロセスを使う検査は [console.rs](../../tests/console.rs) にあります。
 
+### 権限の判断の照合
+
+状態遷移ではない「誰が決めてよいか」の判断は、モデルが `--vectors` で出す表の1行ずつを、実際の関数やコマンドで行って比べます。モデルだけが正しく、コードが違う食い違いを見つけるためです。1行でも違えば、違った行をすべて示して失敗します。
+
+| モデル | 行数 | 実装で行うこと |
+|---|---:|---|
+| [フィルタ](boundaries/filter_rule_pass.py) | 80 | 本物の内容を検査し、規則が通せるか、その後に規則や本人がノートを共通にできるか。2つの機能を続けて通す（[model_gates.rs](../../tests/model_gates.rs)） |
+| [名指しが要る操作](autonomy/named_operations.py) | 308 | `OPT_IN` の一覧が同じか、`what` の書き方ごとに規則が取るか（同上） |
+| [拡張の質問](autonomy/a15_dialog_answer.py) | 1920 | 鍵に尋ねるか、鍵の答えを受け取るか（同上。尋ねた後の登録の変更と由来は [autonomy_cli.rs](../../tests/autonomy_cli.rs) の個別の試験） |
+| [Scout の予約語](work/scout_take_once.py) | 8 | 巡回と `cpt intake scout take` で規則が取り上げるか（[autonomy_cli.rs](../../tests/autonomy_cli.rs)） |
+
+照合するのは上の4つだけです。モデルに無い条件（上限、時間帯、金額など）と、ほかの判断のモデルは照合していません。`OPT_IN` に操作を足すときは、`named_operations.py` にも足します。
+
 ## 並行動作と復旧
 
 | 検査 | 境界と仮定 |
@@ -36,7 +49,7 @@
 python3 -B docs/formal/transition_inventory.py
 python3 -B docs/formal/work/transition_replay.py
 python3 -B docs/formal/check_all.py --require-all
-cargo test --locked -p cpt --test formal_models --test console
+cargo test --locked -p cpt --test formal_models --test model_gates --test console
 ```
 
 既存 CI の Formal models ジョブが Z3 を含めて検査し、Linux と macOS の Rust ジョブが実装照合を実行します。新しい状態を足す際は棚卸しを更新し、変化する操作と拒否条件をモデルに追加して、実装照合か具体的な競合テストで境界を確かめます。対象の状態や操作が増減した場合は上表も更新してください。

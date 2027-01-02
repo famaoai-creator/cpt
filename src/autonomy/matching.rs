@@ -70,8 +70,8 @@ pub(super) fn matches(r: &Rule, a: &Ask) -> bool {
                 _ => false,
             })
         && (a.decision != "config" || crate::ext::file_in(&r.files, a.subject))
-        // filter: every kind it found is one the rule lets through.
-        && (a.decision != "filter" || (!a.flags.is_empty() && a.flags.iter().all(|f| r.what.contains(f))))
+        // filter: all that was found, held or flagged, is what the rule lets through.
+        && (a.decision != "filter" || (!a.to_name.is_empty() && a.to_name.iter().all(|f| r.what.contains(f))))
         && (a.decision == "filter" || if r.what.is_empty() { !opt_in(a) } else { r.what.iter().any(|w| names_what(w, a)) })
         && r.only.is_none_or(|w| w == a.what)
 }

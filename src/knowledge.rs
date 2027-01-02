@@ -493,7 +493,7 @@ pub fn keep(root: &Path, state: &Path, c: &CompartmentId, note: &str) -> Result<
 /// it carries another compartment's information.
 /// What the filters say before something becomes common (stage `promote`): a refusal stops
 /// it; a hold waits for a person to let that content through (`cpt filter pass`); a flag
-/// lets only a person promote it, not a rule.
+/// lets only a person promote it, not a rule, until it is let through the same way.
 fn screen(root: &Path, state: &Path, config: &Path, c: &CompartmentId, contents: &[(String, Vec<u8>)], by: &str) -> Result<(), crate::CptError> {
     let mut outcomes = Vec::new();
     for (path, bytes) in contents {
@@ -511,7 +511,7 @@ fn screen(root: &Path, state: &Path, config: &Path, c: &CompartmentId, contents:
             held.iter().map(|o| &o.sha256[..12]).collect::<Vec<_>>().join(" ")
         ))),
         crate::filter::Verdict::Flag if !cpt_core::actor::Actor::parse(by).speaks_for_operator() => {
-            Err(crate::CptError::refused(format!("a filter flagged it ({}): only a person promotes it, not a rule", flags.join(", "))))
+            Err(crate::CptError::refused(crate::filter::flagged(c.as_str(), &outcomes)))
         }
         crate::filter::Verdict::Flag => Ok(()),
     }

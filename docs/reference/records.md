@@ -19,8 +19,8 @@
 | `fact` | 源（source）の答え | hold・refuse なら事実を記録しない。flag は事実に印として残す |
 | `act` | 書き込みの引数と、その書き込みが拠る項目（案件の項目、作業の項目） | refuse は書かない。hold は `cpt filter pass`（人か filter の規則）で通すまで書かない。flag はすぐには書かず規則に回し、Cedar の `context.flags` に渡す |
 | `send` | 送る文面、`cpt share` で見せるファイル、引き渡しの束に入るファイル | refuse は封筒を作らない（share しない、束に入れない）。hold は `cpt filter pass`（人か filter の規則）で通してから送る（share と引き渡しも）。flag は `context.flags` へ |
-| `promote` | 全体の知識に上げるメモ、または skill の各ファイル | refuse は上げない。hold は `cpt filter pass`（人か filter の規則）で通してから上げる。flag は人だけが上げられる（規則では上げない） |
-| `kit` | キットの成果物のうち文字のファイル（UTF-8 のもの）。fetch で持ち込む木と、publish で出す木の両方 | refuse は残さない・出せない。hold は `cpt filter pass kit <sha256>` で通してからもう一度動かす。flag は人だけが運べる（規則では運ばない）。どのコンパートメントのものでもないので `kit` という名の文脈で検査し、すべてのコンパートメントに掛かるフィルタと `compartments = ["kit"]` のフィルタが効く |
+| `promote` | 全体の知識に上げるメモ、または skill の各ファイル | refuse は上げない。hold は `cpt filter pass`（人か filter の規則）で通してから上げる。flag は人だけが上げられる（規則では、[印を名指しした filter の規則](#filter-flag)か人が `cpt filter pass` で通すまで上げない） |
+| `kit` | キットの成果物のうち文字のファイル（UTF-8 のもの）。fetch で持ち込む木と、publish で出す木の両方 | refuse は残さない・出せない。hold は `cpt filter pass kit <sha256>` で通してからもう一度動かす。flag は人だけが運べる（規則では、[印を名指しした filter の規則](#filter-flag)か人が `cpt filter pass` で通すまで運ばない）。どのコンパートメントのものでもないので `kit` という名の文脈で検査し、すべてのコンパートメントに掛かるフィルタと `compartments = ["kit"]` のフィルタが効く |
 
 判定は pass < flag < hold < refuse の順に強く、いちばん強いものが効きます。**中身は書き換えません**（伏せ字にして通すことはしない）。記録に残すのは何が見つかったかの種類とハッシュだけで、見つかった秘密そのものは残しません。
 
@@ -49,6 +49,22 @@ compartments = ["company-b"]                 # 書かなければすべてのコ
 ```
 
 hold は、**人が決めるときも**先に通してからです。`cpt act deliver` や `cpt send deliver` は、人の手でも hold を越えません。止めたものは `cpt queue` に「filter」の問いとして並ぶので、そこで pass（通す）か keep（止めたまま）を答えます。規則が決めるときは、規則に尋ねる前に hold を見るので、止まっている間に鍵を回したり、日々の上限を使ったりはしません。
+
+<a id="filter-flag"></a>
+
+**規則で通す：** `filter` の規則は、見つかったものをすべて `what` に書いたときだけ通します。止めたもの（hold）は種類の名前で、印が付いただけのもの（flag）は `flag:<種類>` で書きます。止めたもの用の規則が、印まで消すことはありません。
+
+```toml
+[[rule]]
+decision = "filter"
+compartment = "company-b"
+what = ["card", "flag:injection"]   # カード番号の hold と、仕込まれた指示の印
+mode = "shadow"                     # 影モードから始める
+```
+
+- 印を通すと、その内容の印は消えます。続く知識の昇格やキットの持ち込みの規則が進められるようになり、書き込みや送信の判断の `context.flags` にも載りません。中身を見る手順がある所だけで使ってください。
+- 秘密や未検査の種類は、`flag:` を付けても書けません。`flag:*` も書けません。
+- 規則に尋ねた後で、同じ内容に別の段が新しいものを見つけていれば、通さずに断ります。
 
 組み込みの検査は、ふつうの文面を止めないように絞ってあります。
 

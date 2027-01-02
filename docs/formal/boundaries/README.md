@@ -23,6 +23,7 @@ python3 c13_session_review.py
 python3 c14_accept_what_was_shown.py
 python3 c15_accept_own_save.py
 python3 capability_use.py
+python3 filter_rule_pass.py
 uv run --no-project --with z3-solver python c8_expiry_z3.py   # Z3 を使います
 ```
 

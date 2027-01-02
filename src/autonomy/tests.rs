@@ -161,25 +161,29 @@ fn a_filter_rule_names_the_kinds_and_never_a_secret() {
         ("", "names the kinds"),
         ("what = [\"pii\", \"secret\"]\n", "never let through"),
         ("what = [\"company-secret\"]\n", "never let through"),
+        ("what = [\"flag:secret\"]\n", "never let through"),
         ("what = [\"Bad Kind\"]\n", "no kind"),
+        ("what = [\"flag:*\"]\n", "no kind"),
+        ("what = [\"?\"]\n", "no kind"),
     ] {
         write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"filter\"\n{rule}"));
         assert!(load(&d).unwrap_err().contains(why), "{rule}");
     }
-    write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"filter\"\nwhat = [\"pii\", \"card\"]\n");
+    write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"filter\"\nwhat = [\"pii\", \"card\", \"flag:injection\"]\n");
     let p = load(&d).unwrap();
     let ask = |flags: &[&str]| Ask {
         decision: "filter",
         compartment: "company-b",
         subject: "company-b:x",
         what: "pass",
-        flags: flags.iter().map(|x| x.to_string()).collect(),
+        to_name: flags.iter().map(|x| x.to_string()).collect(),
         actor: Some("program"),
         ..Default::default()
     };
     let took = |a: &Ask| matches!(consider(&state, &p, a, noon).unwrap(), Considered::Rule(_));
     assert!(took(&ask(&["card"])) && took(&ask(&["card", "pii"])));
-    assert!(!took(&ask(&["card", "injection"])), "every kind found must be named");
+    assert!(!took(&ask(&["card", "injection"])) && !took(&ask(&["flag:card"])), "every kind found must be named, as it was found");
+    assert!(took(&ask(&["card", "flag:injection"])));
     assert!(!took(&ask(&[])), "nothing found: nothing to let through");
 }
 

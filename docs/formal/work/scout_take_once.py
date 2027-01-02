@@ -25,7 +25,11 @@ turn the second put of T1 into an error rather than a second item (it holds ther
 name is the title's, not because of the lock). A label that reserves a word later:
 ../boundaries/scout_authority.py. Whether the key's role is another agent is not seen here, only
 that it is another role.
+
+`--vectors` gives whether a rule may take a reserved proposal in each of the 8 cases;
+tests/autonomy_cli.rs runs them with the cpt command and a stand-in key.
 """
+import json
 import os
 import sys
 from itertools import product
@@ -106,7 +110,21 @@ def model(reserved, named=False, independent=True, key_ok=True, old=False, tick_
     return init, actions, invariant
 
 
+def rule_takes(m):
+    """Whether any run of `m` ends with the rule taking the proposal."""
+    seen, todo = {m[0]}, [m[0]]
+    while todo:
+        for _, t in m[1](todo.pop()):
+            if t not in seen:
+                seen.add(t)
+                todo.append(t)
+    return any(s[2] == "rule" for s in seen)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--vectors"]:
+        print(json.dumps([(*case, rule_takes(model(True, *case))) for case in product((False, True), repeat=3)]))
+        sys.exit(0)
     ok = True
     print("scout: a proposal is put once, and a reserved one only by the person or a rule that names it")
     ok &= report("an ordinary proposal: T1, T3", check(*model(False)))
@@ -115,13 +133,7 @@ if __name__ == "__main__":
         m = model(True, named, independent, key_ok)
         ok &= report(f"reserved, named={named}, independent={independent}, key ok={key_ok}: T1-T4", check(*m))
         # Not vacuous: a rule takes one exactly when all three hold.
-        seen, todo = {m[0]}, [m[0]]
-        while todo:
-            for _, t in m[1](todo.pop()):
-                if t not in seen:
-                    seen.add(t)
-                    todo.append(t)
-        if any(s[2] == "rule" for s in seen):
+        if rule_takes(m):
             taken.add((named, independent, key_ok))
     ok &= taken == {(True, True, True)}
     ok &= not report("without the lock (expect: two items, or dropped after put)", check(*model(False, old=True)))

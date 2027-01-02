@@ -412,14 +412,26 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let id = cpt::CompartmentId::new(c)?;
             // The person, or for a program a filter rule naming every kind found (never a
             // secret's: `cpt::filter::rule_may_pass`).
-            let kinds = cpt::filter::waiting_kinds(&cpt::store::tree_identity(&root)?, &state, &id, sha);
-            if kinds.is_empty() && !person(env_session) {
+            let (kinds, to_name) = cpt::filter::waiting_kinds(&cpt::store::tree_identity(&root)?, &state, &id, sha);
+            if to_name.is_empty() && !person(env_session) {
                 return Err(format!("nothing held or flagged in '{c}' with sha256 {sha}").into());
             }
             let subject = format!("{c}:{sha}");
-            let a = cpt::autonomy::Ask { decision: "filter", compartment: c, subject: &subject, what: "pass", flags: kinds, ..Default::default() };
-            let (by, _) = person_or_rule("cpt filter pass", &a, env_session, &root, None)?;
-            let n = cpt::filter::pass(&root, &state, &id, sha, &by, reason)?;
+            let a = cpt::autonomy::Ask {
+                decision: "filter",
+                compartment: c,
+                subject: &subject,
+                what: "pass",
+                flags: kinds,
+                to_name: to_name.clone(),
+                ..Default::default()
+            };
+            let (by, ruled) = person_or_rule("cpt filter pass", &a, env_session, &root, None)?;
+            let n = if ruled {
+                cpt::filter::pass_by_rule(&root, &state, &id, sha, &by, reason, &to_name)?
+            } else {
+                cpt::filter::pass(&root, &state, &id, sha, &by, reason)?
+            };
             print_json("cpt.filter-pass/1", &json!({ "compartment": c, "sha256": sha, "passed": n, "by": by }));
             Ok(ExitCode::SUCCESS)
         }
