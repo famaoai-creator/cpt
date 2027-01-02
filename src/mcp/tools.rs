@@ -184,7 +184,12 @@ fn tools() -> Value {
             json!({ "id": id, "criterion": { "type": "integer", "description": "which criterion, counting from 0 as work_show lists them (an artifact criterion)" }, "note": note }),
             &["id", "criterion"]
         ),
-        tool("work_deliver", "Hand the work to the person for review. Every artifact needs current evidence.", json!({ "id": id, "note": note }), &["id"]),
+        tool(
+            "work_deliver",
+            "Hand the work to the person for review. Every artifact needs current evidence, and a work that was sent back needs a changed one.",
+            json!({ "id": id, "note": note, "unchanged": crate::work::unchanged_option() }),
+            &["id"]
+        ),
     ])
 }
 

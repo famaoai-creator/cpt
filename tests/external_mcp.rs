@@ -2268,6 +2268,45 @@ fn briefing_and_resume_follow_evidence_across_connections() {
 }
 
 #[test]
+fn resume_of_a_work_sent_back_asks_for_the_change_not_the_delivery() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    let args = json!({"id":"w1"});
+    let evidence = json!({"id":"w1","criterion":0});
+    assert!(call(&s, "work_open", json!({"goal":"Check note","artifacts":["work/notes.md"]})).0);
+    assert!(call(&s, "work_evidence", evidence.clone()).0);
+    assert!(call(&s, "work_deliver", args.clone()).0);
+    let p = cpt::work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev };
+    cpt::work::verdict(&p, "w1", cpt::work::Verdict::Rework, "cite source B", "person:test").unwrap();
+
+    let sent_back = work_reply(&s, "resume", args.clone());
+    let next = &sent_back["next_action"];
+    assert_eq!((next["kind"].as_str(), next["executable"].as_bool(), next["rework_note"].as_str()), (Some("rework"), Some(false), Some("cite source B")));
+    assert!(next.get("tool").is_none(), "{next}");
+    assert!(sent_back["summary"]["next"].as_str().unwrap().contains("change what the review asks for"), "{}", sent_back["summary"]);
+    // Delivered all the same: refused, and pointed back at the same advice.
+    let (ok, text) = call(&s, "work_deliver", json!({"id":"w1","note":"done"}));
+    assert!(!ok && text.contains("no artifact changed since") && text.contains("cite source B"), "{text}");
+    assert_eq!(refusal(&s, "work_deliver", args.clone())["recovery"]["tool"], "resume");
+    assert!(!call(&s, "work_deliver", json!({"id":"w1","unchanged":7})).0);
+
+    // Changed: the ordinary steps again.
+    t.write("dev/work/notes.md", "with source B");
+    assert_eq!(work_reply(&s, "resume", args.clone())["next_action"]["tool"], "work_evidence");
+    assert!(call(&s, "work_evidence", evidence).0);
+    assert_eq!(work_reply(&s, "resume", args.clone())["next_action"]["tool"], "work_deliver");
+    assert!(call(&s, "work_deliver", args.clone()).0);
+
+    // Nothing has to change: the reason goes to the reviewer.
+    cpt::work::verdict(&p, "w1", cpt::work::Verdict::Rework, "and source C", "person:test").unwrap();
+    assert!(call(&s, "work_deliver", json!({"id":"w1","unchanged":"source C is withdrawn"})).0);
+    let w = cpt::work::show(&p, "w1").unwrap();
+    assert!(w.notes.iter().any(|n| n.ends_with("source C is withdrawn")), "{:?}", w.notes);
+}
+
+#[test]
 fn briefing_respects_provenance_mode_hold_and_role() {
     use cpt::external::Mode;
     let t = setup_tree();

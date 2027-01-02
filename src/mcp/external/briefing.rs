@@ -391,10 +391,10 @@ impl ExternalServer {
             if !compact {
                 let mut row = summary(w);
                 row["evidence_status"] = json!(evidence_status);
-                if evidence_status == "verified" && result["next_action"]["executable"] == true {
+                let rework = result["next_action"]["kind"] == "rework";
+                if evidence_status == "verified" && (rework || result["next_action"]["executable"] == true) {
                     row["next"] = json!(w.next_action());
-                }
-                if result["next_action"]["executable"] == false {
+                } else if result["next_action"]["executable"] == false {
                     row["next"] = Value::String(String::new());
                 }
                 result["summary"] = row;
@@ -600,6 +600,12 @@ impl ExternalServer {
                         }
                         step
                     }
+                } else if w.as_sent_back() {
+                    // The evidence holds, and it is of what the reviewer sent back: the next
+                    // step is the change, which cpt cannot make or judge.
+                    json!({"kind":"rework","executable":false,
+                        "rework_note":w.rework_note.as_deref().map(|n| cpt_client::clip(n, 320)),
+                        "then":"change what the review asks for and record its evidence; if nothing has to change, deliver with unchanged = why"})
                 } else {
                     let mut step = json!({"kind":"deliver","executable":false});
                     if self.profile.allows("work_deliver") {

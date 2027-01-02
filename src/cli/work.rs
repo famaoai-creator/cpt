@@ -219,8 +219,16 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
         }
         ["deliver", id, args @ ..] => {
             // The answer is always JSON; --json is still taken, as before.
-            let args: Vec<&str> = args.iter().copied().filter(|a| *a != "--json").collect();
-            work::deliver(&p, id, &note_of(&args)?, &by)?;
+            let (mut note, mut unchanged) = ("", None);
+            let mut it = args.iter().copied().filter(|a| *a != "--json");
+            while let Some(a) = it.next() {
+                match (a, it.next()) {
+                    ("--note", Some(v)) => note = v,
+                    ("--unchanged", Some(v)) => unchanged = Some(v),
+                    _ => return Err(usage_of(&["work", "deliver"])),
+                }
+            }
+            work::deliver_or_answer(&p, id, note, unchanged, &by)?;
             print_json("cpt.work-deliver/1", &json!({"work":id,"status":"delivered"}));
         }
         ["review", id, "--auto"] => {

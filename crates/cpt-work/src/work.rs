@@ -112,6 +112,9 @@ pub struct Work<C> {
     pub status: Status,
     /// Latest evidence per criterion (index into `criteria`).
     pub evidence: BTreeMap<usize, Evidence>,
+    /// What the last rework sent back: each artifact's SHA-256 as it was delivered.
+    #[serde(skip)]
+    sent_back: BTreeMap<usize, String>,
     pub notes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<Checkpoint>,
@@ -299,6 +302,15 @@ impl<C> Work<C> {
         self.criteria.iter().enumerate().position(|(i, c)| matches!(c, Criterion::Artifact(_)) && !self.evidence.get(&i).is_some_and(|e| e.ok))
     }
 
+    /// Whether it was sent back and every artifact's evidence is still of what was sent back:
+    /// delivering it would bring the reviewer the same files. Of a work without artifacts
+    /// there is nothing to compare. Whether the files are as their evidence says is asked apart.
+    pub fn as_sent_back(&self) -> bool {
+        let artifacts = self.criteria.iter().enumerate().filter(|(_, c)| matches!(c, Criterion::Artifact(_)));
+        let same = |i: usize| self.sent_back.get(&i).is_some_and(|h| self.evidence.get(&i).and_then(|e| e.sha256.as_ref()) == Some(h));
+        self.status == Status::Open && !self.sent_back.is_empty() && artifacts.map(|(i, _)| i).all(same)
+    }
+
     pub fn next_action(&self) -> String
     where
         C: std::fmt::Display,
@@ -314,6 +326,9 @@ impl<C> Work<C> {
             Standing::Stuck => format!("cpt work show {id}: then cpt work run --compartment {c} {id} (--role to change who)"),
             Standing::Open if self.matter_ended.is_none() && self.from.is_none() => match self.pending_artifact() {
                 Some(i) => format!("cpt work evidence {id} {i} (in {c}'s folder after creating artifact {i}; see cpt work show {id})"),
+                None if self.as_sent_back() => {
+                    format!("cpt work show {id} (in {c}'s folder: it was sent back; change what the review asks for, then cpt work evidence {id} <n> and cpt work deliver {id})")
+                }
                 None if self.reworks > 0 => format!("cpt work show {id} (in {c}'s folder: refresh changed evidence, then cpt work deliver {id})"),
                 None => format!("cpt work deliver {id} (in {c}'s folder)"),
             },
@@ -372,6 +387,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                         source: l.get("source").map(|value| serde_json::from_value(value.clone())).transpose().map_err(|err| err.to_string())?,
                         status: Status::Open,
                         evidence: BTreeMap::new(),
+                        sent_back: BTreeMap::new(),
                         notes: Vec::new(),
                         checkpoint: None,
                         past_attempts: Vec::new(),
@@ -452,6 +468,10 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                         w.evidence.insert(i, e);
                     }
                     "deliver" => {
+                        // What the reviewer reads first of a delivery that answers a rework in words.
+                        if let Some(why) = l["unchanged"].as_str() {
+                            w.notes.push(format!("deliver, nothing changed since it was sent back, by {by}: {why}"));
+                        }
                         w.status = Status::Delivered;
                         w.delivery_hash = l["hash"].as_str().map(str::to_owned);
                         w.advice = None;
@@ -553,6 +573,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                                 // them: the next delivery is reviewed afresh.
                                 let criteria = &w.criteria;
                                 w.evidence.retain(|i, _| matches!(criteria.get(*i), Some(Criterion::Artifact(_))));
+                                w.sent_back = w.evidence.iter().filter_map(|(i, e)| Some((*i, e.sha256.clone()?))).collect();
                                 Status::Open
                             }
                         }
@@ -844,6 +865,32 @@ mod tests {
         rows.push(event("deliver", json!({})));
         rows.push(event("verdict", json!({"verdict":"rework"})));
         assert!(next(&rows).contains("refresh changed evidence"));
+    }
+
+    #[test]
+    fn a_work_sent_back_is_as_it_was_until_the_evidence_of_one_artifact_changes() {
+        let evidence = |i: usize, sha: &str| event("evidence", json!({"criterion":i,"result":{"ok":true,"sha256":sha,"detail":"1 bytes"}}));
+        let criteria = json!([{"kind":"artifact","spec":"a"},{"kind":"artifact","spec":"b"},{"kind":"ask","spec":"ok?"}]);
+        let mut rows = vec![event("open", json!({"seq":1,"hash":"h","criteria":criteria})), evidence(0, "a1"), evidence(1, "b1")];
+        let read = |rows: &[Value]| fold(&"b", rows.to_vec()).unwrap().remove("w1").unwrap();
+        assert!(!read(&rows).as_sent_back(), "never sent back");
+        rows.extend([event("deliver", json!({})), event("verdict", json!({"verdict":"rework","note":"cite B"}))]);
+        assert!(read(&rows).as_sent_back());
+        assert!(read(&rows).next_action().contains("change what the review asks for"), "{}", read(&rows).next_action());
+        // The same bytes recorded again are no change.
+        rows.push(evidence(0, "a1"));
+        assert!(read(&rows).as_sent_back());
+        rows.push(evidence(1, "b2"));
+        assert!(!read(&rows).as_sent_back());
+        // The next rework is compared with its own delivery.
+        rows.extend([event("deliver", json!({})), event("verdict", json!({"verdict":"rework"})), evidence(1, "b1")]);
+        assert!(!read(&rows).as_sent_back());
+        rows.push(evidence(1, "b2"));
+        assert!(read(&rows).as_sent_back());
+        rows.push(event("deliver", json!({"unchanged":"B is cited on page 2"})));
+        let w = read(&rows);
+        assert!(!w.as_sent_back(), "delivered");
+        assert!(w.notes.iter().any(|n| n.contains("nothing changed since it was sent back") && n.ends_with("B is cited on page 2")), "{:?}", w.notes);
     }
 
     #[test]

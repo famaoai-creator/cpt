@@ -1596,7 +1596,8 @@ impl Server {
             }
             "work_deliver" => {
                 let id = s("id")?;
-                work::deliver(&self.place()?, id, a["note"].as_str().unwrap_or(""), &by)?;
+                let unchanged = a.get("unchanged").filter(|v| !v.is_null()).map(|v| v.as_str().ok_or("unchanged must be text")).transpose()?;
+                work::deliver_or_answer(&self.place()?, id, a["note"].as_str().unwrap_or(""), unchanged, &by)?;
                 Ok(format!("{id} delivered; a person reviews it with: cpt work review {id}"))
             }
             _ => return Err(CptError::not_found(format!("unknown tool {name}"))),

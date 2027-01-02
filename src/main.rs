@@ -320,7 +320,8 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            inspect or share an accepted artifact and open one follow-up Work
   cpt work open ... --ref <source-id> --source-sha256 <sha256>
   cpt work checkpoint <id>  (JSON on stdin)
-  cpt work list | show <id> | evidence <id> <n> [--note <text>] | deliver <id> [--note <text>]
+  cpt work list | show <id> | evidence <id> <n> [--note <text>] | deliver <id> [--note <text>] [--unchanged <why>]
+                                           (--unchanged: sent back, and rightly the same files)
                                            (open answers cpt.work-open/1, deliver cpt.work-deliver/1)
 
 Outside sessions (sessions cannot grant themselves authority):

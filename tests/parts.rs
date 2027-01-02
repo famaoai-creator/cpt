@@ -761,6 +761,83 @@ fn a_work_takes_no_text_that_steers_a_terminal() {
     work::open(&p, "one\ntwo", vec![Criterion::Check("make\n\tmake test".into())], "agent:r1").unwrap();
 }
 
+/// The session's tools and the operator's command, each with a work of two artifacts sent back.
+#[test]
+fn a_work_sent_back_is_delivered_again_only_changed_or_with_the_reason_it_is_not() {
+    let t = Tree::new();
+    let p = t.place();
+    let s = t.mcp(Some("company-b"), "r1");
+    let tool = |note: Option<&str>, unchanged: Option<&str>| {
+        let mut a = json!({ "id": "w1", "note": note.unwrap_or_default() });
+        if let Some(why) = unchanged {
+            a["unchanged"] = json!(why);
+        }
+        tree::mcp_call(&s, "work_deliver", a)
+    };
+    let command = |note: Option<&str>, unchanged: Option<&str>| {
+        let mut c = tree::cpt();
+        c.args(["work", "deliver", "w1"]).current_dir(t.p("b"));
+        for (flag, v) in [("--note", note), ("--unchanged", unchanged)] {
+            if let Some(v) = v {
+                c.args([flag, v]);
+            }
+        }
+        let out = c.stdin(std::process::Stdio::null()).output().unwrap();
+        (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    };
+    t.w("b/a.md", "a1");
+    t.w("b/c.md", "c1");
+    let id = work::open(&p, "x", vec![Criterion::Artifact("a.md".into()), Criterion::Artifact("c.md".into())], "a").unwrap();
+    for i in 0..2 {
+        work::evidence(&p, &id, i, "", "a").unwrap();
+    }
+    type Deliver<'a> = &'a dyn Fn(Option<&str>, Option<&str>) -> (bool, String);
+    for (round, deliver) in [&tool as Deliver, &command as Deliver].into_iter().enumerate() {
+        // Before any rework there is nothing to answer.
+        if round == 0 {
+            assert!(!deliver(None, Some("as asked")).0);
+            assert!(deliver(None, None).0);
+        }
+        work::verdict(&p, &id, Verdict::Rework, "cite source B", "person:x").unwrap();
+        // The same files, recorded again or not, and whatever the note says.
+        for again in [false, true] {
+            if again {
+                work::evidence(&p, &id, 0, "", "a").unwrap();
+            }
+            let (ok, text) = deliver(Some("fixed"), None);
+            assert!(!ok && text.contains("no artifact changed since") && text.contains("cite source B"), "{text}");
+        }
+        for bad in ["", " ", "two\nlines"] {
+            assert!(!deliver(None, Some(bad)).0, "{bad:?}");
+        }
+        assert_eq!(work::show(&p, &id).unwrap().status, Status::Open);
+        // Nothing has to change, and the reviewer is told why.
+        let (ok, text) = deliver(None, Some("B is cited on page 2"));
+        assert!(ok, "{text}");
+        let w = work::show(&p, &id).unwrap();
+        assert!(w.notes.last().unwrap().ends_with("B is cited on page 2"), "{:?}", w.notes);
+        // One artifact of the two changed: a new delivery, with nothing to excuse.
+        work::verdict(&p, &id, Verdict::Rework, "", "person:x").unwrap();
+        t.w("b/c.md", &format!("c{}", round + 2));
+        assert!(deliver(None, None).1.contains("changed since its evidence"));
+        work::evidence(&p, &id, 1, "", "a").unwrap();
+        assert!(!deliver(None, Some("nothing to do")).0);
+        let (ok, text) = deliver(None, None);
+        assert!(ok, "{text}");
+    }
+    assert!(audit::verify(&t.root).is_ok());
+}
+
+#[test]
+fn a_work_of_questions_alone_is_delivered_again_as_before() {
+    let t = Tree::new();
+    let p = t.place();
+    let id = work::open(&p, "x", vec![Criterion::Ask("ok?".into())], "a").unwrap();
+    work::deliver(&p, &id, "", "a").unwrap();
+    work::verdict(&p, &id, Verdict::Rework, "look again", "person:x").unwrap();
+    work::deliver(&p, &id, "", "a").unwrap();
+}
+
 #[test]
 fn a_rework_clears_the_reviewers_answers() {
     let t = Tree::new();
@@ -773,6 +850,8 @@ fn a_rework_clears_the_reviewers_answers() {
     work::verdict(&p, &id, Verdict::Rework, "", "person:x").unwrap();
     let w = work::show(&p, &id).unwrap();
     assert!(w.evidence.contains_key(&0) && !w.evidence.contains_key(&1));
+    t.w("b/x.md", "x, shorter");
+    work::evidence(&p, &id, 0, "", "a").unwrap();
     work::deliver(&p, &id, "", "a").unwrap();
     assert!(work::verdict(&p, &id, Verdict::Accept, "", "person:x").unwrap_err().contains("criterion 1"));
 }

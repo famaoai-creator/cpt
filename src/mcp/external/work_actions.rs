@@ -89,7 +89,8 @@ impl ExternalServer {
                 self.require_action(live, "work_deliver", "write")?;
                 let id = work_id()?;
                 let mut origins = Origin::new();
-                work::deliver_checked(&Self::place(live), id, work_note()?, &Self::actor(&live.grant), |w| {
+                let unchanged = a.get("unchanged").filter(|v| !v.is_null()).map(|v| v.as_str().ok_or("unchanged must be text")).transpose()?;
+                work::deliver_checked(&Self::place(live), id, work_note()?, unchanged, &Self::actor(&live.grant), |w| {
                     origins = self.work_origins(live, name, w, None)?;
                     live.recovery.set(Recovery::CheckWork);
                     Ok(())

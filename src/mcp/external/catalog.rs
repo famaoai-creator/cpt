@@ -259,8 +259,8 @@ impl ExternalServer {
                 ),
                 tool(
                     "work_deliver",
-                    "Deliver a work item for review (only a person or rule reviews it).",
-                    json!({ "id": id, "note": note }),
+                    "Deliver a work item for review (only a person or rule reviews it). One that was sent back needs a changed artifact.",
+                    json!({ "id": id, "note": note, "unchanged": work::unchanged_option() }),
                     &["id"],
                     local_write_ann(),
                 ),

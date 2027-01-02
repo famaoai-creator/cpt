@@ -981,8 +981,13 @@ fn settle(place: &Place, id: &str, before: &[Option<String>], by: &str) -> Resul
             }
         }
     }
-    if !work::artifact_gaps(&work::show(place, id)?).is_empty() {
+    let w = work::show(place, id)?;
+    if !work::artifact_gaps(&w).is_empty() {
         return Ok("no_evidence");
+    }
+    // Someone changed the files since the rework, and the agent put them back as they were.
+    if w.as_sent_back() {
+        return Ok("unchanged");
     }
     work::deliver(place, id, "delivered by cpt after the agent's turn: its artifacts are written", by)?;
     Ok("delivered")
