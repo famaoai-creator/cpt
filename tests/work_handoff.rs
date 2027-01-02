@@ -182,10 +182,8 @@ fn an_output_redirect_after_preview_stops_before_approval() {
     assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
 }
 
-#[test]
-fn operator_template_tracks_only_the_pinned_opening() {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+fn planner() -> std::path::PathBuf {
+    use std::process::Command;
     let bin = Path::new(env!("CARGO_BIN_EXE_cpt")).with_file_name(format!("cpt-compartment-plan{}", std::env::consts::EXE_SUFFIX));
     if !bin.is_file() {
         let mut build = Command::new(env!("CARGO"));
@@ -195,6 +193,14 @@ fn operator_template_tracks_only_the_pinned_opening() {
         }
         assert!(build.status().unwrap().success());
     }
+    bin
+}
+
+#[test]
+fn operator_template_tracks_only_the_pinned_opening() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let bin = planner();
     let t = setup();
     let v = inspect(&t);
     for i in 0..129 {
@@ -356,4 +362,88 @@ fn legacy_copy_can_be_resumed_and_retracted_without_duplicate_publication() {
     assert!(!t.cpt("customer").args(CMD).output().unwrap().status.success());
     work::retract(&p, "w1", "withdraw", "person:test").unwrap();
     assert!(!legacy.exists() && !typed.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn compartment_request_rechecks_before_mutation_and_recovers_under_delegation() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let bin = planner();
+    let t = Tree::new();
+    t.labels(&[("common", ""), ("accounting", "")]);
+    tree::program(&t.base.join("bin/claude"), "#!/bin/sh\necho '2.1.0 (Claude Code)'\n");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("projects/workflow/schemas");
+    let request: Value = serde_json::from_str(include_str!("../projects/workflow/examples/request.json")).unwrap();
+    schema::validate(&dir.join("cpt.compartment-request-1.schema.json"), &request);
+    let invoke = |req: &Value, pin: Option<&str>, ok: bool| {
+        let mut cmd = Command::new(&bin);
+        tree::without_cpt_env(&mut cmd);
+        cmd.arg("--request")
+            .current_dir(&t.root)
+            .env("HOME", &t.base)
+            .env("PATH", t.base.join("bin"))
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_STATE_DIR", &t.state);
+        if let Some(hash) = pin {
+            cmd.args(["--apply", hash]);
+        }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(req.to_string().as_bytes()).unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert_eq!(o.status.success(), ok, "{o:?}");
+        if !ok {
+            assert!(o.stdout.is_empty());
+            return Value::Null;
+        }
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        schema::validate(&dir.join("cpt.compartment-decision-1.schema.json"), &v);
+        assert!(!v.to_string().contains(request["what"].as_str().unwrap()));
+        v
+    };
+    let q = invoke(&request, None, true);
+    assert_eq!(q["action"], "create", "{q}");
+    assert_eq!(q["diagnosis"]["handoffs"][0]["next"], "check_compartments");
+    let pin = Some(q["plan_sha256"].as_str().unwrap());
+    let client = t.root.join("customer-c");
+    assert!(!client.exists());
+    invoke(&request, pin, false);
+    assert!(!client.exists());
+    let rules = "owner='person:t'\n[[rule]]\ndecision='new'\ncompartment='customer-c'\nmode='live'\n";
+    fs::write(t.config.join("autonomy.toml"), rules).unwrap();
+    let mut changed = request.clone();
+    changed["run"] = true.into();
+    invoke(&changed, pin, false);
+    assert!(!client.exists());
+    // Only creation is delegated. Acceptance of the installed kit must still stop.
+    invoke(&request, pin, false);
+    assert!(client.exists());
+    assert!(!fs::read_to_string(client.join(cpt::LABEL_FILE)).unwrap().contains("recipe"));
+    let files: Value = serde_json::from_slice(&t.cpt("").args(["ext", "files"]).output().unwrap().stdout).unwrap();
+    let kit: Vec<_> = files["items"].as_array().unwrap().iter().filter_map(|i| i["file"].as_str()).filter(|n| n.starts_with("kits/report-writing/")).collect();
+    assert!(!kit.is_empty());
+    let delegated = format!(
+        "{rules}[[rule]]\ndecision='config'\nfiles={}\nmode='live'\n\
+        [[rule]]\ndecision='label'\ncompartment='customer-c'\nwhat=['widen']\nmode='live'\n\
+        [[rule]]\ndecision='define'\ncompartment='customer-c'\nmode='live'\n",
+        serde_json::json!(kit)
+    );
+    fs::write(t.config.join("autonomy.toml"), delegated).unwrap();
+    let q = invoke(&request, None, true);
+    assert_eq!(q["action"], "update");
+    assert_eq!(q["diagnosis"]["handoffs"][0]["next"], "missing");
+    invoke(&request, pin, false);
+    let work = invoke(&request, q["plan_sha256"].as_str(), true);
+    assert_eq!(work["works"][0]["work"], "w1");
+    let again = invoke(&request, None, true);
+    assert_eq!(again["action"], "reuse");
+    // A concurrent poll holds the nonblocking intake lock. Fail without
+    // claiming success, then replan and recover the original Work.
+    let poll = cpt::intake::lock(&t.state).unwrap().unwrap();
+    invoke(&request, again["plan_sha256"].as_str(), false);
+    drop(poll);
+    let fresh = invoke(&request, None, true);
+    let retry = invoke(&request, fresh["plan_sha256"].as_str(), true);
+    assert_eq!(retry["works"], work["works"]);
+    assert!(!t.root.join("accounting/inbox").exists());
 }

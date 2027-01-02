@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
-//! Operator-side planning only. Never copy documents or infer a permission from a contract.
+//! Operator diagnostics and request routing. CPT decides every mutation.
+#[path = "compartment/request.rs"]
+mod request;
 use cpt_client::{files, name, Cpt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -78,6 +80,10 @@ fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
         return Err("template exceeds 512 KiB");
     }
     let t: Template = serde_json::from_slice(bytes).map_err(|_| "invalid compartment template")?;
+    validate(t)
+}
+
+fn validate(t: Template) -> Result<Template, &'static str> {
     if t.schema != "cpt.compartment-template/1" || !(1..=16).contains(&t.compartments.len()) || t.handoffs.len() > 32 {
         return Err("expected cpt.compartment-template/1 with 1-16 compartments and at most 32 handoffs");
     }
@@ -281,6 +287,10 @@ fn inventory(cpt: &Cpt, root: &str, c: &str, folder: &str) -> Result<Value, &'st
 
 fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
     let base = read(cpt, &["guide"], "cpt.guide/1")?;
+    diagnose(t, cpt, &base)
+}
+
+fn diagnose(t: Template, cpt: &Cpt, base: &Value) -> Result<Value, &'static str> {
     let root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
     let existing = base["compartments"].as_array().ok_or("missing compartment list")?;
     let review = boundary_review(&t.compartments);
@@ -444,7 +454,7 @@ fn encode_template(template: &Value) -> Result<String, &'static str> {
 }
 
 fn main() {
-    const HELP: &str = "cpt-compartment-plan [--init] < template.json   Read-only checks for compartments, kits, agreements and tracked Work (--init prints a starter template).";
+    const HELP: &str = "cpt-compartment-plan [--init] < template.json   Read-only checks for compartments, kits, agreements and tracked Work (--init prints a starter template).\ncpt-compartment-plan --request [--apply <sha256>] < request.json   Route and plan a request. Only --apply starts work.";
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
         println!("{HELP}");
@@ -461,14 +471,27 @@ fn main() {
         }
         return;
     }
-    if !args.is_empty() || io::stdin().is_terminal() {
+    let apply = match args.as_slice() {
+        [] => None,
+        [flag] if flag == "--request" => None,
+        [flag, action, pin] if flag == "--request" && action == "--apply" && cpt_client::is_sha256(pin) => Some(pin.as_str()),
+        _ => {
+            println!("{HELP}");
+            std::process::exit(2);
+        }
+    };
+    if io::stdin().is_terminal() {
         println!("{HELP}");
         std::process::exit(2);
     }
-    let result = files::read_at_most(io::stdin().lock(), TEMPLATE_BYTES)
-        .map_err(|_| "expected at most 512 KiB")
-        .and_then(|b| parse(&b))
-        .and_then(|t| run(t, &Cpt::installed().map_err(|_| "cpt not found")?));
+    let result = files::read_at_most(io::stdin().lock(), TEMPLATE_BYTES).map_err(|_| "expected at most 512 KiB").and_then(|b| {
+        let cpt = Cpt::installed().map_err(|_| "cpt not found")?;
+        if args.is_empty() {
+            run(parse(&b)?, &cpt)
+        } else {
+            request::execute(&b, &cpt, apply)
+        }
+    });
     match result {
         Ok(v) => println!("{v}"),
         Err(e) => {

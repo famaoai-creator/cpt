@@ -2,7 +2,10 @@
 
 Code: src/mcp/external.rs kit_overview, src/kit/overview.rs row,
   projects/workflow/src/bin/cpt-compartment-plan.rs track, route and project_preview
-Property: An external kit row requires tools, egress, accepted extensions and
+  projects/workflow/src/bin/compartment/request.rs resolve and execute
+Property: Automatic reuse requires a unique classified compatible live scope.
+  A changed request or plan never reaches apply.
+  An external kit row requires tools, egress, accepted extensions and
   an adopted local recipe. A tracked status requires matching scope and a
   unique matching opening. A file check requires an unambiguous live
   agreement in the requested direction with an existing folder. Completion
@@ -50,7 +53,15 @@ def complete(scope, opening, linked, valid, accepted, evidence):
     return accepted and evidence
 
 
+def auto_reuse(active, classified, matches, unique, request_pin, plan_pin):
+    if not active or not classified or not matches:
+        return False
+    return unique and request_pin and plan_pin
+
+
 if __name__ == "__main__":
+    check(auto_reuse, lambda active, classified, matches, unique, request, plan:
+          active and matches and unique and request and plan, 6)
     check(complete, lambda scope, opening, linked, valid, accepted, evidence:
           scope and opening and linked and accepted and evidence, 6)
     check(visible, lambda t, e, a, d, local, u: t and e and a and u, 6)

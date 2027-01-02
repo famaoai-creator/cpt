@@ -315,6 +315,25 @@ sha256 = "…"                               # shasum -a 256 /opt/cpt/cpt-work-c
 
 要求は `after`（監査ログの行）だけです。答えは [cpt.work-corrections-read/1](schemas/cpt.work-corrections-read-1.schema.json) で、中身は `--corrections` と同じです。
 
+## 依頼から区画を選ぶ
+
+運用者または委任を受けたプログラムは、管理ツリーで [依頼例](examples/request.json) を使って計画できます。下の構成診断と同じバイナリを使います。通常の `cpt do` と外部 MCP の動作は変わりません。
+
+```sh
+cpt-compartment-plan --request < request.json
+# ready のときだけ、変更内容と連携先を確認してから実行
+cpt-compartment-plan --request --apply <plan_sha256> < request.json
+```
+
+[依頼](schemas/cpt.compartment-request-1.schema.json) は全体で 512 KiB までです。`what` は仕事の説明（1行、2048文字まで）です。CPT のコマンド引数に渡るため秘密を含めず、資料のパスは `file` に指定します。仕事と AI の指定には `task` と `llm` が使えます。運用者の管理下にある入力だけを使ってください。
+
+1. `template` に既存の構成雛形を入れ、区画ごとの `boundaries` を記入します。`boundary` は今回の情報の所有者・閲覧範囲・保存方針です。分類は区画を選ぶための申告で、権限や実際の保存期限を設定する効果はありません。
+2. 稼働中で、分類が1件以上あり、すべての分類が依頼と一致する区画を探します。複数なら `choose_scope` の候補から `select` を指定します。不適合な指定は `check_boundary` で止まります。
+3. 候補がなければ `create` に指定した未作成の名前を使います。省略時や名前の衝突時は `need_scope` で止まります。新設候補を含めて最大16区画です。次回以降も再利用するには、例のように新設候補にも分類を記入しておきます。区画の一覧は依頼ごとに読み直します。
+4. [結果](schemas/cpt.compartment-decision-1.schema.json) の `diagnosis` に構成と契約の確認結果、`plan` に [cpt do](../../docs/reference/start.md) の作業内容が出ます。`ready` なら `action` は新設の `create`、Kit・ラベル・定義を追加する `update`、そのまま使う `reuse` のいずれかです。適用対象は選んだ仕事1件です。既定では Work を開いて止まり、`"run":true` で AI に実行を依頼します。
+5. 同じ入力を使い、結果の最上位の `plan_sha256` を渡します。入力のバイト列、診断結果、作業計画が変わった場合は再計画してください。ハッシュは同意や権限を与えません。セッション外で `new`、`config`、`label`、`define` など必要な委任がある範囲で進みます。途中まで適用されることがあります。別の取り込みと競合した場合は処理が終わるまで待ちます。失敗時は区画と Work を確認し、必要な操作だけを委任して計画を取り直します。
+6. 連携には対象区画を端点とする `template.handoffs` を指定します。例では経理との契約が不足していても顧客内の報告作業は進められます。契約の変更やファイル共有は行いません。成果物の受理後、下の構成診断に開設ハッシュと受理条件番号を渡して引き渡しを進めます。
+
 ## 区画とキットの構成を診断する
 
 管理ツリーの中で、運用者がテンプレートを渡します。顧客ごとに情報の所有者、許可する接続先、保持期限が同じなら、複数の仕事を同じ区画に置けます。これらが異なる経理や経営は別の区画にし、必要な引き渡しだけを記述します。[顧客のみ](examples/client.json) と [顧客・経理・経営](examples/client-office.json) の例をコピーし、区画名・キット名・契約 ID を自分の環境に合わせてください。
