@@ -1365,7 +1365,7 @@ impl Server {
                 let me = self.me()?;
                 let run = self.run.as_deref().ok_or("propose_mcp_setup needs a cpt run launch")?;
                 let root = self.root()?;
-                setup_proposal::propose(&root, &self.state_dir, self.config_dir.as_deref(), me, &format!("agent:{run}"), a)
+                setup_proposal::propose(&root, &self.state_dir, self.config_dir.as_deref(), me, &work::actor(false, Some(run)), a)
             }
             "propose_autonomy" => {
                 let me = self.me()?;
@@ -1374,8 +1374,16 @@ impl Server {
                 let config = self.config_dir.as_deref().ok_or("no config folder")?;
                 let rules = s("rules")?;
                 crate::proposal::rules_scoped_to(rules, me)?;
-                let p =
-                    crate::proposal::propose_policy(&root, config, &self.state_dir, me, rules, s("why")?, &format!("agent:{run}"), crate::clock::now_unix())?;
+                let p = crate::proposal::propose_policy(
+                    &root,
+                    config,
+                    &self.state_dir,
+                    me,
+                    rules,
+                    s("why")?,
+                    &work::actor(false, Some(run)),
+                    crate::clock::now_unix(),
+                )?;
                 crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
                 Ok(format!("proposed as {}: it waits in the person's queue for apply or reject; no rule is active until then", p.id))
             }
@@ -1389,7 +1397,7 @@ impl Server {
                     me.as_str(),
                     s("text")?,
                     s("why")?,
-                    &format!("agent:{run}"),
+                    &work::actor(false, Some(run)),
                     crate::clock::now_unix(),
                 )?;
                 crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
@@ -1400,8 +1408,17 @@ impl Server {
                 let run = self.run.as_deref().ok_or("propose_definition needs a cpt run launch")?;
                 let root = self.root()?;
                 let was = a["was"].as_str().filter(|w| !w.is_empty());
-                let p = crate::proposal::propose_def(&root, &self.state_dir, me, s("text")?, was, s("why")?, &format!("agent:{run}"), crate::clock::now_unix())
-                    .map_err(|e| e.to_string())?;
+                let p = crate::proposal::propose_def(
+                    &root,
+                    &self.state_dir,
+                    me,
+                    s("text")?,
+                    was,
+                    s("why")?,
+                    &work::actor(false, Some(run)),
+                    crate::clock::now_unix(),
+                )
+                .map_err(|e| e.to_string())?;
                 crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
                 Ok(format!("proposed as {}: it waits in the person's queue for apply or reject (or a define rule); nothing changes until then", p.id))
             }
@@ -1418,7 +1435,7 @@ impl Server {
                     s("name")?,
                     s("text")?,
                     s("why")?,
-                    &format!("agent:{run}"),
+                    &work::actor(false, Some(run)),
                     crate::clock::now_unix(),
                 )?;
                 crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;

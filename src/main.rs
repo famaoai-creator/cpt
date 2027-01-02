@@ -1538,7 +1538,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             }
             if propose {
                 let payload = prepared.proposal_payload()?;
-                let proposed_by = if person(env_session.as_deref()) { cpt::work::actor(true, None) } else { "program".to_owned() };
+                let proposed_by = caller();
                 let p = cpt::proposal::propose_mcp(
                     prepared.root(),
                     &state,

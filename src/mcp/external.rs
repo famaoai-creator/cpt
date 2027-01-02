@@ -186,7 +186,7 @@ impl ExternalServer {
     }
 
     fn actor(g: &Grant) -> String {
-        format!("external:{}:{}", g.id, g.destination)
+        cpt_core::actor::Actor::External(&format!("{}:{}", g.id, g.destination)).to_string()
     }
 
     fn place(live: &Live) -> work::Place {

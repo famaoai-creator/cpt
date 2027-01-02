@@ -5,7 +5,7 @@ Single shared rule file for AI coding agents working on the `cpt` repository (An
 ## Core Design Rules
 
 - **Keep tool-specific code outside core (`src/`).** Route tool-specific implementations through extension points (adapters, WASM, seam, worker contracts). See [docs/extending.md](docs/extending.md) and [docs/core-model.md](docs/core-model.md).
-- **Keep decisions delegatable.** Human decisions should be delegatable via `autonomy.toml` rules. Do not introduce new human-only operations unless strictly required to prevent self-approval or protect OS/external trust boundaries; enforce mandatory limits with control packs or Cedar `forbid`.
+- **Keep decisions delegatable.** Decide by the authority cpt verified, not by whether the caller is a person or an AI, and never let an actor approve its own authority; read and write who acted (`by`) only with `cpt_core::actor` (`cpt_client::actor` outside core). Decisions should be delegatable via `autonomy.toml` rules. Do not introduce new human-only operations unless strictly required to prevent self-approval or protect OS/external trust boundaries; enforce mandatory limits with control packs or Cedar `forbid`.
 - **Cross the core boundary only via stable contracts.** Programs outside core (`projects/`, `kits/`, `adapters/`, external clients) may only call commands, flags, `cpt_client`, MCP tools, ABIs, and versioned JSON schemas listed in [docs/core-surface.md](docs/core-surface.md).
 - **One implementation for shared and security-critical logic.** Reuse existing helpers (`cpt::name` / `cpt_client::name` for identifier validation, `cpt_client::files::read_*_at_most` for bounded reads, `platform::locked` for file locks, `tests/support/` for test helpers).
 - **Hard invariants:**

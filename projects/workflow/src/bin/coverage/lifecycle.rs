@@ -1,6 +1,6 @@
 //! Project recorded activity onto current Work status. No goal, note, actor
 //! name, source path or content digest belongs in the report.
-use super::{digest, json, name, scan, Activity, BTreeMap, Openings, Value};
+use super::{digest, json, name, scan, Activity, Actor, BTreeMap, Openings, Value};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -41,7 +41,7 @@ impl Inbox {
         };
         let source = source.as_str().filter(|s| name::ok(s)).ok_or("invalid intake source")?;
         let hash = digest(hash).ok_or("invalid intake digest")?;
-        let person = e["by"].as_str().filter(|s| !s.is_empty()).ok_or("missing intake actor")?.starts_with("person:");
+        let person = Actor::parse(e["by"].as_str().filter(|s| !s.is_empty()).ok_or("missing intake actor")?).speaks_for_operator();
         let key = (source.to_owned(), hash.to_owned());
         if put {
             let path = e["path"].as_str().ok_or("missing intake path")?;

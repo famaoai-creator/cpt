@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Compare an independent list of obligations with one compartment's Work events.
-use cpt_client::{name, Cpt};
+use cpt_client::{actor::Actor, name, Cpt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,7 +102,7 @@ fn scan(
         }
         let id = e["work"].as_str().filter(|s| name::id_ok(s)).ok_or("invalid Work ID")?;
         let event = e["event"].as_str().ok_or("missing Work event")?;
-        let person = e["by"].as_str().filter(|s| !s.is_empty()).ok_or("missing Work actor")?.starts_with("person:");
+        let person = Actor::parse(e["by"].as_str().filter(|s| !s.is_empty()).ok_or("missing Work actor")?).speaks_for_operator();
         let opening = inventory.get_mut(id).ok_or("Work inventory changed or incomplete, retry the report")?;
         if event == "open" {
             let Some(hash) = opening.take() else { continue };

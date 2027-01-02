@@ -3,6 +3,7 @@
 use super::zone::parse_hours;
 use super::*;
 use crate::audit;
+use cpt_core::actor::Actor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -409,14 +410,18 @@ impl Policy {
 /// (no one wrote it; the person may replace or forbid it).
 /// The rule a [`decided_by`] name is of (`policy:<rule> (...)`), if it is a rule's.
 pub fn rule_of(by: &str) -> Option<&str> {
-    by.strip_prefix("policy:").and_then(|x| x.split(' ').next()).filter(|x| !x.is_empty())
+    match Actor::parse(by) {
+        Actor::Rule(id) => Some(id),
+        _ => None,
+    }
 }
 
 pub fn decided_by(rule: &str, owner: Option<&str>) -> String {
+    let by = Actor::Rule(rule);
     if builtin_rules().iter().any(|(id, _)| *id == rule) {
-        format!("policy:{rule} ({BUILTIN})")
+        format!("{by} ({BUILTIN})")
     } else {
-        format!("policy:{rule} (owner {})", owner.unwrap_or_default())
+        format!("{by} (owner {})", owner.unwrap_or_default())
     }
 }
 

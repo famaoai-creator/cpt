@@ -1,6 +1,7 @@
 //! `cpt process`, `cpt matter`, `cpt judgment`, `cpt filter`, `cpt kit`, `cpt act` and `cpt fact`, and their ticks.
 
 use crate::*;
+use cpt_core::actor::Actor;
 
 /// `--name value` flags and plain words of a command's arguments.
 pub(crate) fn flags_of<'a>(args: &[&'a str], allowed: &[&str], what: &str) -> Result<(Vec<&'a str>, std::collections::BTreeMap<String, String>), CptError> {
@@ -214,7 +215,7 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
         ["abandon", r, rest @ ..] => {
             let (_, flags) = flags_of(rest, &["reason"], "cpt matter abandon")?;
             let (c, id) = matter_ref(r, &root)?;
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let by = caller();
             cpt::matter::abandon(&root, &state, &c.id, &id, flags.get("reason").map(String::as_str).unwrap_or(""), &by)?;
             print_json("cpt.matter-abandon/1", &json!({ "matter": r, "by": by }));
             Ok(ExitCode::SUCCESS)
@@ -316,7 +317,7 @@ pub(crate) fn acts_tick_in(
                 let act = format!("{}/{}", e.compartment, e.id);
                 let waits = match goes.then(|| cpt::act::refuse_in(root, config, state, &e.compartment, &e.id, &no, cpt::clock::now_unix(), scan)) {
                     Some(Ok(())) => {
-                        out.push(json!({ "act": act, "by": format!("policy:{}", no.rule), "key": no.key, "outcome": cpt::act::REFUSED }));
+                        out.push(json!({ "act": act, "by": Actor::Rule(&no.rule).to_string(), "key": no.key, "outcome": cpt::act::REFUSED }));
                         continue;
                     }
                     Some(Err(why)) => format!("{person_decides}; its refusal was not recorded: {}", why.message),
@@ -435,7 +436,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let (_, flags) = flags_of(rest, &["as"], "cpt kit fork")?;
             let _lock = cpt::ext::config_lock(&state_folder()?)?;
             let root = root_of(None, cwd).ok();
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let by = caller();
             let v = cpt::kit::fork(root.as_deref(), &config, name, file, flags.get("as").map(String::as_str), &by)?;
             print_json("cpt.kit-fork/1", &v);
             Ok(ExitCode::SUCCESS)
@@ -541,7 +542,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let root = root_of(None, cwd)?;
             let state = state_folder()?;
             let accepted = files_accepted(Some(&root), &config, &state, env_session)?;
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let by = caller();
             let v = cpt::kit::index::fetch(&root, &config, &state, index, &spec, &by, &accepted)?;
             print_json("cpt.kit-fetch/1", &v);
             Ok(ExitCode::SUCCESS)
@@ -554,7 +555,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         ["install", dir] => {
             let _lock = cpt::ext::config_lock(&state_folder()?)?;
             let root = root_of(None, cwd).ok();
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let by = caller();
             let v = cpt::kit::install(root.as_deref(), &config, Path::new(dir), &by)?;
             print_json("cpt.kit-install/1", &v);
             Ok(ExitCode::SUCCESS)
@@ -613,7 +614,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 };
                 person_or_rule(&what, &a, session.as_deref(), &root_in, None).ok().map(|(by, rule)| (by, widens.is_some() || !rule))
             };
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let by = caller();
             let propose_by = proposer(env_session);
             let v = cpt::kit::adopt(&root, &config, &state, name, &compartment, label_write, &propose_by, &by, cpt::clock::now_unix())?;
             print_json("cpt.kit-adopt/1", &v);
@@ -624,7 +625,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         [action @ ("detach" | "reattach"), name] => {
             let root = root_of(None, cwd)?;
             let _lock = cpt::ext::config_lock(&state_folder()?)?;
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let by = caller();
             let v = cpt::kit::relocate(&root, &config, name, *action == "detach", &by)?;
             print_json("cpt.kit-placement/1", &v);
             Ok(ExitCode::SUCCESS)
@@ -662,8 +663,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         }
         Ok(match ext {
             _ if at_terminal => cpt::work::actor(true, None),
-            Some(ext) => format!("program:{ext}"),
-            None => "program".to_owned(),
+            ext => Actor::Program(ext.map(String::as_str)).to_string(),
         })
     };
     match args {
@@ -834,7 +834,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         }
         ["withdraw", r] => {
             let (c, id) = split(r)?;
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let by = caller();
             cpt::act::withdraw(&root, &state, &c, &id, &by, cpt::clock::now_unix())?;
             print_json("cpt.act-withdraw/1", &json!({ "act": r, "by": by }));
             Ok(ExitCode::SUCCESS)
@@ -915,7 +915,7 @@ pub(crate) fn flows_tick_in(
             return Err(why);
         }
         let (word, note) = q.split_reply(&m.text);
-        let by = format!("person:{}@{via}", m.user);
+        let by = Actor::Channel { user: &m.user, via: &via }.to_string();
         match cpt::queue::answer(root, state, config, qid, word, note, &by, &via, now) {
             Ok(v) => {
                 reply(&format!("cpt: {qid} — done ({})", if word.is_empty() { "answered" } else { word }));

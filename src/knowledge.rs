@@ -510,7 +510,7 @@ fn screen(root: &Path, state: &Path, config: &Path, c: &CompartmentId, contents:
             c,
             held.iter().map(|o| &o.sha256[..12]).collect::<Vec<_>>().join(" ")
         ))),
-        crate::filter::Verdict::Flag if !by.starts_with("person:") => {
+        crate::filter::Verdict::Flag if !cpt_core::actor::Actor::parse(by).speaks_for_operator() => {
             Err(crate::CptError::refused(format!("a filter flagged it ({}): only a person promotes it, not a rule", flags.join(", "))))
         }
         crate::filter::Verdict::Flag => Ok(()),

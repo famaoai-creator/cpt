@@ -196,7 +196,7 @@ fn ladder_of(shown: &Value, digest: &Value, queue: &[Value], held: &[String]) ->
     for q in queue.iter().filter(|q| q["state"] != "open" && q["kind"] == "decide") {
         // Closed without a word: what it asked about changed, nobody decided it.
         let (by, word) = (q["answer"]["by"].as_str().unwrap_or_default(), q["answer"]["word"].as_str().unwrap_or_default());
-        if by.is_empty() || word.is_empty() || by.starts_with("policy:") {
+        if by.is_empty() || word.is_empty() || matches!(cpt_client::actor::Actor::parse(by), cpt_client::actor::Actor::Rule(_)) {
             continue;
         }
         // One question, two rules: accepting a work and sending it back.

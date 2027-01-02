@@ -23,7 +23,7 @@ pub fn propose_def(
     if !root.join(crate::ROOT_FILE).is_file() {
         return Err(format!("{} is not a managed tree: a proposed definition is audited there", root.display()).into());
     }
-    if let Some(run) = by.strip_prefix("agent:") {
+    if let cpt_core::actor::Actor::Session(Some(run)) = cpt_core::actor::Actor::parse(by) {
         if run.is_empty() {
             return Err("a session needs a cpt run launch to propose a definition".into());
         }

@@ -222,7 +222,7 @@ pub struct Correct {
 }
 
 fn is_person(by: &str) -> bool {
-    by.starts_with("person:")
+    cpt_core::actor::Actor::parse(by).speaks_for_operator()
 }
 
 fn via_ok(pol: &Policy, via: Option<&str>) -> Result<Option<String>, String> {

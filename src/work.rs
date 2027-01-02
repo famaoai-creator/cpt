@@ -18,6 +18,7 @@ pub mod transfer;
 use crate::audit;
 use crate::label::CompartmentId;
 use crate::locate::{locate, Location};
+use cpt_core::actor::Actor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -31,9 +32,8 @@ pub type Work = cpt_work::work::Work<CompartmentId>;
 /// Who acts: a person at a terminal, or an agent (named by its run).
 pub fn actor(person: bool, run: Option<&str>) -> String {
     match (person, run) {
-        (true, _) => format!("person:{}", cpt_client::env::operator_name()),
-        (false, Some(r)) => format!("agent:{r}"),
-        (false, None) => "agent".into(),
+        (true, _) => Actor::Operator(&cpt_client::env::operator_name()).to_string(),
+        (false, run) => Actor::Session(run).to_string(),
     }
 }
 
@@ -208,7 +208,7 @@ fn open_record(
     // the same files, which would leave the person two reviews of one thing.
     if let Some((w, path)) = works
         .values()
-        .filter(|_| by.starts_with("agent:") || by.starts_with("external:"))
+        .filter(|_| matches!(Actor::parse(by), Actor::Session(Some(_)) | Actor::External(_)))
         .filter(|w| matches!(w.status, Status::Open | Status::Delivered))
         .find_map(|w| {
             checked.iter().find_map(|c| match c {

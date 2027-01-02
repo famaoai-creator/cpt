@@ -13,7 +13,6 @@ checked: 2027-01-01
 
 | 項目 | いまの状態と次にすること | 出典 |
 |---|---|---|
-| 「人だけ」をなくし、アクターの権限で決める | 計画の案まで。統一した型はまだ無く、`person` の判定が中核の各所に残る。残す範囲、振込の承認、監査ログの表記は決めた。責任者を「枠を引き受けた者」とし、枠の中を事後の報告にするかを決めてから、型の統一（許す範囲は変えない）に進む | [計画](notes/actor-unification-plan.md) |
 | キットの検査で秘密の値と照合する | フィルタの段 `kit` は秘密の形だけを見る。全コンパートメントの秘密の値との照合に広げるかを、鍵の設計とあわせて決める | [変更](../changes/kit-publish.md) |
 | git の索引への公開 | `cpt-kit-index-git` は publish を断る。認証の設計が要る | [変更](../changes/kit-publish.md) |
 | 工程の再ピンを規則に任せるか | 進行中の案件の振る舞いが変わるので、`label` の判断に乗せるか別の判断にするかを決める | [記録](notes/kit-sharing-concept.md) の6 |
@@ -30,6 +29,10 @@ checked: 2027-01-01
 
 | 項目 | いまの状態と次にすること | 出典 |
 |---|---|---|
+| 「人だけ」の指定を、名指しした規則に任せる | 判定者の名前の読み書きは一つの型にまとめた。次は規則の枠（下の行）で、その後に、選択の質問、本人指定の質問、Scout の予約語、フィルタの印を順に任せる | [計画](notes/actor-unification-plan.md)、[決定](decisions/decide-by-authority-not-by-person.md) |
+| 責任者までたどる表示と、枠の中でしたことのまとめた報告 | 枠の受け入れの記録はある。判断から規則、枠、責任者までを読む口と、枠ごとの報告を足す | [決定](decisions/responsible-is-who-accepted-the-frame.md) |
+| 枠の中で広げた設定の延長を任せる | 今は、切れたものをもう一度足す案を人に聞く。使われたかを調べる方法を決めてから、規則に任せる | [決定](decisions/widening-renewed-by-use.md) |
+| 秘密で止まった内容を、AI が除いて作り直す | 今は止めて人を待つ。作った側に、値を出さずに手がかりを返す口を足す | [決定](decisions/secret-found-is-remade-without-it.md) |
 | 枠をラベルの外へ広げる | ラベルの枠と、案への印まである。委任の規則、金額と回数、期限の長さにも、変更後の全体に対する上限を書けるようにする。規則を任せる前に要る | [記録](notes/settings-steward-concept.md)、[決定](decisions/frame-written-as-a-label.md) |
 | 枠の中で任せる設定の変更を、実際の案件で確かめて広げる | 狭めるだけの案と、足すだけの案（期限付き）は、規則を live にすれば自動で適用する。自動で狭めた変更を人がどれだけ戻すか、鍵の AI がどれだけ正しく止めるかを見る。その後、役割や件数を広げる案、規則を有効にすることも枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md)、[決定](decisions/narrowing-applied-by-rule.md)、[決定](decisions/widening-applied-for-a-time.md)、[決定](decisions/taken-away-stays-away.md) |
 | 人への質問と取り込みの運用を測る | 合成した案件でしか試していない。同種の実案件で、初稿までの時間、人の回答回数、差し戻し、期限超過を比べる。 | [note](notes/actor-delegation-concept.md) |

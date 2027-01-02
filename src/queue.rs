@@ -17,6 +17,7 @@
 use crate::channel;
 use crate::label::CompartmentId;
 use crate::work::{self, Status as WorkStatus, Verdict};
+use cpt_core::actor::Actor;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -526,7 +527,7 @@ pub fn put_decides(
 /// kept and decides nothing: the reason is what the asker is told.
 #[allow(clippy::too_many_arguments)]
 fn record_decision(root: &Path, config: &Path, q: &Question, d: &Decides, text: &str, by: &str, via: &str, now: i64) -> Result<String, String> {
-    if via != "terminal" || !by.starts_with("person:") {
+    if via != "terminal" || !Actor::parse(by).speaks_for_operator() {
         return Err(format!("only the person decides it, at the terminal; this answer came from {by} via {via}"));
     }
     let (now_d, _) = decides(root, &q.compartment, &format!("{}/{}", d.case, d.issue))?;
@@ -586,11 +587,12 @@ pub fn at_terminal(q: &Question) -> Value {
 /// Classify the recorded route, never the reply text or a claimed identity.
 /// Display only. This is not evidence of a grant or of a person's identity.
 pub fn answer_source(a: &Answer) -> &'static str {
-    if a.by.starts_with("policy:") && a.via.starts_with("rule:") {
+    let by = Actor::parse(&a.by);
+    if matches!(by, Actor::Rule(_)) && a.via.starts_with("rule:") {
         "agent"
-    } else if a.by.starts_with("person:") && a.via == "terminal" {
+    } else if by.speaks_for_operator() && a.via == "terminal" {
         "operator"
-    } else if a.by.starts_with("person:") && a.via.contains('/') {
+    } else if by.speaks_for_operator() && a.via.contains('/') {
         "channel"
     } else if a.via.starts_with("ext:") {
         "extension"

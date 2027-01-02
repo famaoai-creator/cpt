@@ -1,6 +1,7 @@
 //! Who decides: a person, or a rule of `autonomy.toml` (with its keys), and the answers rules give.
 
 use crate::*;
+use cpt_core::actor::Actor;
 
 /// Close the queue's question about `subject`, which the person decided here as `word`. What
 /// was decided is done already: a queue that cannot be written is said, and is no failure
@@ -60,7 +61,7 @@ pub(crate) fn record_start(
         subject: &subject,
         what: "record",
         scheduled: Some((c.start_unix, c.end_unix)),
-        rule_accepted: !c.accepted_by.starts_with("person:"),
+        rule_accepted: !Actor::parse(&c.accepted_by).speaks_for_operator(),
         ..Default::default()
     };
     let config = config_folder()?;
@@ -214,7 +215,7 @@ pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::age
         subject: &subject,
         what: "record",
         scheduled: Some((c.start_unix, c.end_unix)),
-        rule_accepted: !c.accepted_by.starts_with("person:"),
+        rule_accepted: !Actor::parse(&c.accepted_by).speaks_for_operator(),
         actor: Some("program"),
         ..Default::default()
     };
@@ -471,7 +472,7 @@ pub(crate) fn turn_keys(
             root,
             &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "key", "decision": a.decision, "subject": a.subject,
                      "rule": r.rule, "role": role, "word": word, "run": j.run, "verdict_run": verdict_run, "error": j.error,
-                     "by": format!("policy:{}", r.rule) }),
+                     "by": Actor::Rule(&r.rule).to_string() }),
         )?;
         if word != "ok" {
             // No verdict is not a refusal, and the person is told which it was.
@@ -646,7 +647,7 @@ pub(crate) fn answer_by_rules_in(
                 &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "key", "decision": "answer", "subject": q.id,
                          "compartment": q.compartment, "question_created": q.created, "attempt_index": index, "turns": runs.len(),
                          "rule": ready.rule, "role": role, "word": word, "run": h.run, "verdict_run": verdict_run, "error": error,
-                         "by": format!("policy:{}", ready.rule) }),
+                         "by": Actor::Rule(&ready.rule).to_string() }),
             )?;
             if word == "answer" {
                 answered = Some((role.clone(), body));
