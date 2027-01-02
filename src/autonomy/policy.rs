@@ -56,8 +56,8 @@ pub struct Rule {
     /// two roles). release needs one at least.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
-    /// label (`what = ["frame-widen"]`): the compartment whose roles `keys` are. Not the one
-    /// whose label changes: who looks at a change of its settings does not work on its files.
+    /// label (`what = ["frame-widen"]`), rule: the compartment whose roles `keys` are. Not the one
+    /// whose settings change: who looks at a change of them does not work on its files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys_in: Option<String>,
     /// share: only to these compartments (empty: any the core allows).
@@ -74,6 +74,7 @@ pub struct Rule {
     pub delete_data: bool,
     /// new: only a compartment given an until (see `crate::expiry`) at most this many days ahead.
     /// label: how many days what the rule adds to a label stays (see `crate::frame::lent`).
+    /// rule: how many days the rules it puts in effect decide (their `until`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_max_days: Option<u32>,
     /// new: only a compartment given at most this many days of grace.
@@ -122,6 +123,11 @@ pub struct Rule {
     /// secret's). An operation of [`OPT_IN`] is taken only by a rule that names it here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub what: Vec<String>,
+    /// The moment (RFC 3339) from which the rule is over: it decides nothing from then on, and
+    /// `cpt autonomy tick` puts it back in the shadow. Written by cpt into a rule another rule
+    /// put in effect (`crate::proposal::apply_rules`), or by the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// A built-in rule: only asks about this (`Ask::what`). Never written by the person.
     #[serde(skip)]
     pub only: Option<&'static str>,
@@ -132,6 +138,11 @@ impl Rule {
     pub fn record_window(&self) -> (i64, i64, i64) {
         let m = |x: Option<u32>, d: u32| i64::from(x.unwrap_or(d)) * 60;
         (m(self.lead_minutes, 0), m(self.grace_minutes, 5), m(self.overrun_minutes, 0))
+    }
+
+    /// Whether its time is over at unix second `now`. One that cannot be read is over.
+    pub fn over(&self, now: i64) -> bool {
+        self.until.as_deref().is_some_and(|u| crate::clock::parse(u).is_none_or(|t| t <= now))
     }
 }
 

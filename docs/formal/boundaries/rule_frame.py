@@ -8,16 +8,16 @@ Result: holds in every state. Each variant (each rule held alone; a frame counte
   accepted; a frame that is gone counted as the one before it was; the rule written without
   judging again; the person's own rules left out) has a counterexample
 
-Today nothing is taken on the verdict: it marks a proposal, and the person applies it. The
-program here takes rules on it, because that is what the frame is for; the model is the ground
-for that step, not a description of the code as it runs.
+The program here takes rules on the verdict, as a live rule about rules does
+(src/proposal/granted.rs): for how long, and what its keys and the person say, is
+rule_frame_for_a_time.py's.
 
 State: (what the live rules decide a day: those AI added, and the person's own; the frame's file, the accepted frame, the rule read, what went wrong). A frame is the most a
 day; None: no file. A rule is its `daily` (1 or 2). Fields other than `daily` are compared one
 by one by `past`, whose table the unit tests hold: this model is of what adds up, and of when.
 
-Limits: a rule the person took away may come back while the frame holds it. That has to be
-asked before rules are added on the verdict (for labels: frame_taken_away.py).
+Limits: a rule the person took away may come back while the frame holds it. That is asked
+apart (rule_frame_taken.py).
 """
 import os
 import sys

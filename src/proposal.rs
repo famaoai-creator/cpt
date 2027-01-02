@@ -9,8 +9,8 @@
 //! * It names the version it was written against: if the label or the policy changed since,
 //!   it is not applied. A label's that only adds or takes away entries is written again by
 //!   cpt, as a new proposal of the same change ([`renew`]).
-//! * Only a person applies it: an answer by a rule (`policy:…`), an agent or a program is
-//!   refused.
+//! * Only a person applies it: an answer by an agent or a program is refused, and so is a
+//!   rule's (`policy:…`), but for what the person's frame lets one apply ([`frame`], [`granted`]).
 //!
 //! Proposals live in `<state>/proposals.json`, outside the tree: sessions cannot read or write
 //! them there.
@@ -44,6 +44,7 @@
 //! extension grant is.
 mod def;
 mod frame;
+mod granted;
 mod label;
 mod mcp_setup;
 mod record;
@@ -60,6 +61,7 @@ use std::path::Path;
 use def::def_relative;
 pub use def::propose_def;
 pub use frame::{apply_widening, narrow_by_rule, propose_frame, widen_subject, widen_task, widenings};
+pub use granted::{additions, apply_rules, rules_task, settle_rules};
 pub use label::{keys_asked, propose_label, renew, replaces};
 pub use mcp_setup::propose_mcp;
 use record::{audited, proposal_event};
@@ -208,7 +210,7 @@ fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptErr
 
 use cpt_services::proposal::shown_in_full;
 pub use cpt_services::proposal::{changes, MAX_SHOWN};
-pub use rules::{remove_rule, rule_text, rules_fit, save_shadow, set_rule_mode, write_rule, Saved, MAX_SAVED, MAX_SHADOW_RULES};
+pub use rules::{compared_as as rules_subject, remove_rule, rule_text, rules_fit, save_shadow, set_rule_mode, write_rule, Saved, MAX_SAVED, MAX_SHADOW_RULES};
 
 /// Add a proposal; reuse only a waiting proposal for the same audited version.
 #[allow(clippy::too_many_arguments)]
@@ -641,7 +643,11 @@ pub fn title(root: &Path, config: &Path, state: &Path, p: &Proposal) -> String {
     } else {
         format!("{head} — it NAMES PROGRAMS OR PATHS NOT ABSOLUTE (cpt does not check where they lead): {}", loose.join(", "))
     };
-    let refused = before.as_deref().filter(|_| p.what == What::Label).map(|b| frame::refused(state, p, b)).unwrap_or_default();
+    let refused = match p.what {
+        What::Label => before.as_deref().map(|b| frame::refused(state, p, b)).unwrap_or_default(),
+        What::Policy => granted::refused(state, p),
+        _ => String::new(),
+    };
     format!("{head} — proposed by {}: {}\n{}{refused}", p.by, p.why, lines.join("\n"))
 }
 
@@ -787,10 +793,13 @@ pub(crate) fn decide_until(
         if p.state != State::Proposed {
             return Err(format!("{id} is already {:?}", p.state).to_lowercase());
         }
-        if rule && (!matches!(p.what, What::Def | What::Label) || word != "apply") {
-            return Err(format!("{id} is the person's to {word}: a rule applies only a proposed definition, or a label inside its frame"));
+        let by_frame = rule && p.what == What::Policy && until.is_some();
+        if rule && !(by_frame || matches!(p.what, What::Def | What::Label)) || rule && word != "apply" {
+            return Err(format!(
+                "{id} is the person's to {word}: a rule applies only a proposed definition, or a label or, for a time, rules inside their frame"
+            ));
         }
-        if until.is_some() && (p.what != What::Label || word != "apply") {
+        if until.is_some() && (!by_frame && p.what != What::Label || word != "apply") {
             return Err(format!("{id}: only a proposed label that is applied is given for days"));
         }
         let widens = rule && p.what == What::Label && frame::may_by_rule(root, config, state, &p, &crate::label::text_of(root, &p.compartment)?, until)?;
@@ -833,6 +842,7 @@ pub(crate) fn decide_until(
                     let v = crate::label::set(root, &p.compartment, &p.text, Some(&p.base_sha256), known, by, may_widen, term)?;
                     json!({ "proposal": id, "label": v })
                 }
+                What::Policy if by_frame => granted::put(root, config, state, &p, by, until.ok_or("no time is given")?)?,
                 What::Policy => {
                     let (before, after, _) = policy_with(config, &p.text)?;
                     if sha(&before) != p.base_sha256 {

@@ -1,4 +1,4 @@
-//! What was turned down of a label's widening, and that it stays so.
+//! What was turned down of a label's widening, or of proposed rules, and that it stays so.
 //!
 //! The person rejected a proposal, or a key a rule asked of it did not say OK: what it added is
 //! the person's to give from then on, in whatever proposal it comes again, for whatever reason,
@@ -6,6 +6,8 @@
 //! there is no second record to agree with them. It is over once the person applies a
 //! proposal that adds it, after that.
 use super::{locked, Proposal, State, What};
+use crate::autonomy::Rule;
+use crate::frame::rules::taken::{holds as holds_rule, overlap as overlap_rules};
 use crate::label::{Given, Label};
 use cpt_core::actor::Actor;
 use cpt_services::act::KeyNo;
@@ -37,17 +39,41 @@ fn by_person(x: &Proposal) -> bool {
 /// The proposals that were turned down and add some of `given`, which `p` adds, and that the
 /// person did not give since. `p` itself is one of them once a key said no to it.
 pub(super) fn of<'a>(items: &'a [Proposal], p: &Proposal, given: &[Given]) -> Vec<&'a Proposal> {
-    let ours = |x: &&Proposal| x.what == What::Label && x.tree == p.tree && x.compartment == p.compartment;
+    let ours = |x: &Proposal| x.what == What::Label && x.tree == p.tree && x.compartment == p.compartment;
+    standing(items, p, given, ours, adds, |x, g| x.change.as_ref().is_some_and(|m| m.add.contains(g)))
+}
+
+/// [`of`], for proposed rules: one turned down stands against a rule that some request may be
+/// for both of. The policy is one for every tree, and so is what was said of it.
+pub(super) fn of_rules<'a>(items: &'a [Proposal], p: &Proposal, rules: &[Rule]) -> Vec<&'a Proposal> {
+    let of = |x: &Proposal| super::rules_of(&x.text);
+    let same = |x: &Rule, r: &Rule| x.compartment == r.compartment || x.compartment == "*";
+    // One that cannot be read says nothing of what it was for, and counts.
+    let adds = |x: &Proposal, r: &Rule| of(x).map_or(true, |all| all.iter().any(|x| same(x, r) && overlap_rules(x, r)));
+    let gives = |x: &Proposal, r: &Rule| of(x).is_ok_and(|all| all.iter().any(|x| same(x, r) && holds_rule(x, r)));
+    standing(items, p, rules, |x| x.what == What::Policy, adds, gives)
+}
+
+/// The proposals among those that are `ours` that were turned down and add (`adds`) some of
+/// `given`, where the person applied none after that which gives it (`gives`).
+fn standing<'a, G>(
+    items: &'a [Proposal],
+    p: &Proposal,
+    given: &[G],
+    ours: impl Fn(&Proposal) -> bool,
+    adds: impl Fn(&Proposal, &G) -> bool,
+    gives: impl Fn(&Proposal, &G) -> bool,
+) -> Vec<&'a Proposal> {
     let no = |x: &Proposal| match x.state {
         State::Rejected => true,
         State::Applied if by_person(x) => false,
-        _ => x.key_no.is_some() || (x.keys_asked && x.id != p.id),
+        _ => x.key_no.is_some() || (x.keys_asked && (x.id != p.id || x.tree != p.tree)),
     };
-    let gave = |x: &&Proposal, g: &Given| x.state == State::Applied && by_person(x) && x.change.as_ref().is_some_and(|m| m.add.contains(g));
-    let since = |g: &Given| items.iter().filter(ours).filter(|x| gave(x, g)).map(|x| x.turn).max();
-    let given: Vec<(&Given, Option<u64>)> = given.iter().map(|g| (g, since(g))).collect();
+    let gave = |x: &&Proposal, g: &G| x.state == State::Applied && by_person(x) && gives(x, g);
+    let since = |g: &G| items.iter().filter(|x| ours(x)).filter(|x| gave(x, g)).map(|x| x.turn).max();
+    let given: Vec<(&G, Option<u64>)> = given.iter().map(|g| (g, since(g))).collect();
     let stands = |x: &&Proposal| given.iter().any(|(g, since)| adds(x, g) && since.is_none_or(|t| x.turn >= t));
-    items.iter().filter(ours).filter(|x| no(x)).filter(stands).collect()
+    items.iter().filter(|x| ours(x)).filter(|x| no(x)).filter(stands).collect()
 }
 
 /// The place of a word said now on one of `items`.
@@ -70,10 +96,9 @@ pub(super) fn key_said(root: &Path, state: &Path, id: &str, f: impl FnOnce(&mut 
     })
 }
 
-/// For the question: who turned down what `p` adds, and the words of the key that did last,
-/// marked as an AI's. Empty: nobody did.
-pub(super) fn said(items: &[Proposal], p: &Proposal, given: &[Given]) -> String {
-    let all = of(items, p, given);
+/// For the question: who turned down what `p` adds (`all`: [`of`]), and the words of the key
+/// that did last, marked as an AI's. Empty: nobody did.
+pub(super) fn said(all: &[&Proposal], p: &Proposal) -> String {
     let mut out = String::new();
     if let Some(x) = all.iter().filter(|x| x.state == State::Rejected).max_by_key(|x| x.turn) {
         out.push_str(&format!("\nYou rejected this, or a part of it, before ({}): no rule applies it, you decide.", x.id));

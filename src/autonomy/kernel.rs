@@ -156,6 +156,9 @@ pub fn decide(p: &Policy, a: &Ask, facts: &Facts, now: i64) -> Result<Considered
             }
         }
     }
+    if mode == Mode::Live && e.rule.over(now) {
+        (mode, why) = (Mode::Shadow, over(e));
+    }
     if mode == Mode::Live {
         if let Some(why_short) = e.rule.key_record.and_then(|r| r.short(crate::judgment::records_in(&facts.judgment, &e.rule.keys, a.compartment, a.decision)))
         {
@@ -184,6 +187,11 @@ pub fn decide(p: &Policy, a: &Ask, facts: &Facts, now: i64) -> Result<Considered
         scopes,
         agreed_min: e.shadow_agreed_min,
     }))
+}
+
+/// Why rule `e` decides nothing any more, once its time is over ([`Rule::over`]).
+pub(super) fn over(e: &Effective) -> String {
+    format!("rule {} was for a time, and it is over (until {})", e.id, e.rule.until.as_deref().unwrap_or_default())
 }
 
 /// record: why rule `e` does not start an event whose calendar entry a rule accepted (it

@@ -35,7 +35,7 @@ NAMED = [
     ("external", "remove-skill"),
     ("external", "uninstall"),
     ("external", "save-shadow"),  # rules written into the policy
-    ("rule", "frame-add"),  # what a rule would say of new rules
+    ("rule", "frame-add"),  # new rules in effect with nobody asked, for a time
     ("answer", "choice"),  # the operator's choice made for them
     ("answer", "reserved"),  # an answer kept for the operator
     ("dispatch", "scout:reserved"),  # work about rights, rules or checks

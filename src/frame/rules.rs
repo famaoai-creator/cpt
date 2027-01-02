@@ -60,6 +60,9 @@ fn parse(id: &str, text: &str) -> Result<Vec<Rule>, String> {
         if r.decision == crate::autonomy::RULE {
             return Err("a rule that decides about rules is the person's, in no frame".into());
         }
+        if r.until.is_some() {
+            return Err("a frame has no until: how long rules inside it stay is the rule's that puts them in effect (until_max_days)".into());
+        }
         if let Some(h) = &r.hours {
             crate::autonomy::narrower_hours(h, h)?;
         }
@@ -93,6 +96,13 @@ pub fn judge(config: &Path, state: &Path, id: &str, policy: &Policy, written: &[
         Ok(Some(what)) => Verdict::Taken(what),
         Err(why) => Verdict::Unusable(why),
     }
+}
+
+/// Which of the rules of `written` that decide for a time in compartment `id`, over or not, is
+/// for some of what `proposed` is for. To have more of the same after it is the person's: one
+/// rule put in effect before the other ends would otherwise go on for good.
+pub fn for_a_time(written: &[Rule], id: &str, proposed: &[Rule]) -> Option<String> {
+    taken::live(written, id).find(|w| w.until.is_some() && proposed.iter().any(|p| taken::overlap(w, p))).map(rule_id)
 }
 
 /// What is left of a rule of the frame, each rule counted against one that holds it.
@@ -178,6 +188,7 @@ fn past(f: &Rule, r: &Rule) -> Option<&'static str> {
         rule_accepted,
         adhoc_minutes,
         what,
+        until: _, // It only ends the rule sooner.
         only,
     } = r;
     // A list that names nothing takes anything.

@@ -86,7 +86,7 @@ python3 <config>/kits/settings-steward/bin/settings-steward.py --frame /absolute
 
 枠を決めたうえで、`autonomy.toml` に [`frame-narrow` の live の規則](../../docs/reference/autonomy.md#frame-narrow)を書くと、設定係が出した狭めるだけの案を cpt がその場で適用し、人の列に知らせます。`proposed[].applied` が true です。`tally.applied` には数えますが、`frames`（人の答え）には数えません。
 
-[`frame-widen` の live の規則](../../docs/reference/autonomy.md#frame-widen)を書くと、枠の中で `allow` か `devices` に足すだけの案を、次の `cpt autonomy tick` が別の AI に確かめさせ、期限付きで適用します。設定係の次の実行が `tally.applied` に数えます。確かめる AI は、設定係とは別のコンパートメントに置きます。それ以外の広げる案は人を待ちます。
+[`frame-widen` の live の規則](../../docs/reference/autonomy.md#frame-widen)を書くと、枠の中で `allow` か `devices` に足すだけの案を、次の `cpt autonomy tick` が別の AI に確かめさせ、期限付きで適用します。設定係の次の実行が `tally.applied` に数えます。確かめる AI は、設定係とは別のコンパートメントに置きます。それ以外のラベルを広げる案は人を待ちます。
 
 ## 検証
 

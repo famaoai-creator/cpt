@@ -137,3 +137,74 @@ fn which_questions_a_rule_answers_is_as_the_model_says() {
     }
     same(wrong, rows.len());
 }
+
+/// Whether a live rule about rules is asked of proposed rules, and may put them in effect once it
+/// answered: every frame, proposer, rule there already and word said of the same before.
+#[test]
+fn which_proposed_rules_a_rule_puts_in_effect_is_as_the_model_says() {
+    type Row = (String, String, String, String, String, String, bool, bool);
+    let rows: Vec<Row> = vectors("boundaries/rule_frame_for_a_time.py");
+    assert_eq!(rows.len(), 960);
+    let a = cpt::CompartmentId::new("a").unwrap();
+    let act = |tools: &str, daily: u32, more: &str| format!("[[rule]]\ndecision = \"act\"\ncompartment = \"a\"\ntools = [{tools}]\ndaily = {daily}\n{more}");
+    let live = "mode = \"live\"\n";
+    let (ahead, past) = (format!("{live}until = \"2099-01-01\"\n"), format!("{live}until = \"2020-01-01\"\n"));
+    let now = cpt::clock::now_unix();
+    let one = |row: &Row| -> Option<String> {
+        let (frame, by, mode, there, said, rule, asked, put) = row;
+        let t = tree::Tree::new();
+        let (root, config, state) = (&t.root, &t.config, &t.state);
+        t.labels(&[("a", "")]);
+        let about = if rule == "shadow" { "shadow" } else { "live" };
+        let base = format!(
+            "owner = \"t\"\n[[rule]]\ndecision = \"rule\"\ncompartment = \"a\"\nwhat = [\"frame-add\"]\nmode = \"{about}\"\nkeys = [\"k\"]\nkeys_in = \"b\"\nuntil_max_days = 7\n"
+        );
+        let policy = |more: &str| tree::write(config, "autonomy.toml", &format!("{base}{more}"));
+        policy(if said == "taken away" { act("\"post\"", 3, live) } else { String::new() }.as_str());
+        if frame != "none" {
+            let daily = if frame == "holds less" { 1 } else { 10 };
+            tree::write(config, &cpt::frame::rules::relative("a"), &act("\"post\", \"read\"", daily, live));
+            if frame != "not accepted" {
+                cpt::ext::accept(Some(root), config, state, "person:t").unwrap();
+            }
+        }
+        policy(&match there.as_str() {
+            "nothing" => String::new(),
+            "for a time" => act("\"post\"", 4, &ahead),
+            "for a time and over" => act("\"post\"", 4, &past),
+            "for a time, for something else" => act("\"read\"", 4, &ahead),
+            "in the shadow" => act("\"post\"", 4, ""),
+            other => panic!("{other}"),
+        });
+        let propose = |daily: u32, mode: &str, by: &str| {
+            let rules = act("\"post\"", daily, &format!("mode = \"{mode}\"\n"));
+            cpt::proposal::propose_policy(root, config, state, &a, &rules, "x", by, now).unwrap()
+        };
+        match said.as_str() {
+            "rejected" => drop(cpt::proposal::decide(root, state, config, &propose(2, "live", "program").id, "reject", "person:t", &|_| true).unwrap()),
+            "a key said no" => {
+                let no = cpt::act::KeyNo { key: "k".into(), rule: "r".into(), text: "no".into() };
+                cpt::proposal::key_no(root, state, &propose(2, "live", "program").id, &no).unwrap();
+            }
+            _ => {}
+        }
+        if rule == "held" {
+            autonomy::hold(root, state, "decision:rule", "look first", "person:t").unwrap();
+        }
+        let p = propose(3, mode, by);
+        let (loaded, subject) = (autonomy::load(config).unwrap(), cpt::proposal::rules_subject(&p.id));
+        let ask =
+            autonomy::Ask { decision: "rule", compartment: "a", subject: &subject, what: autonomy::FRAME_ADD, actor: Some("program"), ..Default::default() };
+        let takes = matches!(autonomy::consider(state, &loaded, &ask, now).unwrap(), Considered::Rule(r) if r.mode == autonomy::Mode::Live);
+        let did = (
+            takes && cpt::proposal::additions(root, config, state).unwrap().iter().any(|x| x.id == p.id),
+            cpt::proposal::apply_rules(root, config, state, &p, RULE, now + 86_400, now).is_ok(),
+        );
+        (did != (*asked, *put)).then(|| format!("{row:?}: cpt {did:?}"))
+    };
+    let wrong = std::thread::scope(|s| {
+        let parts: Vec<_> = rows.chunks(rows.len().div_ceil(4)).map(|part| s.spawn(|| part.iter().filter_map(&one).collect::<Vec<_>>())).collect();
+        parts.into_iter().flat_map(|p| p.join().unwrap()).collect()
+    });
+    same(wrong, rows.len());
+}
