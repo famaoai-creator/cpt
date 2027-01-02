@@ -46,7 +46,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "description": "The check: config, state, extensions, loops, loop-watch, tree, labels, audit, index, intake, backups; or caller, audit, index when cpt cannot tell whether an agent session calls."
+            "description": "The check: config, state, extensions, policy, loops, loop-watch, tree, labels, audit, index, intake, backups; or caller, audit, index when cpt cannot tell whether an agent session calls."
           },
           "ok": {
             "type": "boolean"

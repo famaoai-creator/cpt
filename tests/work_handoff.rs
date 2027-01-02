@@ -410,7 +410,7 @@ fn compartment_request_rechecks_before_mutation_and_recovers_under_delegation() 
     invoke(&request, pin, false);
     assert!(!client.exists());
     let rules = "owner='person:t'\n[[rule]]\ndecision='new'\ncompartment='customer-c'\nmode='live'\n";
-    fs::write(t.config.join("autonomy.toml"), rules).unwrap();
+    tree::policy(&t.config, &t.state, rules);
     let mut changed = request.clone();
     changed["run"] = true.into();
     invoke(&changed, pin, false);
@@ -428,7 +428,7 @@ fn compartment_request_rechecks_before_mutation_and_recovers_under_delegation() 
         [[rule]]\ndecision='define'\ncompartment='customer-c'\nmode='live'\n",
         serde_json::json!(kit)
     );
-    fs::write(t.config.join("autonomy.toml"), delegated).unwrap();
+    tree::policy(&t.config, &t.state, &delegated);
     let q = invoke(&request, None, true);
     assert_eq!(q["action"], "update");
     assert_eq!(q["diagnosis"]["handoffs"][0]["next"], "missing");

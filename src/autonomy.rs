@@ -210,6 +210,7 @@ pub const BUILTIN: &str = "cpt (built-in)";
 /// The first word of an agent's answer, past markdown (`**OK.**`): ok, concerns, or none.
 pub use cpt_work::work::word_of;
 
+pub mod accepted;
 mod cedar_text;
 mod decide;
 mod holds;

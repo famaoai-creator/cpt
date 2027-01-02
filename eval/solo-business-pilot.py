@@ -296,6 +296,7 @@ def year(w, report, only_start, real):
     if real:  # the kit's example rules, live; the plan and the contract's review are the person's to read
         rules = (OFFICE / "examples/autonomy-rules.toml").read_text(encoding="utf-8").replace('"shadow"', '"live"').replace("自分の名前", "Example Owner")
         (w.config / "autonomy.toml").write_text(rules, encoding="utf-8")
+        w.person("autonomy", "accept")
     w.person("ext", "accept")
     status = [w.json("kit", "status", k.name, "--compartment", "studio") for k in (OFFICE, PLAN, CONTRACT)]
     check("the three kits are ready after the README's steps", all(s["all_adopted"] and not s.get("missing_required") for s in status), status)

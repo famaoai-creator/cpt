@@ -563,7 +563,7 @@ fn a_program_gives_more_rounds_only_by_a_live_rule_that_names_them() {
     let t = tree(LABEL);
     spent(&t, &Fake::new(true));
     let rounds = || t.cpt("company-b").args(["work", "rounds", "w1", "--more", "1", "--reason", "small points are left"]).output().unwrap();
-    let policy = |rule: &str| fs::write(t.config.join("autonomy.toml"), format!("owner = \"P\"\n[[rule]]\ndecision = \"rework\"\n{rule}")).unwrap();
+    let policy = |rule: &str| tree::policy(&t.config, &t.state, &format!("owner = \"P\"\n[[rule]]\ndecision = \"rework\"\n{rule}"));
     // By default no rule gives any.
     let o = rounds();
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("rule"), "{o:?}");

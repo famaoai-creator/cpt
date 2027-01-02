@@ -16,7 +16,7 @@ cpt-ops init-snippets --root /abs/path/to/tree --cpt /abs/path/to/cpt
 出力された 3 つのスニペットを配置します:
 
 1. `<config>/ext/ops.toml` を作成し、端末で `cpt ext accept` を実行（コンソールフォーム `projects/ops/console.form.json` と `cpt-ops check-settings` による事前検証にも対応）。
-2. `<config>/autonomy.toml` に Outer Loop 用の規則（`schedule`, `config (files = ["loops.toml"])`, `dispatch`, `unhold (what = ["loop:*"])`, `new`）を追加。
+2. `<config>/autonomy.toml` に Outer Loop 用の規則（`schedule`, `config (files = ["loops.toml"])`, `dispatch`, `unhold (what = ["loop:*"])`, `new`）を追加し、端末で `cpt autonomy accept` を実行。
 3. （任意）`<config>/loops.toml` に `[loop.ops-outer]`（`--settings <abs-cpt> tick --live --json`）を追加し、`cpt loop schedule ops-outer install` で 5 分おきに回す。
 
 ## 使い方

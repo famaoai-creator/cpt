@@ -3763,7 +3763,7 @@ fn a_program_installs_skills_and_takes_entries_out_only_by_a_rule_that_names_it(
         let out = p.cmd(args).env_remove("CPT_CONSOLE_GRANT").output().unwrap();
         (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    let policy = |rules: &str| fs::write(p.t.config.join("autonomy.toml"), format!("owner = \"P\"\n{rules}")).unwrap();
+    let policy = |rules: &str| tree::policy(&p.t.config, &p.t.state, &format!("owner = \"P\"\n{rules}"));
     let rule = |c: &str, what: &str| format!("[[rule]]\ndecision = \"external\"\ncompartment = \"{c}\"\nwhat = [\"{what}\"]\nmode = \"live\"\n");
     let skill = p.home.join(".gemini/config/skills/cpt/SKILL.md");
     let install = ["mcp", "install-skill", "agy"];

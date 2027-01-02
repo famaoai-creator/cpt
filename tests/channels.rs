@@ -163,7 +163,7 @@ impl T {
         fs::write(p, text).unwrap();
     }
     fn policy(&self, text: &str) {
-        self.w(&self.config.join("autonomy.toml"), &format!("owner = \"P\"\n{text}"));
+        tree::policy(&self.config, &self.state, &format!("owner = \"P\"\n{text}"));
     }
     fn cpt(&self, dir: &str, args: &[&str]) -> (bool, String, String) {
         let out = tree::cpt()

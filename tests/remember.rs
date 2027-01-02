@@ -72,7 +72,7 @@ impl T {
     }
 
     fn policy(&self, rules: &str) {
-        fs::write(self.config.join("autonomy.toml"), format!("owner = \"P\"\n{rules}")).unwrap();
+        tree::policy(&self.config, &self.state, &format!("owner = \"P\"\n{rules}"));
     }
 
     /// A launch of company-b's session.

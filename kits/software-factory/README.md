@@ -707,7 +707,7 @@ Step by step, for an installation that runs version 1:
    `"project" = "reversible"` to `effects` (keep `"cargo_test"` while a label pins version 1).
 3. **Rules** (`autonomy.toml`): add the rule the kit now requests,
    `tools = ["workspace", "test", "checks", "project", "review_notes"]` (keep the old one
-   while a label pins version 1).
+   while a label pins version 1), then run `cpt autonomy accept`.
 4. **The kit's files.** `cpt kit install` does not overwrite a program or a declaration that
    differs, so move the installed ones aside first:
    `<config>/kits/software-factory/bin/dev-mcp.py` and `<config>/processes/develop.toml`.

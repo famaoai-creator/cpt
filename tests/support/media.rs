@@ -64,7 +64,7 @@ impl T {
         fs::write(p, text).unwrap();
     }
     pub fn policy(&self, text: &str) {
-        self.w(&self.config.join("autonomy.toml"), &format!("owner = \"P\"\n{text}\n[breaker]\nfailures = 2\n"));
+        tree::policy(&self.config, &self.state, &format!("owner = \"P\"\n{text}\n[breaker]\nfailures = 2\n"));
     }
     /// A meeting the calendar of `c` scheduled `start`..`end` seconds from now, accepted by the
     /// person onto the agenda. Its event id.

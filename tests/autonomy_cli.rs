@@ -88,7 +88,7 @@ impl T {
         fs::write(p, text).unwrap();
     }
     fn policy(&self, rules: &str) {
-        self.w(&self.config.join("autonomy.toml"), &format!("owner = \"P\"\n{rules}"));
+        support::policy(&self.config, &self.state, &format!("owner = \"P\"\n{rules}"));
     }
     fn cpt_in(&self, dir: &str, args: &[&str], session: Option<&str>) -> (bool, String, String) {
         let mut cmd = support::cpt();
@@ -271,11 +271,11 @@ fn a_tick_without_rules_does_nothing() {
 #[test]
 fn a_rule_written_in_cedar_lets_a_program_add_only_the_compartment_it_names() {
     let t = T::new();
-    t.policy("");
     t.w(
         &t.config.join("autonomy.cedar"),
         "@id(\"add-d\") @mode(\"live\")\npermit (principal, action == Cpt::Action::\"new\", resource == Cpt::Compartment::\"company-d\");\n",
     );
+    t.policy("");
     let (ok, _, err) = t.cpt(&["new", "company-e"]);
     assert!(!ok && err.contains("no rule delegates it"), "{err}");
     let (ok, _, err) = t.cpt(&["new", "company-d"]);
@@ -1792,4 +1792,162 @@ fn a_run_can_get_a_delegated_reply_and_a_human_followup_on_the_original_question
         }
     }
     assert_eq!(answers(&server("company-c")), json!([]));
+}
+
+/// What another program does to the rules: it writes their file, and nothing tells cpt.
+fn outside(t: &T, text: &str) {
+    t.w(&t.config.join("autonomy.toml"), text);
+}
+
+/// The one rule of `cpt autonomy show` that decides `decision`.
+fn shown(t: &T, decision: &str) -> serde_json::Value {
+    let (ok, out, err) = t.cpt(&["autonomy", "show"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    v["policy"]["rules"].as_array().unwrap().iter().find(|r| r["decision"] == decision).unwrap_or_else(|| panic!("{decision}: {v}")).clone()
+}
+
+#[test]
+fn a_rule_a_program_writes_into_the_file_lifts_no_hold_until_the_person_accepts_it() {
+    let t = T::new();
+    // The first hold puts the rules on record as they are: here, none.
+    let hold = |scope: &str| assert!(t.cpt(&["hold", scope, "--reason", "look first"]).0);
+    hold("compartment:company-b");
+    let text = "owner = \"P\"\n[[rule]]\ndecision = \"unhold\"\ncompartment = \"company-b\"\nmode = \"live\"\n";
+    outside(&t, text);
+    let (ok, _, err) = t.cpt(&["unhold", "compartment:company-b"]);
+    assert!(!ok && err.contains("changed outside cpt") && err.contains("cpt autonomy changes"), "{err}");
+    assert!(cpt::autonomy::held(&t.state, &["compartment:company-b".into()]).unwrap().is_some());
+    // It is said where one looks, and logged once.
+    assert!(shown(&t, "unhold")["shadowed_by"].as_str().unwrap().contains("not as you accepted it"));
+    let status = |t: &T| {
+        let (_, out, _) = t.cpt(&["status", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        v["items"].as_array().unwrap().iter().find(|i| i["name"] == "policy").unwrap().clone()
+    };
+    assert_eq!((status(&t)["ok"].as_bool(), status(&t)["next"].as_str()), (Some(false), Some("cpt autonomy changes")));
+    assert!(!t.cpt(&["unhold", "compartment:company-b"]).0);
+    let outside_rows = || t.log().iter().filter(|l| l["event"] == "policy-changed-outside").count();
+    assert_eq!(outside_rows(), 1);
+    // What changed, by rule; a program accepts nothing, whatever it says it was shown.
+    let (ok, out, err) = t.cpt(&["autonomy", "changes"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}{err}"));
+    assert!(ok && v["accepted"] == false, "{v}");
+    assert_eq!((v["rules_added"].as_array().unwrap().len(), v["items"][1]["path"][0].as_str()), (1, Some("rule")), "{v}");
+    let fingerprint = v["fingerprint"].as_str().unwrap().to_owned();
+    for args in [vec!["autonomy", "accept"], vec!["autonomy", "accept", "--shown", &fingerprint]] {
+        let (ok, _, err) = t.cpt(&args);
+        assert!(!ok && err.contains("is for a person at a terminal"), "{err}");
+    }
+    // The person accepts what was shown, and nothing that came after it.
+    let accept = |shown: &str| cpt::autonomy::accepted::accept(Some(&t.root), &t.config, &t.state, Some(shown), "person:me");
+    outside(&t, &format!("{text}[[rule]]\ndecision = \"new\"\nmode = \"live\"\n"));
+    assert!(accept(&fingerprint).unwrap_err().message.contains("changed after it was shown"));
+    outside(&t, text);
+    assert!(accept(&fingerprint).unwrap().accepted);
+    let (ok, _, err) = t.cpt(&["unhold", "compartment:company-b"]);
+    assert!(ok, "{err}");
+    assert_eq!(status(&t)["ok"], true);
+    assert!(shown(&t, "unhold")["shadowed_by"].is_null());
+}
+
+/// Every way the file can let more through: none of them is in force, though the rule that
+/// would decide is one the person accepted.
+#[test]
+fn what_widens_the_rules_without_a_new_one_waits_too_and_what_narrows_them_does_not() {
+    let t = T::new();
+    t.w(&t.config.join("controls/calm.toml"), "live = false\n");
+    let live = "[[rule]]\ndecision = \"new\"\nmode = \"live\"\ndaily = 1\n";
+    let shadow = "[[rule]]\ndecision = \"new\"\nmode = \"shadow\"\n";
+    let made = |name: &str| t.cpt(&["new", name]);
+    let mut n = 0;
+    for (accepted, now) in [
+        // The rule asked first is gone, or comes second.
+        (format!("owner = \"P\"\n{shadow}{live}"), format!("owner = \"P\"\n{live}")),
+        (format!("owner = \"P\"\n{shadow}{live}"), format!("owner = \"P\"\n{live}{shadow}")),
+        // The pack that kept it in the shadow is off the list.
+        (format!("owner = \"P\"\npacks = [\"calm\"]\n{live}"), format!("owner = \"P\"\n{live}")),
+        // Another clock moves the hours and the day `daily` counts; another name answers for it.
+        (format!("owner = \"P\"\n{live}"), format!("owner = \"P\"\ntz = \"+14:00\"\n{live}")),
+        (format!("owner = \"P\"\n{live}"), format!("owner = \"Q\"\n{live}")),
+        // Said anew it has another id, with no count and no hold: also when it says less.
+        (format!("owner = \"P\"\n{live}"), format!("owner = \"P\"\n{}", live.replace("daily = 1", "daily = 50"))),
+        (format!("owner = \"P\"\n{live}"), format!("owner = \"P\"\n{live}sample = 1.0\n")),
+    ] {
+        support::policy(&t.config, &t.state, &accepted);
+        outside(&t, &now);
+        n += 1;
+        let (ok, _, err) = made(&format!("company-x{n}"));
+        assert!(!ok && err.contains("changed outside cpt"), "{now}: {err}");
+    }
+    // A comment changes no answer.
+    support::policy(&t.config, &t.state, &format!("owner = \"P\"\n{live}"));
+    outside(&t, &format!("# mine\nowner = \"P\"\n{live}"));
+    assert!(made("company-d").0);
+    // Taken away by hand, a rule is out of force at once.
+    outside(&t, "owner = \"P\"\n");
+    let (ok, _, err) = made("company-e");
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+}
+
+/// The first decision after an update: nothing stops, and it is said.
+#[test]
+fn a_policy_from_before_the_record_goes_on_and_is_said_to_be_taken_as_it_is() {
+    let t = T::new();
+    outside(&t, "owner = \"P\"\n[[rule]]\ndecision = \"new\"\nmode = \"live\"\n");
+    let accepted = t.state.join("autonomy/accepted.json");
+    assert!(shown(&t, "new")["shadowed_by"].is_null());
+    assert!(!accepted.exists(), "looking records nothing");
+    let (ok, _, err) = t.cpt(&["new", "company-d"]);
+    assert!(ok && err.contains("taken as they are now"), "{err}");
+    assert!(t.log().iter().any(|l| l["event"] == "policy-accepted" && l["by"] == "first use"));
+    let (ok, _, err) = t.cpt(&["new", "company-e"]);
+    assert!(ok && !err.contains("taken as they are now"), "said once: {err}");
+    let (_, out, _) = t.cpt(&["status", "--json"]);
+    assert!(out.contains("you have not accepted them yourself yet"), "{out}");
+    // A record that cannot be read lets nothing through.
+    fs::write(&accepted, "{").unwrap();
+    let (ok, _, err) = t.cpt(&["new", "company-f"]);
+    assert!(!ok && err.contains("accepted.json"), "{err}");
+}
+
+#[test]
+fn a_rule_cpt_writes_is_in_force_unless_someone_elses_change_is_in_the_file() {
+    let t = T::new();
+    let by = "person:me";
+    let allow = |compartment: &str| {
+        let mut rule = cpt::remember::base_for("unhold", compartment);
+        rule.mode = cpt::autonomy::Mode::Live;
+        cpt::proposal::write_rule(&t.root, &t.config, &t.state, &rule, by).unwrap()
+    };
+    let lifted = |c: &str| {
+        assert!(t.cpt(&["hold", &format!("compartment:{c}"), "--reason", "x"]).0);
+        t.cpt(&["unhold", &format!("compartment:{c}")]).0
+    };
+    t.policy("");
+    let id = allow("company-b")["rule"].as_str().unwrap().to_owned();
+    assert!(lifted("company-b"));
+    // A program's rule is in the file when the person writes one of their own.
+    let text = fs::read_to_string(t.config.join("autonomy.toml")).unwrap();
+    outside(&t, &format!("{text}\n[[rule]]\ndecision = \"new\"\nmode = \"live\"\n"));
+    let v = allow("company-c");
+    assert!(v["kept_in_shadow_by"].as_str().unwrap().contains("changed outside cpt"), "{v}");
+    assert!(!lifted("company-c") && !t.cpt(&["new", "company-d"]).0, "neither is accepted");
+    assert!(lifted("company-b"), "what was accepted goes on");
+    // Taking a rule away counts at once all the same.
+    cpt::proposal::remove_rule(&t.root, &t.config, &t.state, &id, by).unwrap();
+    assert!(!lifted("company-b"));
+}
+
+#[test]
+fn a_looser_breaker_from_outside_still_trips_at_the_accepted_limit() {
+    let t = T::new();
+    let rule = "[[rule]]\ndecision = \"new\"\nmode = \"live\"\nsample = 1.0\n";
+    support::policy(&t.config, &t.state, &format!("owner = \"P\"\n{rule}"));
+    assert!(t.cpt(&["new", "company-d"]).0);
+    outside(&t, &format!("owner = \"P\"\n{rule}[breaker]\ndisagreements = 100\n"));
+    let policy = cpt::autonomy::load(&t.config).unwrap();
+    let n = cpt::autonomy::samples(&t.state).unwrap()[0].n;
+    let held = cpt::autonomy::check(&t.root, &t.state, &policy, n, false, "no", "person:me").unwrap();
+    assert!(held.is_some_and(|s| s.starts_with("rule:")));
 }

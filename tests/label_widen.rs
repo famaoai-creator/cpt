@@ -54,7 +54,7 @@ impl T {
 
     fn rule(&self, more: &str) {
         let text = format!("owner = \"t\"\n[[rule]]\ndecision = \"label\"\ncompartment = \"company-a\"\nwhat = [\"frame-widen\"]\nmode = \"live\"\n{more}");
-        tree::w(&self.t.config.join("autonomy.toml"), &text);
+        tree::policy(&self.t.config, &self.t.state, &text);
     }
 
     fn cpt(&self, person: bool, args: &[&str], input: Option<Value>) -> (bool, Value, String) {

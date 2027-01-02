@@ -362,6 +362,10 @@ pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let root = root_of(None, &cwd)?;
             let state = state_folder()?;
             let set = cpt::autonomy::hold(&root, &state, scope, &reason, &caller())?;
+            // The rules as they are at the hold: one added later to lift it is a change that shows.
+            if let Err(e) = config_folder().and_then(|config| Ok(cpt::autonomy::accepted::standing(Some(&root), &config, &state)?)) {
+                cpt::diag::warn("policy", format!("held; how the rules stand is not on record: {e}"));
+            }
             // --stop: the sessions running in its scope stop too.
             let mut stopped = Vec::new();
             if stop {

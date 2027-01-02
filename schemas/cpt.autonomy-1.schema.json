@@ -24,6 +24,42 @@
       "type": "boolean",
       "description": "whether the file is there (cpt autonomy init writes it only when it is not)"
     },
+    "accepted": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "How the policy stands against the one the person accepted. Where accepted is false, a live rule that is not in force says so in shadowed_by.",
+      "required": [
+        "accepted",
+        "sha256"
+      ],
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "accepted_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "null: nothing is recorded yet; the policy is taken as it is when cpt first uses it."
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "policy": {
       "type": "object",
       "additionalProperties": true,

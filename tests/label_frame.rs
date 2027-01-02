@@ -315,7 +315,7 @@ fn ruled(more: &str) -> T {
 
 fn rule(t: &T, more: &str) {
     let text = format!("owner = \"t\"\n[[rule]]\ndecision = \"label\"\ncompartment = \"company-a\"\nwhat = [\"frame-narrow\"]\nmode = \"live\"\n{more}");
-    tree::w(&t.t.config.join("autonomy.toml"), &text);
+    tree::policy(&t.t.config, &t.t.state, &text);
 }
 
 impl T {

@@ -726,11 +726,7 @@ fn a_work_of_a_matter_that_ended_goes_to_no_agent_on_its_own_and_the_list_says_w
     // m1 is abandoned (a program may); m2 ends along a person's edge (here a move rule's).
     let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "not ours"], None);
     assert!(ok, "{all}");
-    fs::write(
-        t.config.join("autonomy.toml"),
-        "owner = \"P\"\n[[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\nwhat = [\"dropped\"]\nmode = \"live\"\n",
-    )
-    .unwrap();
+    tree::policy(&t.config, &t.state, "owner = \"P\"\n[[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\nwhat = [\"dropped\"]\nmode = \"live\"\n");
     let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m2", "--to", "dropped"], None);
     assert!(ok, "{all}");
     assert_eq!((t.matter("m1")["status"].as_str(), t.matter("m2")["status"].as_str()), (Some("abandoned"), Some("done")));
@@ -929,11 +925,11 @@ fn a_move_rule_takes_a_persons_edge_only_to_the_states_it_names() {
     t.issue("4");
     t.tick();
     let policy = |what: &str| {
-        fs::write(
-            t.config.join("autonomy.toml"),
-            format!("owner = \"P\"\n[[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\nwhat = [{what}]\nmode = \"live\"\n"),
+        tree::policy(
+            &t.config,
+            &t.state,
+            &format!("owner = \"P\"\n[[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\nwhat = [{what}]\nmode = \"live\"\n"),
         )
-        .unwrap()
     };
     policy("\"done\"");
     let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m1", "--to", "dropped"], None);

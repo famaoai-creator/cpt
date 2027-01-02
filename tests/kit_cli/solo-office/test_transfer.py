@@ -55,6 +55,7 @@ class Transfer(unittest.TestCase):
     def rule(self, live):
         (self.w.config / "autonomy.toml").write_text(RULE if live else 'owner = "fixture"\n')
         self.w.person("ext", "accept")
+        self.w.person("autonomy", "accept")
 
     def bills(self, *slips):
         ledger = lib.Ledger(str(self.w.books))

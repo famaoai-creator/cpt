@@ -863,7 +863,7 @@ fn decide(
 
 /// Use the same restrictions for instructions and for the actual reply.
 pub fn answers_here(root: &Path, state: &Path, config: &Path, policy: &crate::autonomy::Policy, q: &Question, name: &str) -> bool {
-    policy.answers_via(&format!("{}/{name}", q.compartment), q)
+    crate::autonomy::accepted::answers_via(state, policy, &format!("{}/{name}", q.compartment), q)
         && (q.kind != Kind::Answer || !q.requires_choice() || crate::dialog::accepted_question(root, state, config, q).is_some())
 }
 

@@ -177,12 +177,12 @@ fn a_rule_naming_the_kit_upgrades_it_but_a_bare_update_rule_does_not() {
     assert!(!ok && err.contains("cpt ext accept"), "{err}");
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     // A bare update rule: update is opt-in, so it delegates nothing.
-    tree::write(&t.config, "autonomy.toml", "owner = \"P\"\n[[rule]]\ndecision = \"update\"\nmode = \"live\"\n");
+    tree::policy(&t.config, &t.state, "owner = \"P\"\n[[rule]]\ndecision = \"update\"\nmode = \"live\"\n");
     let (ok, _, err) = program(&t, &["kit", "upgrade", "meeting-minutes"]);
     assert!(!ok, "a bare update rule must not delegate a kit's upgrade: {err}");
 
     // Naming the kit, the rule decides.
-    tree::write(&t.config, "autonomy.toml", "owner = \"P\"\n[[rule]]\ndecision = \"update\"\nmode = \"live\"\nwhat = [\"meeting-minutes\"]\n");
+    tree::policy(&t.config, &t.state, "owner = \"P\"\n[[rule]]\ndecision = \"update\"\nmode = \"live\"\nwhat = [\"meeting-minutes\"]\n");
     let (ok, v, err) = program(&t, &["kit", "upgrade", "meeting-minutes"]);
     assert!(ok, "{err} {v}");
     assert_eq!(v["to"], 2, "{v}");

@@ -32,12 +32,17 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             }
             let owner = owner.ok_or("--owner names the person who answers for the rules")?;
             let _lock = cpt::ext::config_lock(&state)?;
+            let root = find_root(cwd);
+            let accepting = cpt::autonomy::accepted::writing(root.as_deref(), &config, &state, &cpt::proposal::policy_now(&config)?)?;
             let v = cpt::templates::install(&config, name, owner, tz, replace, cpt::clock::now_unix())?;
-            if let Some(root) = find_root(cwd) {
+            let by = cpt::work::actor(true, None);
+            let sha256 = v["written"][0]["sha256"].as_str().unwrap_or_default();
+            cpt::autonomy::accepted::replaced(&config, &state, &accepting, sha256, &by);
+            if let Some(root) = root {
                 audit::append(
                     &root,
                     &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "template": name,
-                    "written": v["written"], "by": cpt::work::actor(true, None) }),
+                    "written": v["written"], "by": by }),
                 )?;
             }
             print_json("cpt.autonomy-init/1", &v);
@@ -54,12 +59,36 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
         }
         _ => {}
     }
+    // What changed outside cpt is looked at and accepted also when it does not load here.
+    match args {
+        ["changes"] => {
+            operator_program("cpt autonomy changes", env_session)?;
+            print_json("cpt.autonomy-changes/1", &cpt::autonomy::accepted::changes(find_root(cwd).as_deref(), &config, &state)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        ["accept"] | ["accept", "--shown", _] => {
+            // Ratifying the rules is never a rule's (cpt::autonomy::NEVER).
+            people_only("cpt autonomy accept", env_session)?;
+            let shown = match args.get(2) {
+                Some(s) => Some(cpt_client::sha256_pin(s).ok_or_else(|| CptError::usage("--shown takes the fingerprint cpt autonomy changes gave"))?),
+                None => None,
+            };
+            let root = find_root(cwd);
+            let (by, was) = (cpt::work::actor(true, None), cpt::autonomy::accepted::changes(root.as_deref(), &config, &state)?);
+            let now = cpt::autonomy::accepted::accept(root.as_deref(), &config, &state, shown.as_deref(), &by)?;
+            print_json("cpt.autonomy-accept/1", &json!({ "accepted": now.accepted, "sha256": now.sha256, "by": now.by, "at": now.at, "was": was }));
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
     let policy = cpt::autonomy::load(&config)?;
     match args {
         [] | ["show"] => {
+            let accepted = cpt::autonomy::accepted::preview(&config, &state)?;
+            let policy = cpt::autonomy::accepted::as_in_force(&state, policy);
             print_json(
                 "cpt.autonomy/1",
-                &json!({ "file": config.join(cpt::autonomy::POLICY_FILE), "exists": config.join(cpt::autonomy::POLICY_FILE).is_file(), "policy": policy,
+                &json!({ "file": config.join(cpt::autonomy::POLICY_FILE), "exists": config.join(cpt::autonomy::POLICY_FILE).is_file(), "policy": policy, "accepted": accepted,
                 "holds": cpt::autonomy::holds(&state)?, "delegable": cpt::autonomy::DELEGABLE,
                 "planned": cpt::autonomy::PLANNED, "never": cpt::autonomy::NEVER }),
             );

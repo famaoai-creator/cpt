@@ -108,6 +108,9 @@ max_items = 3
         if spend:  # one with a limit, behind the wide one
             rules += RULE.split("\n", 1)[1] + f"irreversible = true\nspend = {{ {spend} }}\n"
         (self.config / "autonomy.toml").write_text(rules)
+        # The person accepts what was written by hand: cpt knows a person by the terminal.
+        terminal = "import pty, subprocess, sys; m, s = pty.openpty(); sys.exit(subprocess.call(sys.argv[1:], stdin=s))"
+        self.call(sys.executable, "-c", terminal, CPT, "autonomy", "accept")
 
     def call(self, *args, data=""):
         p = subprocess.run(args, cwd=self.scope, env=self.env, input=data, text=True, capture_output=True, timeout=90)

@@ -44,25 +44,40 @@ fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, Str
     }
 }
 
+/// `autonomy.toml` (empty: there is none) and `autonomy.cedar` as they are now.
+pub(super) fn texts(config_dir: &Path) -> Result<(String, Option<String>), String> {
+    let read = |name: &str| {
+        let path = config_dir.join(name);
+        match fs::read_to_string(&path) {
+            Ok(t) => Ok(Some(t)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        }
+    };
+    let cedar = read(CEDAR_FILE)?;
+    Ok((read(POLICY_FILE)?.unwrap_or_default(), cedar))
+}
+
+/// The sha256 that names a policy ([`Policy::sha256`]): of both files.
+pub(super) fn fingerprint(text: &str, cedar_text: Option<&str>) -> String {
+    audit::sha256_hex(format!("{text}\n--\n{}", cedar_text.unwrap_or_default()).as_bytes())
+}
+
 /// Read the policy and its packs. No file: nothing is delegated. A policy that cannot be
 /// read is an error, never "nothing delegated" silently.
 pub fn load(config_dir: &Path) -> Result<Policy, String> {
+    // Parse and fingerprint the same snapshot, even during an atomic replacement.
+    let (text, cedar_text) = texts(config_dir)?;
+    parse(config_dir, &text, cedar_text.as_deref())
+}
+
+/// The policy `text` and `cedar_text` say, with the packs of `config_dir`.
+pub(super) fn parse(config_dir: &Path, text: &str, cedar_text: Option<&str>) -> Result<Policy, String> {
     let path = config_dir.join(POLICY_FILE);
     let cedar_path = config_dir.join(CEDAR_FILE);
-    let cedar_text = match fs::read_to_string(&cedar_path) {
-        Ok(t) => Some(t),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("cannot read {}: {e}", cedar_path.display())),
-    };
     // No policy: only cpt's built-in rules (below).
-    // Parse and fingerprint the same snapshot, even during an atomic replacement.
-    let text = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
-    let f: PolicyFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let sha256 = Some(audit::sha256_hex(format!("{text}\n--\n{}", cedar_text.as_deref().unwrap_or_default()).as_bytes()));
+    let f: PolicyFile = toml::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let sha256 = Some(fingerprint(text, cedar_text));
     let tz = f.tz.clone().unwrap_or_else(|| super::DEFAULT_TZ.into());
     let zone = parse_tz(&tz).map_err(|e| format!("{}: {e}", path.display()))?;
     let cedar_rules = match &cedar_text {

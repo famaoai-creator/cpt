@@ -226,13 +226,13 @@ fn root_review_requires_an_active_explicit_target_outside_sessions() {
 fn legacy_creation_rules_do_not_designate_the_operators_personal_compartment() {
     let t = Tree::new();
     let make = || t.cpt("").args(["new", "mine", "--personal"]).output().unwrap();
-    tree::write(&t.config, "autonomy.toml", "owner='P'\n[[rule]]\ndecision='new'\nmode='live'\nwhat=['personal']\n");
+    tree::policy(&t.config, &t.state, "owner='P'\n[[rule]]\ndecision='new'\nmode='live'\nwhat=['personal']\n");
     assert!(!make().status.success());
     assert!(!t.root.join("mine").exists());
     for what in ["", "what=['*']", "what=['personal']"] {
-        tree::write(
+        tree::policy(
             &t.config,
-            "autonomy.toml",
+            &t.state,
             &format!("owner='P'\n[[rule]]\ndecision='new'\nmode='live'\n{what}\n[[rule]]\ndecision='label'\nmode='live'\nwhat=['widen']\n"),
         );
         let result = make();

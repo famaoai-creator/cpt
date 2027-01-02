@@ -349,6 +349,11 @@ pub(crate) fn policy_text(config: &Path) -> Result<String, String> {
     }
 }
 
+/// [`policy_text`], for the command that puts a template in its place.
+pub fn policy_now(config: &Path) -> Result<String, String> {
+    policy_text(config)
+}
+
 /// `text` as the policy, loaded from a private copy of the config folder's policy files
 /// (its packs and Cedar files beside it): it must be one cpt takes.
 fn policy_loads(config: &Path, text: &str) -> Result<crate::autonomy::Policy, String> {
@@ -840,8 +845,10 @@ pub(crate) fn decide_until(
                     }
                     let path = config.join(crate::autonomy::POLICY_FILE);
                     crate::frame::rules::taken::writing(state, &before)?;
+                    let accepting = crate::autonomy::accepted::writing(Some(root), config, state, &before)?;
                     cpt_client::files::replace(&path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
                     crate::frame::rules::taken::wrote(state, &after);
+                    crate::autonomy::accepted::wrote(state, &accepting, &after, by);
                     if root.join(crate::ROOT_FILE).is_file() {
                         crate::audit::append(
                             root,
