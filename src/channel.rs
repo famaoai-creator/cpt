@@ -628,6 +628,70 @@ pub struct Fate {
     /// Kept only from a post that carried its id for that; none: never posted again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resend: Option<Resend>,
+    /// The class of the last post's failure, one of the fixed words of [`error_class`]:
+    /// never the error's own text, which may quote a path, a program's words or a secret's
+    /// name. Kept while the envelope is `Sending`, so a reader outside can tell a stuck
+    /// delivery from a slow one without the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<String>,
+}
+
+/// The fixed word for a post failure, from where it failed: the class only, never the text.
+pub fn error_class(err: &str) -> &'static str {
+    if err.starts_with("no channel program") {
+        "channel_program_missing"
+    } else if err.starts_with("cannot start") {
+        "channel_program_unusable"
+    } else if err.contains("did not answer within") {
+        "channel_timeout"
+    } else if err.starts_with("http send: HTTP") {
+        "http_status"
+    } else if err.starts_with("http send:") {
+        "http_unreachable"
+    } else if err.contains(" failed:") || err.contains("did not answer JSON") || err.contains("did not return a posted message id") {
+        "channel_program_failed"
+    } else {
+        "transport_failed"
+    }
+}
+
+/// How this compartment's deliveries stand, as counts and ages only: envelopes waiting to
+/// be posted, envelopes whose post's outcome is not known, the oldest such age, how many
+/// of those will not be posted again on their own, and the class of the most recent post
+/// failure among them. No envelope id, channel, destination or words: a resident agent
+/// outside reads this to notice a bell that never arrived, not to see what it carried.
+pub fn delivery_health(state: &Path, c: &CompartmentId, now: i64) -> Result<Value, String> {
+    let all = fates(state, c)?;
+    let (mut pending, mut sending, mut stuck) = (0usize, 0usize, 0usize);
+    let mut oldest: Option<i64> = None;
+    let mut last: Option<(i64, &str)> = None;
+    for f in all.values() {
+        match f.status {
+            Status::Pending => pending += 1,
+            Status::Sending => {
+                sending += 1;
+                let since = f.resend.as_ref().map_or(f.at, |r| Some(r.first)).unwrap_or(now);
+                oldest = Some(oldest.map_or(since, |o| o.min(since)));
+                if f.resend.as_ref().is_none_or(|r| r.spent(now)) {
+                    stuck += 1;
+                }
+                if let Some(class) = f.error_class.as_deref() {
+                    let at = f.at.unwrap_or(since);
+                    if last.is_none_or(|(t, _)| at >= t) {
+                        last = Some((at, class));
+                    }
+                }
+            }
+            Status::Sent | Status::Withdrawn => {}
+        }
+    }
+    Ok(json!({
+        "pending_count": pending,
+        "sending_count": sending,
+        "oldest_sending_age_seconds": oldest.map(|since| now.saturating_sub(since).max(0)),
+        "stuck_count": stuck,
+        "last_error_class": last.map(|(_, class)| class),
+    }))
 }
 
 /// The sha256 of an envelope's content (its JSON as cpt writes it, not the file's bytes).
@@ -921,7 +985,19 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
             &json!({ "tool": "cpt send", "access": "write", "allowed": true, "path": path, "compartment": c, "content_sha256": hash,
                      "derived_from": e.derived_from, "event": "envelope", "channel": channel, "to": to, "by": by, "ref": reference }),
         )?;
-        f.insert(id, Fate { status: Status::Pending, at: None, by: None, posted: None, shadowed: false, sha256: Some(written_sha(&e)?), resend: None });
+        f.insert(
+            id,
+            Fate {
+                status: Status::Pending,
+                at: None,
+                by: None,
+                posted: None,
+                shadowed: false,
+                sha256: Some(written_sha(&e)?),
+                resend: None,
+                error_class: None,
+            },
+        );
         Ok(())
     })?;
     Ok(e)
@@ -1303,6 +1379,7 @@ fn deliver_checked_impl(
                     shadowed,
                     sha256: fate.sha256.clone(),
                     resend: None,
+                    error_class: None,
                 };
             } else if fate.status != Status::Sent || fate.posted.as_deref() != Some(id) {
                 return Err("the transport receipt conflicts with the recorded outcome".into());
@@ -1310,6 +1387,17 @@ fn deliver_checked_impl(
             Ok(())
         })?;
         tell_matter(root, e, id)?;
+    }
+    if let Err(err) = &posted {
+        // Keep only the failure's class beside the in-flight envelope: the words stay in
+        // the audit log, where the person reads them.
+        let class = error_class(err);
+        let _ = with_fates(state, &e.compartment, |f| {
+            if let Some(fate) = f.get_mut(&e.id).filter(|fate| fate.status == Status::Sending) {
+                fate.error_class = Some(class.to_owned());
+            }
+            Ok(())
+        });
     }
     // Transport errors are ambiguous, including failed/malformed replies after posting.
     // Keep the durable Sending state rather than issuing another request here; where the
@@ -1348,6 +1436,7 @@ pub fn reconcile(root: &Path, state: &Path, c: &CompartmentId, id: &str, receipt
             shadowed: fate.shadowed,
             sha256: fate.sha256.clone(),
             resend: None,
+            error_class: None,
         };
         Ok(true)
     })?;

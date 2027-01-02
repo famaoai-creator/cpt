@@ -1,5 +1,6 @@
 //! What waits on the person in this grant's compartment: the open questions of `cpt queue`,
-//! and the loops that stalled. Reading it answers nothing and confers no authority.
+//! the loops that stalled, and how its deliveries stand. Reading it answers nothing and
+//! confers no authority.
 use super::*;
 use crate::queue::{Question, State};
 
@@ -86,11 +87,23 @@ impl ExternalServer {
             .filter_map(|l| Some((l, crate::loops::stalled_word(&self.state_dir, l, now)?)))
             .map(|(l, (word, since))| json!({ "name": l.name, "reason": word, "last_success_or_install": since, "every_seconds": l.every }))
             .collect();
+        // Counts, ages and the failure's class only: an envelope's words, channel and
+        // destination stay inside, and a delivery that never arrived is still visible.
+        let delivery_health = crate::channel::delivery_health(&self.state_dir, c, now).map_err(|_| unread("the deliveries", "cpt send status"))?;
         let rows: Vec<Value> = open.iter().skip(offset).take(limit).map(row).collect();
         let end = offset.saturating_add(rows.len());
         let out = json!({ "compartment": c, "open_count": open.len(), "questions": rows,
-            "next_offset": (end < open.len()).then_some(end), "stalled_loops": stalled });
-        self.audit(live, "waiting", "read", true, None, json!({ "count": open.len(), "stalled": stalled.len() }))?;
+            "next_offset": (end < open.len()).then_some(end), "stalled_loops": stalled,
+            "delivery_health": delivery_health });
+        self.audit(
+            live,
+            "waiting",
+            "read",
+            true,
+            None,
+            json!({ "count": open.len(), "stalled": stalled.len(),
+            "sending": delivery_health["sending_count"], "stuck": delivery_health["stuck_count"] }),
+        )?;
         Ok(pretty(&out))
     }
 }

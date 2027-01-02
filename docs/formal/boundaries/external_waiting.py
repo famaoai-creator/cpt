@@ -1,7 +1,9 @@
-"""What the external MCP tool `waiting` tells of the person's questions and of stalled loops.
+"""What the external MCP tool `waiting` tells of the person's questions, of stalled loops,
+and of how the compartment's deliveries stand.
 
 Code: src/mcp/external/waiting.rs `waiting`, `text`, `row`; src/mcp/external.rs `call` (mode,
-profile, phase) and `require_egress`; src/loops.rs `stalled_word`; src/queue.rs `sync`
+profile, phase) and `require_egress`; src/loops.rs `stalled_word`; src/queue.rs `sync`;
+src/channel.rs `delivery_health`, `error_class`
 Property: W1 a question's text leaves only for a live grant whose mode, profile and phase
   allow the tool, to a destination the compartment allows, and only when the question is of
   the grant's compartment, carries nothing of another, and is of a kind that holds nothing the
@@ -10,12 +12,16 @@ Property: W1 a question's text leaves only for a live grant whose mode, profile 
   neither with the stalled loop nor in cpt's note (`inform`) about it;
   W4 a question that waits is never dropped silently: the grant that may read is told it
   exists, with its text or that the text is withheld
-Result: holds in all 4096 combinations. Dropping the compartment check, the carried check, the
+Result: holds in all 6144 combinations. Dropping the compartment check, the carried check, the
   list of kinds or the destination check, telling a kind nobody listed, telling notes (the code
 before: an end-to-end run read a loop's error in one), quoting a loop's error,
   or leaving out what is withheld each gives a counterexample.
+  Delivery health is the same shape as a stalled loop: counts, the oldest sending age and
+  the last failure's class (a fixed word) exist only under the same grant, destination and
+  compartment (W2), and the failure's own text never leaves (W3); a stuck delivery is
+  never dropped silently (W4, as `exists`).
 
-One question (or one stalled loop) and one call. The kinds are the ones `text` lists, those it
+One question (or one stalled loop, or the delivery health) and one call. The kinds are the ones `text` lists, those it
 withholds by name, and one added later that nobody listed. Not modelled: paging (tests), and
 the queue's own concurrency (docs/formal/work/e11_queue_sync.py).
 """
@@ -35,7 +41,7 @@ def answer(call, item, broken=None):
         return set()
     if not item["own"] and broken != "compartment":
         return set()
-    if item["loop"]:
+    if item["loop"] or item["delivery"]:
         return {"exists", "error"} if broken == "loop_error" else {"exists"}
     listed = item["kind"] in LISTED or broken == "kinds" or (broken == "new_kind" and item["kind"] not in UNDECIDED) or (broken == "notes" and item["kind"] == NOTE)
     if listed and (not item["carries"] or broken == "carries"):
@@ -53,7 +59,7 @@ def violation(call, item, out):
         return "W2"
     if "error" in out:
         return "W3"
-    if may and not ("exists" in out and (item["loop"] or out & {"text", "withheld"})):
+    if may and not ("exists" in out and (item["loop"] or item["delivery"] or out & {"text", "withheld"})):
         return "W4"
     return None
 
@@ -62,9 +68,13 @@ def check(broken=None):
     n, found = 0, None
     for flags in product((False, True), repeat=len(GATES)):
         call = dict(zip(GATES, flags))
-        for own, carries, loop, held, kind in product(*[(False, True)] * 4, KINDS):
+        for own, carries, shape, held, kind in product((False, True), (False, True),
+                                                       ("question", "loop", "delivery"),
+                                                       (False, True), KINDS):
             # `held`: a hold on the compartment. It stops actions, not this read.
-            item = {"own": own, "carries": carries, "loop": loop, "held": held, "kind": kind}
+            # A delivery-health row is told like a stalled loop, never with error text.
+            item = {"own": own, "carries": carries, "loop": shape == "loop",
+                    "delivery": shape == "delivery", "held": held, "kind": kind}
             n += 1
             found = found or violation(call, item, answer(call, item, broken))
     return n, found
