@@ -204,12 +204,12 @@ fn toml_value_of(t: &toml_edit::Table) -> Result<toml::Value, String> {
 }
 
 /// The last place a table of `t` is printed at (toml_edit prints tables by position).
-fn last_position(t: &toml_edit::Table) -> usize {
+fn last_position(t: &toml_edit::Table) -> isize {
     let mut last = t.position().unwrap_or(0);
     for (_, item) in t.iter() {
         match item {
             toml_edit::Item::Table(x) => last = last.max(last_position(x)),
-            toml_edit::Item::ArrayOfTables(a) => last = a.iter().map(last_position).fold(last, usize::max),
+            toml_edit::Item::ArrayOfTables(a) => last = a.iter().map(last_position).fold(last, isize::max),
             _ => {}
         }
     }
@@ -219,9 +219,9 @@ fn last_position(t: &toml_edit::Table) -> usize {
 /// Move every table of `t` `by` places on, keeping their order: a fragment's tables are then
 /// printed after all of the document's, so none comes between an element of an array of
 /// tables and that element's sub-tables (which would hand them to the new element).
-fn shift_positions(t: &mut toml_edit::Table, by: usize) {
+fn shift_positions(t: &mut toml_edit::Table, by: isize) {
     if let Some(p) = t.position() {
-        t.set_position(p + by);
+        t.set_position(Some(p + by));
     }
     for (_, item) in t.iter_mut() {
         match item {
@@ -505,7 +505,11 @@ fn merge_existing_value(
                     _ => value_eq(x, v),
                 });
                 if !covered {
-                    have.push(v.clone());
+                    // toml_edit 0.23 defers array formatting to rendering; a value cloned out of
+                    // the fragment otherwise keeps the place it had there (the first one has no
+                    // leading space). Give added entries the same simple shape push had before.
+                    let prefix = if have.is_empty() { "" } else { " " };
+                    have.push_formatted(v.clone().decorated(prefix, ""));
                     grew = true;
                 }
             }
@@ -815,6 +819,27 @@ mod tests {
         assert_eq!(v["rule"].as_array().unwrap().len(), 2, "irreversible makes it a different rule: added");
         let o = merged(&o.text, frag);
         assert!(!o.changed, "and not again");
+    }
+
+    #[test]
+    fn entries_added_to_an_array_keep_the_arrays_spacing() {
+        let o = merged("allow = [\"claude\"]\n", "allow = [\"codex\", \"web\"]\n");
+        assert!(o.text.contains("allow = [\"claude\", \"codex\", \"web\"]"), "{}", o.text);
+    }
+
+    #[test]
+    fn toml_1_1_syntax_in_a_fragment_is_read() {
+        // The semantic parser (`toml`) already reads TOML 1.1; the edit parser must not
+        // refuse the same fragment before the merge starts.
+        let doc = "settings = {\n  first = \"a\",\n}\n";
+        let frag = "when = 12:30\nescapes = \"a\\eb\\x41\"\nsettings = {\n  nested = \"x\",\n}\n";
+        let o = merged(doc, frag);
+        let v: toml::Value = toml::from_str(&o.text).unwrap_or_else(|e| panic!("{e}: {}", o.text));
+        assert!(v.get("when").is_some(), "{}", o.text);
+        assert_eq!(v["escapes"].as_str(), Some("a\u{1b}bA"), "{}", o.text);
+        assert_eq!(v["settings"]["first"].as_str(), Some("a"), "{}", o.text);
+        assert_eq!(v["settings"]["nested"].as_str(), Some("x"), "{}", o.text);
+        assert!(o.conflicts.is_empty(), "{:?}", o.conflicts);
     }
 
     #[test]
