@@ -66,7 +66,7 @@ python3 <config>/kits/settings-steward/bin/settings-steward.py /absolute/bin/cpt
 
 結果は [cpt.settings-steward/1](schemas/cpt.settings-steward-1.schema.json) の JSON です。終了コードは、0 が完了、1 が使えない申請や失敗した案があったこと、2 がエラーです。
 
-`tally` は、これまでの申請がどうなったかの数です。`applied` と `rejected` を見れば、案がそのまま通った割合が分かります。同じ変更を求める申請が複数あれば、案は1つにまとまり、数えるのは申請ごとです。
+`tally` は、これまでの申請がどうなったかの数です。`applied` と `rejected` を見れば、案がそのまま通った割合が分かります。同じ変更を求める申請が複数あれば、案は1つにまとまり、数えるのは申請ごとです。待つ間にラベルが変わって cpt が案を書き直しても、設定係はそれをたどり、同じ申請として数えます。
 
 ## 枠の案を作らせる
 

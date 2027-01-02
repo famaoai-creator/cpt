@@ -243,10 +243,14 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
                 qs.retain(|q| q.state == cpt::queue::State::Open);
             }
             let mut batch = cpt::queue::AnswerBatch::load(&root, &state, &config).ok();
+            let replaces = cpt::proposal::replaces(&root, &state)?;
             let items: Vec<_> = qs
                 .iter()
                 .map(|q| {
                     let mut row = cpt::queue::at_terminal(q);
+                    if let Some(old) = replaces.get(&q.subject) {
+                        row["replaces"] = json!(old);
+                    }
                     if q.kind == cpt::queue::Kind::Answer {
                         row["automation"] = cpt::queue::automation(batch.as_mut(), q, now);
                         if let Some(answer) = &q.answer {

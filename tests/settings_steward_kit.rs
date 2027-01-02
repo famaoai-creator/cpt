@@ -201,7 +201,10 @@ fn requests_wait_on_the_person_beside_what_was_asked_and_what_became_of_them_is_
     let (ok, _, all) = t.cpt("", &["queue", "answer", first["id"].as_str().unwrap(), "apply"]);
     assert!(ok, "{all}");
     assert!(t.label().contains("\"codex\""), "{}", t.label());
-    let (ok, _, all) = t.cpt("", &["queue", "answer", second["id"].as_str().unwrap(), "reject"]);
+    // The label changed, so the other one is asked as it stands now.
+    let again = t.queue();
+    assert_eq!((again.len(), &again[0]["replaces"]), (1, &json!([second["subject"]])), "{again:?}");
+    let (ok, _, all) = t.cpt("", &["queue", "answer", again[0]["id"].as_str().unwrap(), "reject"]);
     assert!(ok, "{all}");
     let (_, v, all) = t.run();
     assert_eq!(v["tally"], json!({ "asked": 0, "proposed": 0, "applied": 2, "rejected": 1, "ended": 0, "declined": 1, "failed": 0 }), "{all}");
@@ -283,7 +286,8 @@ fn the_steward_drafts_a_frame_that_the_person_sets_and_its_proposals_are_marked_
     assert_eq!((stands("codex"), stands("local")), (json!("inside"), json!("over")));
     // Inside or not, each waits on the person.
     assert_eq!(t.label(), format!("compartment = \"company-a\"\n{SERVED}"));
-    for q in t.queue() {
+    // Each answer may have the next one asked again as the label is then.
+    while let Some(q) = t.queue().first().cloned() {
         let word = if q["title"].as_str().unwrap().contains("INSIDE the frame") { "apply" } else { "reject" };
         assert!(t.cpt("", &["queue", "answer", q["id"].as_str().unwrap(), word]).0);
     }
@@ -320,6 +324,9 @@ fn a_widening_the_persons_rule_takes_later_is_counted_apart_from_their_answers()
     let more = t.request("more", &add(&["codex"]));
     t.answer(&json!({ "answers": [propose(&more, json!(["codex"]))] }));
     assert_eq!(t.run().1["tally"]["proposed"], 1);
+    // The label changed since, so the tick writes the proposal again: the person never saw that one.
+    t.t.write("a/.label.toml", &format!("{}# mine\n", t.label()));
+    cpt::proposal::renew(&t.t.root, &t.t.state, cpt::clock::now_unix()).unwrap();
     // The tick asks the rule's key; here it has said OK (tests/label_widen.rs asks one).
     let p = cpt::proposal::widenings(&t.t.root, &t.t.config, &t.t.state).unwrap().remove(0);
     let now = cpt::clock::now_unix();
@@ -519,4 +526,21 @@ fn refusals_are_counted_by_kind_and_never_named() {
     assert!(!all.contains("customer"));
     assert_eq!(t.cpt("", &["audit", "denials", "company-a", "--since", &tree::day(1)]).1["total"], 0);
     assert!(!t.cpt("", &["audit", "denials", "nobody"]).0 && !t.cpt("", &["audit", "denials", "company-a", "--since", "soon"]).0);
+}
+
+#[test]
+fn a_request_is_followed_when_its_proposal_is_written_again() {
+    let t = T::new();
+    let (one, two) = (t.request("codex", &add(&["codex"])), t.request("web", &add(&["web"])));
+    t.answer(&json!({ "answers": [propose(&one, json!(["codex"])), propose(&two, json!(["web"]))] }));
+    assert_eq!(t.run().1["proposed"].as_array().unwrap().len(), 2);
+    // The first is applied; the second waits as a new question, and is applied too.
+    for name in ["codex", "web"] {
+        let q = t.queue().into_iter().find(|q| q["title"].as_str().unwrap().contains(&format!("申請 {name}:"))).unwrap();
+        let (ok, _, all) = t.cpt("", &["queue", "answer", q["id"].as_str().unwrap(), "apply"]);
+        assert!(ok && t.label().contains(name), "{all}");
+        let (_, v, all) = t.run();
+        assert_eq!((&v["tally"]["ended"], &v["tally"]["rejected"], t.asked().len()), (&json!(0), &json!(0), 1), "{all}");
+    }
+    assert_eq!(t.run().1["tally"]["applied"], 2);
 }

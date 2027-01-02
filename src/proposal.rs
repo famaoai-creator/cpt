@@ -7,7 +7,8 @@
 //! * A proposal is checked when it is made (the label parses, the policy with the rule loads)
 //!   and again when it is applied.
 //! * It names the version it was written against: if the label or the policy changed since,
-//!   it is not applied (written again from the new one).
+//!   it is not applied. A label's that only adds or takes away entries is written again by
+//!   cpt, as a new proposal of the same change ([`renew`]).
 //! * Only a person applies it: an answer by a rule (`policy:…`), an agent or a program is
 //!   refused.
 //!
@@ -43,10 +44,12 @@
 //! extension grant is.
 mod def;
 mod frame;
+mod label;
 mod mcp_setup;
+mod record;
 mod rules;
 
-use crate::label::{CompartmentId, Label, LABEL_FILE};
+use crate::label::{CompartmentId, LABEL_FILE};
 use cpt_core::actor::Actor;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -56,7 +59,9 @@ use std::path::Path;
 use def::def_relative;
 pub use def::propose_def;
 pub use frame::{apply_widening, narrow_by_rule, propose_frame, widen_subject, widen_task, widenings};
+pub use label::{keys_asked, propose_label, renew, replaces};
 pub use mcp_setup::propose_mcp;
+use record::{audited, proposal_event};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -104,6 +109,16 @@ pub struct Proposal {
     /// For an extension grant: the extension's name (`<config>/ext/<name>.toml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext: Option<String>,
+    /// For a label: what it does, where that is entries of its lists and nothing else. Kept so
+    /// that the same change can be written against another text ([`renew`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<crate::frame::lent::Moved>,
+    /// The proposals of the same change this one stands for, written against earlier labels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<String>,
+    /// A rule's keys were asked of it and did not say OK (or have not yet).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keys_asked: bool,
 }
 
 impl Proposal {
@@ -196,72 +211,75 @@ fn add(
     by: &str,
     now: i64,
 ) -> Result<Proposal, String> {
+    locked(state, |s| insert(root, s, what, compartment, ext, text, base, None, why, by, now))
+}
+
+/// [`add`], in the store its caller has locked; `change`: for a label ([`Proposal::change`]).
+#[allow(clippy::too_many_arguments)]
+fn insert(
+    root: &Path,
+    s: &mut Store,
+    what: What,
+    compartment: &str,
+    ext: Option<&str>,
+    text: &str,
+    base: String,
+    change: Option<crate::frame::lent::Moved>,
+    why: &str,
+    by: &str,
+    now: i64,
+) -> Result<Proposal, String> {
     if why.trim().is_empty() {
         return Err("say why: the person reads it before deciding".into());
     }
     let tree = crate::store::tree_identity(root)?;
-    locked(state, |s| {
-        if let Some(p) = s.items.iter_mut().find(|p| {
-            p.tree == tree && p.state == State::Proposed && p.what == what && p.compartment == compartment && p.ext.as_deref() == ext && p.text == text
-        }) {
-            if p.base_sha256 == base && audited(root, p)? {
-                return Ok(p.clone());
-            }
-            // Never certify the old mutable record after the fact. The caller has
-            // supplied and validated a fresh request, which needs its own decision.
-            p.state = State::Superseded;
+    if let Some(p) = s
+        .items
+        .iter_mut()
+        .find(|p| p.tree == tree && p.state == State::Proposed && p.what == what && p.compartment == compartment && p.ext.as_deref() == ext && p.text == text)
+    {
+        if p.base_sha256 == base && audited(root, p)? {
+            return Ok(p.clone());
         }
-        let waiting_cap = match what {
-            What::Ext => Some((MAX_EXT_WAITING, "extension grants")),
-            What::Mcp => Some((MAX_MCP_WAITING, "external MCP setups")),
-            What::Frame => Some((MAX_FRAME_WAITING, "frames")),
-            _ => None,
-        };
-        if let Some((cap, kind)) = waiting_cap {
-            let n = s.items.iter().filter(|p| p.tree == tree && p.state == State::Proposed && p.what == what && p.compartment == compartment).count();
-            if n >= cap {
-                return Err(format!("{compartment} has {n} {kind} waiting on the person already (at most {cap}): wait for their answer"));
-            }
-        }
-        s.next = s.next.max(1);
-        let p = Proposal {
-            tree,
-            id: format!("p{}", s.next),
-            what,
-            compartment: compartment.into(),
-            text: text.into(),
-            base_sha256: base,
-            why: why.trim().into(),
-            by: by.into(),
-            created: now,
-            state: State::Proposed,
-            decided_by: None,
-            ext: ext.map(str::to_owned),
-        };
-        if root.join(crate::ROOT_FILE).is_file() {
-            crate::audit::append(root, &proposal_event(root, &p)?)?;
-        }
-        s.next += 1;
-        s.items.push(p.clone());
-        Ok(p)
-    })
-}
-
-/// Propose `text` as compartment `id`'s whole new label.
-pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str, by: &str, now: i64) -> Result<Proposal, String> {
-    let dir = label_dir(root, id)?;
-    let before = crate::label::read_text(&dir).map_err(crate::label::unread(&dir))?;
-    let l = Label::parse(text).map_err(|e| format!("the proposed label: {e}"))?;
-    if l.compartment.as_str() != id {
-        return Err(format!("the proposed label says compartment {:?}, not {id:?}", l.compartment.as_str()));
+        // Never certify the old mutable record after the fact. The caller has
+        // supplied and validated a fresh request, which needs its own decision.
+        p.state = State::Superseded;
     }
-    if text == before {
-        return Err("the proposed label is the label as it is: nothing to propose".into());
+    let waiting_cap = match what {
+        What::Ext => Some((MAX_EXT_WAITING, "extension grants")),
+        What::Mcp => Some((MAX_MCP_WAITING, "external MCP setups")),
+        What::Frame => Some((MAX_FRAME_WAITING, "frames")),
+        _ => None,
+    };
+    if let Some((cap, kind)) = waiting_cap {
+        let n = s.items.iter().filter(|p| p.tree == tree && p.state == State::Proposed && p.what == what && p.compartment == compartment).count();
+        if n >= cap {
+            return Err(format!("{compartment} has {n} {kind} waiting on the person already (at most {cap}): wait for their answer"));
+        }
     }
-    shown_in_full(changes(&before, text).len())?;
-    let base = sha(&before);
-    let p = add(root, state, What::Label, id, None, text, base, why, by, now)?;
-    frame::compare(root, state, &p, &before, now);
+    s.next = s.next.max(1);
+    let p = Proposal {
+        tree,
+        id: format!("p{}", s.next),
+        what,
+        compartment: compartment.into(),
+        text: text.into(),
+        base_sha256: base,
+        why: why.trim().into(),
+        by: by.into(),
+        created: now,
+        state: State::Proposed,
+        decided_by: None,
+        ext: ext.map(str::to_owned),
+        change,
+        replaces: Vec::new(),
+        keys_asked: false,
+    };
+    if root.join(crate::ROOT_FILE).is_file() {
+        crate::audit::append(root, &proposal_event(root, &p)?)?;
+    }
+    s.next += 1;
+    s.items.push(p.clone());
     Ok(p)
 }
 
@@ -519,58 +537,6 @@ pub fn propose_ext(
     add(root, state, What::Ext, c.as_str(), Some(name), text, base, why, by, now).map_err(Into::into)
 }
 
-fn proposal_event(root: &Path, p: &Proposal) -> Result<Value, String> {
-    let mut event = json!({"proposal":p.id, "compartment":p.compartment, "allowed":true,
-        "sha256":sha(&p.text), "before_sha256":p.base_sha256, "by":p.by});
-    if p.what == What::Ext {
-        let name = p.ext.as_deref().ok_or("missing extension name")?;
-        event["tool"] = "cpt ext".into();
-        event["access"] = "ext".into();
-        event["event"] = "ext-proposed".into();
-        event["extension"] = name.into();
-        event["file"] = ext_relative(name).into();
-    } else {
-        event["tool"] = "cpt proposal".into();
-        event["access"] = "proposal".into();
-        event["event"] = "proposed".into();
-        event["what"] = p.what_word().into();
-        event["file"] = match p.what {
-            What::Label => {
-                let file = label_file(root, &p.compartment)?;
-                file.strip_prefix(root).unwrap_or(&file).to_string_lossy().into_owned().into()
-            }
-            What::Def => {
-                let (h, file) = def_relative(root, p)?;
-                event["type"] = h.kind.into();
-                event["name"] = h.name.into();
-                file.into()
-            }
-            What::Policy => crate::autonomy::POLICY_FILE.into(),
-            What::Mcp => "external-mcp".into(),
-            What::Frame => crate::frame::relative(&p.compartment).into(),
-            What::Ext => unreachable!("extension grants are handled above"),
-        };
-    }
-    Ok(event)
-}
-
-/// The caller selects the proposal by canonical tree identity. Only that tree's
-/// audit may establish the target, version and content of the pending decision.
-fn audited(root: &Path, p: &Proposal) -> Result<bool, String> {
-    if (p.what == What::Ext) != p.ext.is_some() {
-        return Ok(false);
-    }
-    let expected = proposal_event(root, p)?;
-    let mut actual = None;
-    crate::audit::each(root, &mut |e| {
-        if (e["event"] == "proposed" || e["event"] == "ext-proposed") && e["proposal"] == p.id {
-            actual = Some(e);
-        }
-        Ok(true)
-    })?;
-    Ok(actual.is_some_and(|e| expected.as_object().unwrap().iter().all(|(key, value)| e.get(key) == Some(value))))
-}
-
 /// The proposals that wait on the person.
 pub fn waiting(state: &Path) -> Result<Vec<Proposal>, String> {
     if !state.join("proposals.json").is_file() {
@@ -593,6 +559,13 @@ pub fn title(root: &Path, config: &Path, state: &Path, p: &Proposal) -> String {
             Some(before.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
         }),
     };
+    // Written against another label, and not written again: what it would do now is not what was proposed.
+    if p.what == What::Label && before.as_deref().is_some_and(|b| sha(b) != p.base_sha256) {
+        return format!(
+            "change {}'s label: it cannot be applied, the label changed since (reject it, and have it proposed again) — proposed by {}: {}",
+            p.compartment, p.by, p.why
+        );
+    }
     let mut framed = (p.what == What::Frame).then(|| frame::shown(root, config, p));
     let mut lines = match (p.what, &before) {
         (What::Frame, _) => framed.as_mut().map(|f| std::mem::take(&mut f.1)).unwrap_or_default(),
