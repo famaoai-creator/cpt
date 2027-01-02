@@ -31,7 +31,6 @@ checked: 2027-01-01
 |---|---|---|
 | 枠をラベルの外へ広げる | ラベルの枠と、案への印まである。委任の規則、金額と回数、期限の長さにも、変更後の全体に対する上限を書けるようにする。規則を任せる前に要る | [記録](notes/settings-steward-concept.md)、[決定](decisions/frame-written-as-a-label.md) |
 | 枠の中で任せる設定の変更を、実際の案件で確かめて広げる | 狭めるだけの案と、足すだけの案（期限付き）は、規則を live にすれば自動で適用する。自動で狭めた変更を人がどれだけ戻すか、鍵の AI がどれだけ正しく止めるかを見る。その後、役割や件数を広げる案、規則を有効にすることも枠の中なら任せる | [記録](notes/settings-steward-concept.md)、[決定](decisions/settings-delegated-within-a-frame.md)、[決定](decisions/narrowing-applied-by-rule.md)、[決定](decisions/widening-applied-for-a-time.md)、[決定](decisions/taken-away-stays-away.md) |
-| 人が広げた設定にも期限を付ける | 規則が足したものには期限があり、切れたら cpt が戻す。人が `cpt label edit` や案への答えで足すときにも、同じ期限を付けられるようにする | [決定](decisions/widening-applied-for-a-time.md) |
 | 人への質問と取り込みの運用を測る | 合成した案件でしか試していない。同種の実案件で、初稿までの時間、人の回答回数、差し戻し、期限超過を比べる。 | [note](notes/actor-delegation-concept.md) |
 | コンパートメントをまたぐ案件（v2） | 未実装。A 社の案件が契約に沿った封筒を出し、B 社が受信箱で受けて自分の案件を開く形で設計する。 | [note](notes/case-draft.md) |
 | キュレーターの定期点検と直す順番 | 退役の候補を報告する手順は skill にあるが、レシピ `curate` は旗が来たときしか開かない。定期に開く入口と、計測で順番を決める手順を足す。 | [note](notes/knowledge-factory-plan.md) |

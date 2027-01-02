@@ -1075,7 +1075,7 @@ pub fn carry_out(env: &Env, plan: Plan, person: bool, by: &str, decide: Decide) 
         };
         let by = decide(&format!("cpt do that changes the label of '{id}'"), &a, &root)?;
         let conn = crate::connect::Connections::load(&env.config)?;
-        crate::label::edit(&root, id, Some(&l.fragment), &[], Some(&before), &|n| conn.kind(n).is_some(), &by, widens.is_some())?;
+        crate::label::edit(&root, id, Some(&l.fragment), &[], Some(&before), &|n| conn.kind(n).is_some(), &by, widens.is_some(), None)?;
     }
     for (file, text) in &s.definitions {
         let h = crate::defs::check(text)?;

@@ -551,7 +551,7 @@ fn execute(req: &Request, compartment: &str, cwd: &Path) -> Result<Value, CptErr
                 if cpt::ext::config_get(&config, CONNECTIONS_FILE)?["text"].as_str().unwrap_or_default() != desired {
                     return Err("connections changed; check the registration and preview again".into());
                 }
-                cpt::label::edit(&root, compartment, allow.as_deref(), &removals, Some(&label_was), &|n| prospective.kind(n).is_some(), &by, widen)?;
+                cpt::label::edit(&root, compartment, allow.as_deref(), &removals, Some(&label_was), &|n| prospective.kind(n).is_some(), &by, widen, None)?;
             }
             inv.defined = prospective;
             inv.label = proposed_label;

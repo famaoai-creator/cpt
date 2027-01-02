@@ -268,20 +268,11 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
             // before anything is answered, so a scope the decision has no use for is
             // refused with the answer not yet given; it is written after the answer stands.
             let mut words: Vec<&str> = std::iter::once(*word).chain(note.iter().copied()).collect();
-            let at: Vec<usize> = words.iter().enumerate().filter_map(|(i, w)| (*w == "--remember").then_some(i)).collect();
-            let remember = match at.len() {
-                0 => None,
-                1 => {
-                    let pos = at[0];
-                    let scope = words.get(pos + 1).copied().filter(|s| !s.starts_with("--"));
-                    let Some(scope) = scope else {
-                        return Err(CptError::usage("--remember needs a scope: once, task, connection or always"));
-                    };
-                    words.remove(pos);
-                    words.remove(pos);
-                    Some(scope)
-                }
-                _ => return Err(CptError::usage("--remember is given once")),
+            let remember = flag_in(&mut words, "--remember", "a scope: once, task, connection or always")?;
+            // `--days <n>`: what a proposed change of a label adds is given for that long only.
+            let until = match flag_in(&mut words, "--days", "a number of days")? {
+                Some(n) => Some(cpt::frame::lent::Term::days("", n.parse().map_err(|_| CptError::usage("--days is a number"))?, now)?.until),
+                None => None,
             };
             let remember = remember.map(cpt::remember::scope).transpose().map_err(CptError::usage)?.flatten();
             let Some((&word, note)) = words.split_first() else {
@@ -308,7 +299,7 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
                 crate::extensions_ok(cwd, env_session)?;
             }
             let by = cpt::work::actor(true, None);
-            let mut v = cpt::queue::answer(&root, &state, &config, id, word, &note.join(" "), &by, "terminal", now)?;
+            let mut v = cpt::queue::answer_until(&root, &state, &config, id, word, &note.join(" "), &by, "terminal", now, until)?;
             if let Some((scope, rule, there)) = derived {
                 let written = if there {
                     Ok(json!({ "rule": cpt::autonomy::rule_id(&rule), "mode": "live", "already_there": true }))
@@ -580,4 +571,17 @@ pub(crate) fn dispatch_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path)
         _ => return Err(usage_of(&["intake", "dispatch"])),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Take `name` and the value after it out of an answer's words, wherever they are among them.
+fn flag_in<'a>(words: &mut Vec<&'a str>, name: &str, needs: &str) -> Result<Option<&'a str>, CptError> {
+    let Some(at) = words.iter().position(|w| *w == name) else { return Ok(None) };
+    if words.iter().filter(|w| **w == name).count() > 1 {
+        return Err(CptError::usage(format!("{name} is given once")));
+    }
+    let Some(value) = words.get(at + 1).copied().filter(|v| !v.starts_with("--")) else {
+        return Err(CptError::usage(format!("{name} needs {needs}")));
+    };
+    words.drain(at..at + 2);
+    Ok(Some(value))
 }

@@ -57,6 +57,15 @@
               "null"
             ]
           },
+          "for_a_time": {
+            "description": "What the label has for a time only, until when, and who gave it (null: that cannot be read, and no session starts).",
+            "type": ["array", "null"],
+            "items": {
+              "type": "object",
+              "required": ["what", "until", "by"],
+              "properties": { "what": { "type": "string" }, "until": { "type": "string" }, "by": { "type": "string" } }
+            }
+          },
           "error": {
             "type": [
               "string",

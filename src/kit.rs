@@ -810,7 +810,7 @@ pub fn adopt(
                         Some((wby, may_widen)) => {
                             let conn = crate::connect::Connections::load(config);
                             let known = |n: &str| conn.as_ref().ok().is_some_and(|c| c.kind(n).is_some());
-                            match crate::label::edit(root, compartment.id.as_str(), Some(text), &[], Some(&before), &known, &wby, may_widen) {
+                            match crate::label::edit(root, compartment.id.as_str(), Some(text), &[], Some(&before), &known, &wby, may_widen, None) {
                                 Ok(v) => {
                                     r["status"] = "applied".into();
                                     r["conflicts"] = v["conflicts"].clone();

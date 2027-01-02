@@ -1,9 +1,10 @@
-//! What a rule gave a label for a time ([`crate::proposal::apply_widening`]), and taking it back.
+//! What a label was given for a time, by a rule ([`crate::proposal::apply_widening`]: always) or
+//! by the person (`days`, where they ask for it), and taking it back.
 //!
 //! Kept beside what the person took away ([`super::taken`]), where no session writes. It is
-//! written before the label is, so that nothing a rule gives is without its last moment; and
+//! written before the label is, so that nothing given for a time is without its last moment; and
 //! it is taken back at `cpt autonomy tick` and before a session of the compartment starts
-//! ([`settle`]), whatever became of the rule since. Taken back counts as taken away: to have it
+//! ([`settle`]), whatever became of a rule since. Taken back counts as taken away: to have it
 //! again is asked of the person, whose own word gives it for good.
 use crate::label::{gives, Given, Label};
 use crate::merge::Removal;
@@ -13,12 +14,44 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lent {
+    /// The proposal it came by; `edit-<unix second>` for a change the person wrote.
     pub proposal: String,
-    /// The rule that gave it (`policy:<rule> ...`).
+    /// Who gave it: a rule (`policy:<rule> ...`) or the person.
     pub by: String,
     /// The unix second from which it is over.
     pub until: i64,
     pub given: Vec<Given>,
+}
+
+/// The longest the person gives something for, in days. A rule's is shorter
+/// ([`crate::autonomy::WIDEN_DAYS_MAX`]).
+pub const DAYS_MAX: u32 = 366;
+
+/// How long what a change of a label adds is given for.
+#[derive(Debug, Clone)]
+pub struct Term {
+    /// What it comes by ([`Lent::proposal`]).
+    pub source: String,
+    /// The unix second from which it is over.
+    pub until: i64,
+}
+
+impl Term {
+    /// `days` from `now`, for the change `source`.
+    pub fn days(source: &str, days: u64, now: i64) -> Result<Term, crate::CptError> {
+        if !(1..=u64::from(DAYS_MAX)).contains(&days) {
+            return Err(crate::CptError::usage(format!("days is 1 to {DAYS_MAX}")));
+        }
+        Ok(Term { source: source.into(), until: now + days as i64 * 86_400 })
+    }
+
+    /// The `days` of a change of a label the person wrote (`null`: for good).
+    pub fn of_edit(days: &serde_json::Value, now: i64) -> Result<Option<Term>, crate::CptError> {
+        match days {
+            serde_json::Value::Null => Ok(None),
+            d => Term::days(&format!("edit-{now}"), d.as_u64().unwrap_or(0), now).map(Some),
+        }
+    }
 }
 
 /// What a change from `before` to `after` adds, if entries of lists (`allow`, `devices`) are all
@@ -71,23 +104,30 @@ fn write(root: &Path, id: &str, all: &[Lent]) -> Result<(), String> {
     crate::channel::write_json(&file(root, id), &serde_json::to_value(all).map_err(|e| format!("what {id} has for a time: {e}"))?)
 }
 
-/// Before a rule's widening is written, under the label's lock ([`crate::label::lend`]).
-pub(crate) fn add(root: &Path, id: &str, l: Lent) -> Result<(), String> {
+/// Before a change of the label is written, under its lock: what it adds is given until the end
+/// of `term`. Only what adds entries is, and nothing that is there already.
+pub(crate) fn add(root: &Path, id: &str, before: &str, after: &str, by: &str, term: Term) -> Result<Lent, String> {
+    let given = entries(before, after).ok_or(
+        "only a change that adds entries to allow or devices, and does nothing else, is given for days (what is there already is taken out first, then added)",
+    )?;
+    let l = Lent { proposal: term.source, by: by.into(), until: term.until, given };
     let mut all = of(root, id)?;
-    all.retain(|x| x.proposal != l.proposal);
-    all.push(l);
-    write(root, id, &all)
+    // A write of the same that never came is started again.
+    all.retain(|x| x.proposal != l.proposal || x.given != l.given);
+    all.push(l.clone());
+    write(root, id, &all)?;
+    Ok(l)
 }
 
-/// cpt wrote the label, in the name of `by`. Under its lock. An entry that went is no longer for
-/// a time; nor is one that somebody else put in where it was not: that one is theirs. One that
-/// is in neither text waits for the rule's own write, recorded first.
-pub fn wrote(root: &Path, id: &str, before: &str, after: &str, by: &str) -> Result<(), String> {
+/// cpt wrote the label; `lent`: what this write gave for a time. Under its lock. An entry that
+/// went is no longer for a time; nor is one that another write put in where it was not: that one
+/// is for good. One that is in neither text waits for the write it was recorded for.
+pub(crate) fn wrote(root: &Path, id: &str, before: &str, after: &str, lent: Option<&Lent>) -> Result<(), String> {
     let mut all = of(root, id)?;
     let (Ok(b), Ok(a)) = (Label::parse(before), Label::parse(after)) else { return Ok(()) };
     let was = all.clone();
     for l in &mut all {
-        let own = l.by == by;
+        let own = Some(&*l) == lent;
         l.given.retain(|g| match (holds(&b, g), holds(&a, g)) {
             (true, now) => now,
             (false, now) => own || !now,
@@ -98,6 +138,12 @@ pub fn wrote(root: &Path, id: &str, before: &str, after: &str, by: &str) -> Resu
         return Ok(());
     }
     write(root, id, &all)
+}
+
+/// What compartment `id` has for a time, for `cpt label show`; `null`: that cannot be read.
+pub fn show(root: &Path, id: &str) -> serde_json::Value {
+    let row = |l: Lent| serde_json::json!({ "what": super::taken::said(&l.given), "until": crate::clock::rfc3339(l.until), "by": l.by });
+    of(root, id).map(|all| all.into_iter().map(row).collect()).unwrap_or(serde_json::Value::Null)
 }
 
 /// Take back what is over at unix second `now`, and tell the person: one answer for each
@@ -136,7 +182,7 @@ pub fn settle(root: &Path, state: &Path, id: &str, now: i64) -> Result<Vec<serde
             l.by, l.proposal
         );
         // It is taken back and in the audit log: a queue that cannot be written does not undo it.
-        if let Err(e) = crate::queue::inform_once(root, state, &c, &format!("label-over:{}", l.proposal), &title, now) {
+        if let Err(e) = crate::queue::inform_once(root, state, &c, &format!("label-over:{}:{what}", l.proposal), &title, now) {
             crate::diag::note("label", format!("{title} (not told in the queue: {e})"));
         }
         out.push(serde_json::json!({ "decision": "label", "compartment": id, "taken_back": what, "proposal": l.proposal, "by": l.by }));
