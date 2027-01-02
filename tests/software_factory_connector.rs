@@ -1844,6 +1844,57 @@ fn a_failed_run_is_kept_for_the_implementer_and_the_checkouts_code_gets_no_token
     assert!(text.len() < 17_000 && text.contains("more characters cut"), "{}", text.len());
 }
 
+/// Issue s13: a delivery's note quoted only "Running tests/detect.rs … Running tests/device.rs",
+/// cut mid-way, and named no test. With cpt's own definition the summary names a failed test
+/// from cargo's closing `failures:` list too, and with no test named it is the output's last
+/// lines, not the first of its end.
+#[test]
+fn a_failed_runs_summary_names_the_test_from_cargos_failures_list_or_else_quotes_the_last_lines() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (repo, says) = (base.join("c/repo"), base.join("says"));
+    fs::create_dir_all(&repo).unwrap();
+    // cpt's failures, read from a test run that says what the files beside it say, cargo's
+    // many lines on stderr between, and fails.
+    let mut d: Value = serde_json::from_str(&fs::read_to_string(cpts_definition(&base)).unwrap()).unwrap();
+    let script = "cat \"$0\"; i=0; while [ $i -lt 100 ]; do echo \"     Running tests/t$i.rs (a/long/path/to/the/target)\" >&2; i=$((i+1)); done; \
+                  cat \"$0.err\" >&2; exit 101";
+    d["test"] = json!({"argv": ["sh", "-c", script, says.to_str().unwrap()]});
+    let project = definition(&base, "cpt-sh", d);
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let env = vec![
+        ("DEV_MCP_ALLOWED_ROOT", s(&repo)),
+        ("DEV_MCP_DEFAULT_DIR", s(&repo)),
+        ("DEV_MCP_TREES", s(&base.join("c/trees"))),
+        ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
+        ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
+        ("DEV_MCP_PROJECT", project),
+    ];
+    let path = std::env::var("PATH").unwrap();
+    let run = |out: &str, err: &str| {
+        fs::write(&says, out).unwrap();
+        fs::write(base.join("says.err"), err).unwrap();
+        call(&env, &path, "test", json!({}))
+    };
+
+    // A child's output broke the `test … FAILED` line: the closing list still names it, and
+    // an indented line elsewhere in the output is no test.
+    let broken = "running 2 tests\ntest a::good ... ok\ntest a::bad ... the child said\n    indented\nFAILED\n\n\
+                  failures:\n    a::bad\n\ntest result: FAILED. 1 passed; 1 failed\n";
+    let v = run(broken, "");
+    assert_eq!((v["status"].as_str(), &v["failed_tests"], v["summary"].as_str()), (Some("failure"), &json!(["a::bad"]), Some("failed: a::bad")), "{v}");
+    // Both ways at once: the name once.
+    let v = run(&broken.replace("the child said\n    indented\n", ""), "");
+    assert_eq!(v["failed_tests"], json!(["a::bad"]), "{v}");
+
+    // Nothing names a test and no block matches: the last lines, where the run says why it
+    // stopped.
+    let v = run("running 1 test\n", "the test binary was killed (signal: 9, SIGKILL)\n");
+    let summary = v["summary"].as_str().unwrap();
+    assert!(v["status"] == "failure" && v["failed_tests"] == json!([]) && summary.ends_with("(signal: 9, SIGKILL)"), "{v}");
+    assert!(summary.len() <= 240, "{summary}");
+}
+
 /// A second project, small and in another language (Python's unittest), goes the whole way
 /// with the kit as it is: prepare (its tree), the tests (in full, one target, a filter; a
 /// failure read the way its definition says), the checks, the pull request. Its build output

@@ -25,7 +25,7 @@
     }
   },
   "failures": {
-    "names": "^test (.+?) \\.\\.\\. FAILED$",
+    "names": "^test (.+?) \\.\\.\\. FAILED$|^    (\\S+)$(?=(?:\\n    \\S+$)*\\n\\ntest result: )",
     "blocks": [
       "^---- .+? ----\\n.*?(?=^---- .+? ----$|^failures:$|^test result: |\\Z)",
       "^error(?:\\[E\\d+\\])?: .*?(?=\\n\\n|\\Z)"
