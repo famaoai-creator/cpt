@@ -39,7 +39,7 @@ python3 projects/attention/attention.py --config /abs/private/attention.toml --m
 ```
 
 前者は [cpt.attention/1](schemas/cpt.attention-1.schema.json) の JSON を表示し、すべての接続の走査が終われば終了コード0、
-結果の一部が読めない場合は1、設定エラーは2を返します。
+結果の一部が読めない場合は1、設定エラーは2（標準エラーに `cpt.error/1` の1行）を返します。
 後者は外部 MCP クライアントに stdio サーバーとして登録できます。
 このプログラムが出す道具は2つだけです。
 
@@ -71,7 +71,8 @@ python3 projects/attention/attention.py --config /abs/private/attention.toml --m
   従来の MCP の再検査もそのまま働きます。過去に返した情報を回収するものではありません。
 - `coverage` は `complete` / `partial` / `unavailable`。
   `checked_sources` は読み取りに成功した接続と確認できたカード数、
-  `truncated_sources` はページ上限で残りを確認できなかった接続です。
+  `truncated_sources` は、ページ上限か、読み取り中に一覧の並びが変わったために、
+  残りを確認できなかった接続です。後者は読み直せば解消します。
   空の一覧と読み取り不能を区別し、`more_cards` で表示上限を知らせます。
   Work と質問はそれぞれ最大90件/接続を読みます。期限は接続ごとに12秒。
   全会社の原子的スナップショットではなく、その時点の読み取り結果です。

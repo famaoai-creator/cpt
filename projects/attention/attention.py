@@ -13,7 +13,7 @@ import unicodedata
 
 # Run from the checkout; reuse the canonical stdio server and bounded config reader.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/cpt-client/python"))
-from cpt_client import CptError, read_text
+from cpt_client import fail, read_text, run
 from cpt_connector import PROTOCOL, failure, serve, text, unknown_tool
 from cpt_external_mcp import Unavailable, connected as connect_external, require
 
@@ -61,23 +61,31 @@ def scope_binding(scope, config, source):
 
 
 def paged(client, name, key, args, check):
-    rows, offsets = [], set()
-    cursor = 0
-    last = None
+    """The rows by id, the last page, and whether some may be missing.
+
+    Pages are separate reads: a row that appears or goes between them shifts the rest. Each
+    page after the first starts at the last row already read; if another row stands there,
+    rows may have been skipped, so what was read is kept and said to be incomplete.
+    """
+    rows, tail, cursor, moved = {}, None, 0, False
     for _ in range(MAX_PAGES):
-        require(cursor not in offsets)
-        offsets.add(cursor)
-        data = client.call(name, {"limit": PAGE, "offset": cursor, **args})
+        overlap = 0 if tail is None else 1
+        offset, limit = cursor - overlap, PAGE + overlap
+        data = client.call(name, {"limit": limit, "offset": offset, **args})
         check(data)
         part = data[key]
-        require(isinstance(part, list) and len(part) <= PAGE)
-        rows.extend(part)
-        last = data
-        cursor = data["next_offset"]
-        if cursor is None:
-            return rows, last, False
-        require(type(cursor) is int and cursor > max(offsets) and cursor == max(offsets) + len(part))
-    return rows, last, True
+        require(isinstance(part, list) and len(part) <= limit)
+        following = data["next_offset"]
+        require(following is None or (type(following) is int and following == offset + len(part) and following > cursor))
+        if overlap and (not part or part[0]["id"] != tail):
+            return list(rows.values()), data, True
+        for row in part[overlap:]:
+            moved = moved or row["id"] in rows
+            rows.setdefault(row["id"], row)
+        if following is None:
+            return list(rows.values()), data, moved
+        cursor, tail = following, part[-1]["id"]
+    return list(rows.values()), data, True
 
 
 def collect(config, source):
@@ -246,44 +254,44 @@ def main():
     parser.add_argument("--mcp", action="store_true")
     args = parser.parse_args()
     try:
+        require(1 <= args.limit <= 30)
         config = load_config(args.config)
-        if args.mcp:
-            ann = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
-            tools = [
-                {"name": "attention", "description": "Discover pending decisions, stalled and other active Work across configured grants. Never executes.",
-                 "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 30}}, "additionalProperties": False},
-                 "annotations": ann},
-                {"name": "attention_resume", "description": "Inspect a Work from an attention card with its full ref. Refresh after grant changes.",
-                 "inputSchema": {"type": "object", "properties": {"ref": {"type": "object", "properties": {
-                     "source": {"type": "string"}, "compartment": {"type": "string"}, "binding": {"type": "string"},
-                     "kind": {"const": "work"}, "id": {"type": "string"}},
-                     "required": ["source", "compartment", "binding", "kind", "id"], "additionalProperties": False}},
-                     "required": ["ref"], "additionalProperties": False}, "annotations": ann},
-            ]
+    except (Unavailable, ValueError, KeyError, TypeError, RecursionError):
+        fail("invalid attention configuration or arguments; check projects/attention/README.md", "usage")
+    if args.mcp:
+        ann = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+        tools = [
+            {"name": "attention", "description": "Discover pending decisions, stalled and other active Work across configured grants. Never executes.",
+             "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 30}}, "additionalProperties": False},
+             "annotations": ann},
+            {"name": "attention_resume", "description": "Inspect a Work from an attention card with its full ref. Refresh after grant changes.",
+             "inputSchema": {"type": "object", "properties": {"ref": {"type": "object", "properties": {
+                 "source": {"type": "string"}, "compartment": {"type": "string"}, "binding": {"type": "string"},
+                 "kind": {"const": "work"}, "id": {"type": "string"}},
+                 "required": ["source", "compartment", "binding", "kind", "id"], "additionalProperties": False}},
+                 "required": ["ref"], "additionalProperties": False}, "annotations": ann},
+        ]
 
-            def call(name, options):
-                try:
-                    if name == "attention":
-                        require(set(options) <= {"limit"})
-                        data = attention(config, options.get("limit", 10))
-                    elif name == "attention_resume":
-                        require(set(options) == {"ref"} and isinstance(options["ref"], dict))
-                        data = resume(config, options["ref"])
-                    else:
-                        raise unknown_tool()
-                    return text(json.dumps(data, ensure_ascii=False), data)
-                except Unavailable:
-                    return failure("The requested source or Work is unavailable. Refresh attention; check the configured grant.")
-            serve("cpt-attention", "0.1", tools, call)
-        else:
-            data = attention(config, args.limit)
-            print(json.dumps(data, ensure_ascii=False, indent=2))
-            return 0 if data["coverage"] == "complete" else 1
-    except (Unavailable, CptError, OSError, ValueError, KeyError, TypeError, AttributeError):
-        print("Invalid attention configuration or arguments. Check the README.", file=sys.stderr)
-        return 2
+        def call(name, options):
+            try:
+                if name == "attention":
+                    require(set(options) <= {"limit"})
+                    data = attention(config, options.get("limit", 10))
+                elif name == "attention_resume":
+                    require(set(options) == {"ref"} and isinstance(options["ref"], dict))
+                    data = resume(config, options["ref"])
+                else:
+                    raise unknown_tool()
+                return text(json.dumps(data, ensure_ascii=False), data)
+            except Unavailable:
+                return failure("The requested source or Work is unavailable. Refresh attention; check the configured grant.")
+        serve("cpt-attention", "0.1", tools, call)
+    else:
+        data = attention(config, args.limit)
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0 if data["coverage"] == "complete" else 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    run(main)

@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 
-from cpt_client import kept_env
+from cpt_client import Cpt, CptError
 from cpt_connector import MAX_LINE, PROTOCOL
 
 
@@ -29,16 +29,11 @@ def require(condition):
 class ExternalMcp:
     """One pinned-scope MCP process, one deadline, bounded lines; never reads grant bytes."""
     def __init__(self, executable, grant_file, timeout=12):
-        require(os.path.isabs(executable) and os.path.isabs(grant_file))
+        require(os.path.isabs(grant_file))
         self.timeout = timeout
-        env = kept_env()
-        # Do not strip session context to bypass CPT's session refusal.
-        for k in ("CPT_SESSION", "CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"):
-            if k in os.environ:
-                env[k] = os.environ[k]
-        require(not any(k in os.environ for k in ("CPT_SESSION", "CPT_RUN", "CPT_EXTERNAL_GRANT",
-                                                   "CPT_EXTERNAL_GRANT_FILE", "CPT_EXTERNAL_GRANT_KEYRING")))
-        env["CPT_EXTERNAL_GRANT_FILE"] = grant_file
+        # The client's kept variables hold the session's, so CPT itself refuses a session;
+        # any other grant of this process is not among them.
+        env = Cpt(executable, env={"CPT_EXTERNAL_GRANT_FILE": grant_file}).environment()
         self.process = subprocess.Popen([executable, "mcp", "--external", "--profile", "read"],
                                         env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.deadline = time.monotonic() + self.timeout
@@ -48,19 +43,21 @@ class ExternalMcp:
         self.reader.start()
 
     def _read(self):
-        while True:
-            try:
-                data = self.process.stdout.readline(MAX_LINE + 1)
-                if not data or len(data) > MAX_LINE:
+        # Only this thread reads stdout, so it also closes it: never under a pending read.
+        with self.process.stdout as stdout:
+            while True:
+                try:
+                    data = stdout.readline(MAX_LINE + 1)
+                    if not data or len(data) > MAX_LINE:
+                        data = None
+                except OSError:
                     data = None
-            except OSError:
-                data = None
-            try:
-                self.inbox.put(data, timeout=self.timeout)
-            except queue.Full:
-                return
-            if data is None:
-                return
+                try:
+                    self.inbox.put(data, timeout=self.timeout)
+                except queue.Full:
+                    return
+                if data is None:
+                    return
 
     def close(self):
         try:
@@ -72,7 +69,6 @@ class ExternalMcp:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait(timeout=2)
-        self.process.stdout.close()
 
     def send(self, message):
         self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
@@ -119,6 +115,6 @@ def connected(executable, grant_file, timeout=12):
             yield client
         finally:
             client.close()
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, queue.Empty,
+    except (CptError, OSError, ValueError, KeyError, TypeError, AttributeError, queue.Empty,
             subprocess.SubprocessError, RecursionError):
         raise Unavailable() from None

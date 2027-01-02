@@ -1,6 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.attention/1",
   "title": "CPT external attention projection",
+  "x-owner": "projects/attention",
   "type": "object",
   "required": ["schema", "coverage", "checked_sources", "unavailable_sources", "truncated_sources", "more_cards", "cards", "note"],
   "additionalProperties": false,

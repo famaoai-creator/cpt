@@ -1,6 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.attention-resume/1",
   "title": "CPT external attention Work inspection",
+  "x-owner": "projects/attention",
   "type": "object",
   "required": ["schema", "ref", "status", "goal", "checkpoint", "evidence_status", "next_kind", "executable"],
   "additionalProperties": false,

@@ -66,7 +66,7 @@ To install and adopt one, see [Getting Started](getting-started.md#kits).
 
 | Category | Programs |
 |---|---|
-| **User interfaces & assistants** | [console](../projects/console/README.md) · [desk](../projects/desk/README.md) · [inbox](../projects/inbox/README.md) · [companion](../projects/companion/README.md) · [cpt-ai](../projects/cpt-ai/README.md) · [playground](../projects/playground/README.md) |
+| **User interfaces & assistants** | [console](../projects/console/README.md) · [desk](../projects/desk/README.md) · [inbox](../projects/inbox/README.md) · [companion](../projects/companion/README.md) · [cpt-ai](../projects/cpt-ai/README.md) · [attention](../projects/attention/README.md) · [playground](../projects/playground/README.md) |
 | **Workflow & operations** | [workflow](../projects/workflow/README.md) · [resume](../projects/resume/README.md) · [ops](../projects/ops/README.md) · [payment](../projects/payment/README.md) · [tax-slip](../projects/tax-slip/README.md) · [x402](../projects/x402/README.md) · [operator](../projects/operator/README.md) · [control](../projects/control/README.md) · [box](../projects/box/README.md) |
 | **Domain & media services** | [meeting](../projects/meeting/README.md) · [voice](../projects/voice/README.md) · [documents](../projects/documents/README.md) · [knowledge](../projects/knowledge/README.md) · [calendar](../projects/calendar/README.md) · [mail](../projects/mail/README.md) · [browser](../projects/browser/README.md) · [connections](../projects/connections/README.md) |
 
