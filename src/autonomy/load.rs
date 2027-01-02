@@ -234,6 +234,12 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         if d == "label" {
             widen_rule(&r).map_err(|e| format!("{}: {e}", path.display()))?;
         }
+        if d == RULE && (r.mode == Mode::Live || r.what != [FRAME_ADD]) {
+            return Err(format!(
+                "{}: a rule about rules is for what = [\"{FRAME_ADD}\"] (proposed rules inside the frame you set) and stays in the shadow (mode = \"shadow\"): its answer is compared with yours and applies nothing",
+                path.display()
+            ));
+        }
         if d == "external" {
             let known = |w: &String| OPT_IN.contains(&(d, w.as_str()));
             let once = r.what.iter().enumerate().all(|(i, w)| !r.what[..i].contains(w));

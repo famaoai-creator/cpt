@@ -49,7 +49,9 @@ pub fn write_rule(root: &Path, config: &Path, state: &Path, rule: &crate::autono
     let mode = if live { "live" } else { "shadow" };
     let record = json!({ "tool":"cpt autonomy", "access":"autonomy", "allowed":true,
             "before_sha256":sha(&before), "sha256":sha(&after), "rule":id, "mode": mode, "by":by });
+    crate::frame::rules::taken::writing(state, &before)?;
     commit_rule(&config.join(crate::autonomy::POLICY_FILE), &before, &after, record, |event| crate::audit::append(root, event).map(|_| ()))?;
+    crate::frame::rules::taken::wrote(state, &after);
     Ok(json!({ "rule": id, "mode": mode, "kept_in_shadow_by": if live { kept_in_shadow(&policy, &id) } else { None } }))
 }
 
@@ -122,7 +124,9 @@ fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<
                 crate::autonomy::restart_record(state, new)?;
             }
             let path = config.join(POLICY_FILE);
+            crate::frame::rules::taken::writing(state, &before)?;
             cpt_client::files::replace(&path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::frame::rules::taken::wrote(state, &after);
             let mut event = json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true, "before_sha256": sha(&before),
                                     "sha256": sha(&after), "rule": new.as_deref().unwrap_or(id), "was": id, "by": by });
             let answer = match &new {
@@ -173,12 +177,46 @@ fn before(p: &Policy, at: usize) -> impl Iterator<Item = &Effective> {
 /// What the person reads of the proposed rules `p` beside the frame they set for the rules of
 /// its compartment ([`crate::frame::rules`]); "" where there is none.
 pub(super) fn framed(config: &Path, state: &Path, p: &super::Proposal) -> String {
-    let verdict = || -> Result<crate::frame::Verdict, String> {
-        let policy = crate::autonomy::load(config)?;
-        let (written, proposed) = (super::rules_of(&policy_text(config)?)?, super::rules_of(&p.text)?);
-        Ok(crate::frame::rules::judge(config, state, &p.compartment, &policy, &written, &proposed))
+    crate::frame::mark(&verdict(config, state, p).unwrap_or_else(crate::frame::Verdict::Unusable))
+}
+
+fn verdict(config: &Path, state: &Path, p: &super::Proposal) -> Result<crate::frame::Verdict, String> {
+    let policy = crate::autonomy::load(config)?;
+    let (written, proposed) = (super::rules_of(&policy_text(config)?)?, super::rules_of(&p.text)?);
+    Ok(crate::frame::rules::judge(config, state, &p.compartment, &policy, &written, &proposed))
+}
+
+/// Ask the person's `rule` rule in the shadow about the proposed rules `p`, where they stay
+/// inside the frame, and keep what it says beside what the person answers ([`compared`]). It
+/// applies nothing. What cannot be kept is said and stops nothing: the proposal stands.
+pub(super) fn compare(root: &Path, config: &Path, state: &Path, p: &super::Proposal, at: i64) {
+    use crate::autonomy::{consider, load, record, Ask, Considered, FRAME_ADD, RULE};
+    let kept = || -> Result<(), String> {
+        if verdict(config, state, p)? != crate::frame::Verdict::Inside {
+            return Ok(());
+        }
+        let policy = load(config)?;
+        let subject = compared_as(&p.id);
+        let ask = Ask { decision: RULE, compartment: &p.compartment, subject: &subject, what: FRAME_ADD, actor: Some("program"), ..Default::default() };
+        match consider(state, &policy, &ask, at)? {
+            Considered::Rule(r) if r.mode == Mode::Shadow => record(root, state, &policy, &ask, &r, at).map(|_| ()),
+            _ => Ok(()),
+        }
     };
-    crate::frame::mark(&verdict().unwrap_or_else(crate::frame::Verdict::Unusable))
+    if let Err(e) = kept() {
+        crate::diag::note("proposal", format!("{}: what a rule would have said of it is not recorded: {e}", p.id));
+    }
+}
+
+fn compared_as(id: &str) -> String {
+    format!("{}:{id}", crate::autonomy::FRAME_ADD)
+}
+
+/// The person answered the proposed rules `id`: whether a rule in the shadow agreed.
+pub(super) fn compared(state: &Path, id: &str, applied: bool, by: &str) {
+    use crate::autonomy::{person_decided, FRAME_ADD, RULE};
+    // The change is made: a record that cannot be written does not undo it.
+    let _ = person_decided(state, &[RULE], &compared_as(id), if applied { FRAME_ADD } else { "reject" }, by);
 }
 
 /// Most rules one proposal saves at once, and most shadow rules a compartment has when one
@@ -302,7 +340,9 @@ pub fn save_shadow(
     };
     let event = json!({ "tool":"cpt autonomy", "access":"autonomy", "allowed":true, "before_sha256":sha(&before_text), "sha256":sha(&after),
         "rule":ids.join(", "), "mode":"shadow", "by":rule_by, "proposed_by":by });
+    crate::frame::rules::taken::writing(state, &before_text)?;
     commit_rule(&config.join(POLICY_FILE), &before_text, &after, event, |event| crate::audit::append(root, event).map(|_| ()))?;
+    crate::frame::rules::taken::wrote(state, &after);
     let behind = |id: &String| with.rules.iter().position(|r| r.id == *id).and_then(|at| before(&with, at).next().map(|r| r.id.clone()));
     Ok(Ok(ids.iter().map(|id| Saved { id: id.clone(), behind: behind(id) }).collect()))
 }

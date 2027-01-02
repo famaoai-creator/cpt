@@ -42,6 +42,18 @@ fn only_writing_and_ratifying_the_rules_stays_undelegated() {
 }
 
 #[test]
+fn a_rule_about_rules_stays_in_the_shadow_and_names_what_it_is_for() {
+    let d = tmp("rule-rules");
+    let rule = |rest: &str| write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\ndecision = \"rule\"\n{rest}"));
+    rule("what = [\"frame-add\"]\n");
+    assert!(load(&d).is_ok());
+    for bad in ["", "what = [\"*\"]\n", "what = [\"frame-add\"]\nmode = \"live\"\n"] {
+        rule(bad);
+        assert!(load(&d).unwrap_err().contains("stays in the shadow"), "{bad}");
+    }
+}
+
+#[test]
 fn an_operation_newly_delegable_is_taken_only_by_a_rule_that_names_it() {
     let (state, noon, d) = (tmp("optin-state"), 1_765_368_000, tmp("optin"));
     let ask = |decision, what| Ask { decision, compartment: "company-b", subject: "company-b", what, actor: Some("program"), ..Default::default() };
